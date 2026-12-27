@@ -205,8 +205,6 @@ impl App {
         if app.ai_disabled {
             app.project.files.remove("AGENTS.md");
             app.clean = app.project.clone();
-        } else if let Err(e) = app.agent.keys.load(&app.book) {
-            app.notice = format!("Saved API keys unavailable. {e}");
         }
         let (draft, lost) = match app.book.draft() {
             Ok(draft) => (draft, None),
@@ -235,6 +233,7 @@ impl App {
         if !self.finish_fields() {
             return;
         }
+        self.agent.keys.finish(&self.book);
         let saved =
             self.book.recoverable(self.dirty().then_some(&self.project)).and_then(|()| self.save_preferences());
         let saved = saved.and_then(|()| self.save_session());
@@ -662,6 +661,7 @@ impl eframe::App for App {
         if let Some(job) = self.export.take() {
             let _ = job.join();
         }
+        self.agent.keys.finish(&self.book);
         if let Err(e) = self.save_preferences().and_then(|()| self.save_session()) {
             eprintln!("Could not save SiFlux preferences. {e}");
         }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{app::dialogs::ApiKey, project::Edit};
+use crate::{app::dialogs::ApiKey, assistant::keys::tests::Fake, project::Edit};
 
 #[test]
 fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
@@ -507,11 +507,26 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     let preferences = fs::read_to_string(root.join(".rust-preferences.json")).unwrap();
     assert!(!preferences.contains("sk-ant") && preferences.contains("\"anthropic\""), "{preferences}");
     assert!(preferences.contains("\"effort\":\"xhigh\""), "{preferences}");
-    let keys = root.join(".rust-api-keys.json");
-    assert_private(&keys);
+    // Windows does not let anyone read the lock file while the app is open.
     drop(app);
+    let mut files = fs::read_dir(&root).unwrap().map(|file| file.unwrap().path()).filter(|path| path.is_file());
+    assert!(files.all(|file| !String::from_utf8_lossy(&fs::read(file).unwrap()).contains("sk-ant")));
+    // The next start waits for the password store without asking for another key.
+    let store = Fake::of_this_test();
+    let shelf = store.shelf();
+    assert_eq!(shelf.keys["anthropic"], "sk-ant-test-key-1");
     let mut app = fixture.app();
     assert_eq!(app.agent.provider, Provider::Anthropic);
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Opening key…") && !shown.contains("Add your Anthropic"), "{shown}");
+    let early = app.send_agent("hello", ctx.clone()).unwrap_err().to_string();
+    assert!(early.contains("has not opened your Anthropic key yet"), "{early}");
+    drop(shelf);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while app.agent.key().is_none() {
+        assert!(Instant::now() < deadline);
+        app.poll_agent(&ctx);
+    }
     assert_eq!(app.agent.key().unwrap().expose(), "sk-ant-test-key-1");
     assert_eq!((app.agent.catalog.wanted.as_str(), app.agent.effort), ("claude-opus-5-6", Some("xhigh")));
     frame(&mut app, &ctx, vec![]);
@@ -519,7 +534,90 @@ fn api_key_services_require_a_key_and_keep_it_out_of_preferences() {
     click(&mut app, &ctx, button.center());
     let remove = find(frame(&mut app, &ctx, vec![]), "Remove key");
     click(&mut app, &ctx, remove.center());
-    assert!(app.dialog.is_none() && app.agent.key().is_none() && !keys.exists());
+    assert!(app.dialog.is_none() && app.agent.key().is_none());
+    eframe::App::on_exit(&mut app, None);
+    assert!(store.shelf().keys.is_empty());
+    assert!(!fs::read_to_string(root.join(".rust-preferences.json")).unwrap().contains(r#"["anthropic"]"#));
+}
+
+#[test]
+fn a_password_store_that_fails_is_explained() {
+    use crate::assistant::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    let store = Fake::of_this_test();
+    (store.shelf().broken, store.shelf().absent) = (Some("This desktop has no password store."), true);
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(app) {
+            assert!(Instant::now() < deadline);
+            app.poll_agent(&ctx);
+        }
+    };
+    app.agent.select(Provider::Anthropic);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    settle(&mut app, &|app| app.agent.keys.absent.is_some());
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("No password store found."), "{shown}");
+    dialog_click(&mut app, &ctx, "Remember");
+    let Some(Dialog::ApiKey(ApiKey { remember, .. })) = &app.dialog else { panic!("key dialog") };
+    assert!(!remember, "nothing promises to remember the key");
+    app.dialog = None;
+
+    // A store that only fails for now does not turn into a removal.
+    (store.shelf().broken, store.shelf().absent) = (Some("It did not answer."), false);
+    store.shelf().keys.insert("anthropic".into(), "sk-ant-test-key-1".into());
+    app.agent.keys.restore(&["anthropic".into()], &[]);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    settle(&mut app, &|app| app.agent.keys.absent.is_none());
+    dialog_click(&mut app, &ctx, "Save");
+    assert!(app.dialog.is_none() && app.agent.keys.remembered(Provider::Anthropic));
+    assert!(!store.shelf().calls.contains(&"delete".to_owned()));
+
+    // A keyring without a password is no protection, and the window says so.
+    (store.shelf().broken, store.shelf().plain) = (None, true);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    settle(&mut app, &|app| app.agent.keys.plain);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Not encrypted: your keyring has no password."), "{shown}");
+    app.dialog = None;
+    store.shelf().broken = Some("It stayed locked.");
+
+    // A key that the store does not hand over can be asked for again. This is a new start, so that no
+    // earlier answer comes late.
+    app.agent.keys = Default::default();
+    app.agent.keys.restore(&["anthropic".into()], &[]);
+    frame(&mut app, &ctx, vec![]);
+    settle(&mut app, &|app| app.agent.setup_hint().is_some());
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Your saved Anthropic key is not available."), "{shown}");
+    store.shelf().broken = None;
+    let again = text_shapes(frame(&mut app, &ctx, vec![])).find(|(text, ..)| text == "Try again").unwrap().1;
+    click(&mut app, &ctx, again.center());
+    settle(&mut app, &|app| app.agent.key().is_some());
+
+    // Saving without a change leaves the store alone.
+    store.shelf().calls.clear();
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    dialog_click(&mut app, &ctx, "Save");
+    eframe::App::on_exit(&mut app, None);
+    assert!(app.dialog.is_none() && !store.shelf().calls.iter().any(|call| call == "write" || call == "delete"));
+}
+
+/// A key in a plain file is a risk also for someone who no longer uses the assistant.
+#[test]
+fn plain_keys_move_to_the_password_store_without_ai_features() {
+    let (fixture, mut app, ctx) = desktop();
+    let path = fixture.root().join(".rust-api-keys.json");
+    embedded_lab::platform::create_file(&path).unwrap();
+    fs::write(&path, r#"{"anthropic":"sk-ant-test-key-1"}"#).unwrap();
+    app.ai_disabled = true;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while path.exists() {
+        assert!(Instant::now() < deadline);
+        app.poll_agent(&ctx);
+    }
+    assert!(app.notice.contains("moved"), "{}", app.notice);
+    assert_eq!(Fake::of_this_test().shelf().keys["anthropic"], "sk-ant-test-key-1");
 }
 
 #[test]
@@ -530,7 +628,7 @@ fn a_typed_key_is_gone_with_its_window() {
         Some(Dialog::ApiKey(ApiKey { key, .. })) => key.to_string(),
         _ => panic!("key dialog"),
     };
-    app.open_api_key_dialog(Provider::Anthropic);
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
     dialog_labels(&mut app, &ctx);
     frame(&mut app, &ctx, vec![Event::Text("sk-ant-one".into())]);
     frame(&mut app, &ctx, vec![]);
@@ -538,7 +636,7 @@ fn a_typed_key_is_gone_with_its_window() {
     // As when the title bar closes SiFlux.
     app.dialog = Some(Dialog::Close(None));
     dialog_click(&mut app, &ctx, "Cancel");
-    app.open_api_key_dialog(Provider::OpenAi);
+    app.open_api_key_dialog(Provider::OpenAi, &ctx);
     dialog_labels(&mut app, &ctx);
     frame(&mut app, &ctx, vec![Event::Text("x".into())]);
     for _ in 0..3 {

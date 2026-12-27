@@ -403,13 +403,16 @@ pub fn send<'a>(
     }
     let mut stream = connect(host, budget)?;
     stream.tcp().set_write_timeout(Some(budget.connect.max(Duration::from_secs(5))))?;
-    let mut request = format!(
+    let line = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: siflux\r\nAccept: */*\r\nConnection: close\r\n",
         host.header()
-    )
-    .into_bytes();
-    for (name, value) in headers {
-        request.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+    );
+    // Room for all of it, so that the buffer never moves and leaves a copy of a key behind.
+    let size: usize = headers.iter().map(|(name, value)| name.len() + value.len() + 4).sum();
+    let mut request = Vec::with_capacity(line.len() + size + 128);
+    request.extend_from_slice(line.as_bytes());
+    for text in headers.iter().flat_map(|(name, value)| [*name, ": ", *value, "\r\n"]) {
+        request.extend_from_slice(text.as_bytes());
     }
     if let Some(body) = body {
         request.extend_from_slice(

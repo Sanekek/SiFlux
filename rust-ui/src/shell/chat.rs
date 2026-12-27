@@ -2,7 +2,10 @@
 use super::*;
 use crate::{
     app::dialogs::ApiKey,
-    assistant::provider::{LEVELS, Provider},
+    assistant::{
+        keys::State,
+        provider::{LEVELS, Provider},
+    },
     project::{Edit, store::chats::Build},
 };
 
@@ -311,7 +314,8 @@ impl App {
         }
         true
     }
-    pub(crate) fn open_api_key_dialog(&mut self, provider: Provider) {
+    pub(crate) fn open_api_key_dialog(&mut self, provider: Provider, ctx: &Context) {
+        self.agent.keys.check(provider, ctx);
         self.dialog = Some(Dialog::ApiKey(ApiKey::new(provider, self.agent.keys.remembered(provider))));
     }
     pub(super) fn provider_meta(&self, provider: Provider) -> (&'static str, Color32) {
@@ -322,10 +326,11 @@ impl App {
                 ("Installed", MUTED)
             }
         } else if provider.needs_key() {
-            if self.agent.keys.get(provider).is_some() {
-                if self.agent.keys.remembered(provider) { ("Key saved", GREEN) } else { ("Session key", GREEN) }
-            } else {
-                ("Needs key", AMBER)
+            match self.agent.keys.state(provider) {
+                State::Remembered | State::Waiting => ("Key saved", GREEN),
+                State::Session => ("Session key", GREEN),
+                State::Failed(_) => ("Key unavailable", AMBER),
+                State::Missing => ("Needs key", AMBER),
             }
         } else if provider == self.agent.provider
             && self.agent.catalog.checked()
@@ -375,6 +380,22 @@ impl App {
                             ui.add_space(6.);
                             ui.horizontal_wrapped(|ui| {
                                 if needs_key {
+                                    let failed = matches!(self.agent.keys.state(provider), State::Failed(_));
+                                    if failed
+                                        && chat_button(
+                                            ui,
+                                            "Try again",
+                                            ChatBtnStyle::Default,
+                                            self.agent.ready(),
+                                            28.,
+                                            Some(ChatIcon::Refresh),
+                                            false,
+                                            None,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.agent.keys.retry(provider, ui.ctx());
+                                    }
                                     if chat_button(
                                         ui,
                                         "Add API key…",
@@ -387,7 +408,7 @@ impl App {
                                     )
                                     .clicked()
                                     {
-                                        self.open_api_key_dialog(provider);
+                                        self.open_api_key_dialog(provider, ui.ctx());
                                     }
                                 } else if provider.builtin().is_empty()
                                     && chat_button(
@@ -816,15 +837,16 @@ impl App {
                 self.chat_history(ui);
                 let provider = self.agent.provider;
                 if provider.needs_key() {
-                    let (label, hint, style) = match (self.agent.key(), self.agent.keys.remembered(provider)) {
-                        (None, _) => ("API key", "Add an API key", ChatBtnStyle::Amber),
-                        (Some(_), true) => (
-                            "Key ✔",
-                            "Key saved on this computer. Click to change or remove.",
-                            ChatBtnStyle::Quiet,
-                        ),
-                        (Some(_), false) => {
-                            ("Key ✔", "Key kept for this session. Click to change or remove.", ChatBtnStyle::Quiet)
+                    let quiet = ChatBtnStyle::Quiet;
+                    let (label, hint, style) = match self.agent.keys.state(provider) {
+                        State::Missing => ("API key", "Add an API key", ChatBtnStyle::Amber),
+                        State::Failed(_) => ("API key", "Your saved key is not available.", ChatBtnStyle::Amber),
+                        State::Waiting => ("API key", "The password store opens your key.", quiet),
+                        State::Remembered => {
+                            ("Key ✔", "Key saved in your password store. Click to change or remove.", quiet)
+                        }
+                        State::Session => {
+                            ("Key ✔", "Key kept for this session. Click to change or remove.", quiet)
                         }
                     };
                     let key_btn = if narrow {
@@ -833,7 +855,7 @@ impl App {
                         chat_button(ui, label, style, self.agent.ready(), 28., None, false, None)
                     };
                     if key_btn.on_hover_text(hint).clicked() {
-                        self.open_api_key_dialog(provider);
+                        self.open_api_key_dialog(provider, ui.ctx());
                     }
                 }
             });
@@ -1219,7 +1241,8 @@ impl App {
                 let note = if self.agent.catalog.loading() {
                     "Detecting…"
                 } else if self.agent.provider.needs_key() && self.agent.key().is_none() {
-                    "Add API key"
+                    let waits = self.agent.keys.state(self.agent.provider) == State::Waiting;
+                    if waits { "Opening key…" } else { "Add API key" }
                 } else {
                     "No models"
                 };

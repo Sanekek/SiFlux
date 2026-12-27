@@ -108,6 +108,7 @@ impl Fixture {
         let base = Dir::open(&std::env::temp_dir()).unwrap().location().unwrap();
         let path = base.join(format!("SiFlux µ {} {}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         create_dir(&path).unwrap();
+        crate::assistant::keys::tests::Fake::empty();
         Self(path)
     }
     pub(crate) fn path(&self) -> &Path {

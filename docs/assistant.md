@@ -126,10 +126,39 @@ Values are calculated with ideal parts and never prove that a circuit is safe.
 Windows and macOS offer only the local servers and API services so far,
 starting with Anthropic. Command-line clients are separate packages. SiFlux
 launches only those fixed, root-owned binaries, never bundles one and never
-reads or handles their credentials. API keys stay in memory unless you tick
-**Remember, without encryption**, which stores them in
-`.rust-api-keys.json` (readable only by you) in the sketchbook. They go only to
-the listed HTTPS address.
+reads or handles their credentials.
+
+### API keys
+
+A key goes only to the listed HTTPS address. It stays in memory until SiFlux
+closes, unless you tick **Remember**. Then the password store of the system
+keeps it:
+
+| System | Store | Entry |
+| --- | --- | --- |
+| Linux | Secret Service, for example GNOME Keyring or KWallet | `application` is `siflux`, `provider` is the service |
+| Windows | Credential Manager | `SiFlux/` and the service |
+| macOS | Keychain | `SiFlux`, the account is the service |
+
+- **Encryption** is up to the store. GNOME Keyring writes a keyring without a
+  password as plain text, and some systems set it up like that. The key window
+  then says **Not encrypted**. Give the keyring a password, for example in the
+  app Passwords and Keys.
+- A new key replaces the older ones of its service in every keyring. It counts as
+  remembered once the store has it. If SiFlux closes before that, the older key
+  goes as well, and you add the new one again.
+- The preferences only list which services have a remembered key. SiFlux reads a
+  key when the chat first shows its service, so a locked store asks for its
+  password only then.
+- **Remove key** stops using a key at once. If the store does not delete it,
+  SiFlux says so and tries again at every start.
+- Without a password store **Remember** is off. Nothing falls back to a file.
+- Keys that an earlier version saved as plain text in `.rust-api-keys.json` move
+  to the password store at the next start, unless it has one for that service
+  already. Copies in backups or a synced folder stay, so replace a key that was
+  in one.
+- An encrypted store protects copied files. Other programs that run as the same
+  user can still ask it for the key or watch the desktop bus.
 
 | Limit | Codex | Other clients | Local servers | API services |
 | --- | --- | --- | --- | --- |

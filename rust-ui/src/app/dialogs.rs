@@ -1,4 +1,5 @@
 //! Modal dialogs. `Dialog` holds what is open; `App::dialog` draws it.
+mod about;
 mod api_key;
 mod build;
 mod clash;
@@ -31,7 +32,7 @@ pub enum Dialog {
     PasteCopy(Name, String),
     Info(&'static str, &'static str),
     /// What SiFlux is.
-    About(&'static str),
+    About,
     Licenses(licenses::Window),
     FileName {
         original: Option<String>,
@@ -114,6 +115,7 @@ impl Dialog {
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
+                | Self::About
                 | Self::Licenses(_)
                 | Self::Board(_)
                 | Self::Ports(_)
@@ -190,20 +192,7 @@ impl App {
                 ui.label(*body);
                 return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
             }
-            Dialog::About(body) => {
-                ui.heading("About SiFlux");
-                ui.label(*body);
-                return ui
-                    .horizontal(|ui| {
-                        let closed = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
-                        let licenses = ui.button("Open-source licenses").clicked();
-                        if licenses {
-                            self.dialog = Some(Dialog::Licenses(licenses::Window::new()));
-                        }
-                        !closed && !licenses
-                    })
-                    .inner;
-            }
+            Dialog::About => return self.about_dialog(ui),
             Dialog::Licenses(window) => return window.show(ui),
             Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
             Dialog::FileName { original, name } => {

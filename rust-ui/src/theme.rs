@@ -312,6 +312,15 @@ pub fn dialog_header(ui: &mut Ui, width: f32, height: f32) -> Rect {
     p.hline(header.x_range(), header.bottom() - 0.5, SEP);
     header
 }
+/// The × at the right end of a title bar.
+pub fn dialog_close(ui: &Ui, header: Rect, hint: &str) -> Response {
+    let place = Rect::from_center_size(header.right_center() - vec2(20., 0.), Vec2::splat(24.));
+    let close = ui.interact(place, ui.id().with("close"), Sense::click());
+    close.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, hint));
+    let color = if close.hovered() || close.has_focus() { INK } else { MUTED };
+    text(ui.painter(), place.center(), Align2::CENTER_CENTER, "×", 16., color);
+    close.on_hover_text(hint)
+}
 pub fn dialog_button(ui: &mut Ui, label: &str, width: f32, primary: bool, color: Color32) -> Response {
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.inactive.weak_bg_fill = if primary { BORDER } else { rgb(0x222326) };

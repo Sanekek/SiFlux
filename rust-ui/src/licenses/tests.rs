@@ -51,7 +51,9 @@ fn about_leads_to_the_licenses() {
     let (_fixture, mut app, ctx) = desktop();
     dialog_click(&mut app, &ctx, "Help");
     dialog_click(&mut app, &ctx, "About SiFlux");
-    dialog_click(&mut app, &ctx, "Open-source licenses");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains(env!("CARGO_PKG_VERSION")) && shown.contains("No warranty."), "{shown}");
+    dialog_click(&mut app, &ctx, "Licenses");
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains("GNU GENERAL PUBLIC LICENSE") && shown.contains("ab_glyph"), "{shown}");
 

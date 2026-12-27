@@ -121,6 +121,9 @@ pub struct App {
     pub export: Option<std::thread::JoinHandle<String>>,
     pub dialog: Option<Dialog>,
     shortcuts_read: bool,
+    keys_down: Vec<crate::shortcuts::Down>,
+    /// AI was turned off in Preferences, which are still open.
+    chat_ends: bool,
     pub recovery: Option<upload::Recovery>,
     pub selected_port: Option<embedded_lab::desktop::ports::Port>,
     /// Toolbar destination: the USB board on `selected_port` instead of the simulator.
@@ -178,6 +181,8 @@ impl App {
             export: None,
             dialog: None,
             shortcuts_read: false,
+            keys_down: Vec::new(),
+            chat_ends: false,
             recovery: None,
             selected_port: None,
             on_board: false,
@@ -714,7 +719,7 @@ impl eframe::App for App {
         {
             self.read_shortcuts(ctx);
         }
-        crate::shortcuts::current(ctx).translate(&mut input.events);
+        crate::shortcuts::current(ctx).translate(&mut input.events, &mut self.keys_down);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

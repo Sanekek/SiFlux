@@ -1031,8 +1031,13 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(app.ai_disabled && app.agent.messages.len() == 1);
     dialog_click(&mut app, &ctx, "Save chats");
     assert!(app.save_chats, "it is disabled as well");
-    close_window(&mut app, &ctx);
-    assert!(app.dialog.is_none());
+    dialog_click(&mut app, &ctx, "Editor");
+    dialog_click(&mut app, &ctx, "Change…");
+    assert_eq!(app.agent.messages.len(), 1, "Preferences come back after this window");
+    // Closing SiFlux asks in place of these windows.
+    app.dialog = Some(Dialog::Close(None));
+    frame(&mut app, &ctx, vec![]);
+    app.dialog = None;
     finish_reply(&mut app, &ctx);
     assert!(app.agent.messages.is_empty());
     assert_eq!(app.project, project);

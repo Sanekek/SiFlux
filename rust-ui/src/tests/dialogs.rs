@@ -325,6 +325,12 @@ fn shortcuts_follow_their_file() {
     dialog_click(&mut app, &ctx, "Undo reset");
     assert_eq!(fs::read_to_string(&file).unwrap(), mine);
     assert!(dialog_labels(&mut app, &ctx).contains("Ctrl+J"));
+
+    // An edit after the reset is not lost to Undo.
+    dialog_click(&mut app, &ctx, "Reset");
+    fs::write(&file, "Save = Ctrl+K").unwrap();
+    let shown = whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    assert!(shown.contains("Ctrl+K") && !shown.contains("Undo reset"), "{shown}");
 }
 
 #[test]
@@ -332,7 +338,14 @@ fn a_shortcut_file_that_cannot_be_read_leaves_the_standard_keys() {
     let (fixture, mut app, ctx) = desktop();
     let file = fixture.root().join("shortcuts.txt");
     app.book.save_shortcuts(&"# long\n".repeat(20_000)).unwrap();
+    app.notice = "Something important".into();
     whole_frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.notice, "Something important");
+    app.book.save_shortcuts("Save").unwrap();
+    app.notice = "Ready".into();
+    whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+    app.book.save_shortcuts(&"# long\n".repeat(20_000)).unwrap();
+    whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
     assert_eq!(app.notice, "shortcuts.txt has a mistake. See Help → Keyboard shortcuts.");
     app.dialog = Some(Dialog::Shortcuts(Default::default()));
     let shown = dialog_labels(&mut app, &ctx);

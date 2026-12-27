@@ -89,6 +89,13 @@ impl Dialog {
     pub fn save(project: &Project, after: Then) -> Self {
         Self::Save(Name::all(project.name.clone()), after)
     }
+    /// The one that is shown again after this one.
+    pub fn back(&self) -> Option<&Self> {
+        match self {
+            Self::ExternalApps(External { back, .. }) | Self::Shortcuts(Shortcuts { back, .. }) => back.as_deref(),
+            _ => None,
+        }
+    }
     /// Questions, which choose their own width.
     fn asks(&self) -> bool {
         matches!(
@@ -130,6 +137,7 @@ impl Dialog {
 impl App {
     pub fn dialog(&mut self, ctx: &Context) {
         self.show_dialog(ctx);
+        self.end_chat_without_ai();
         if !matches!(self.dialog, Some(Dialog::ApiKey(_))) {
             // The undo history of the field would otherwise keep copies of the key.
             ctx.data_mut(|data| data.remove::<text_edit::TextEditState>(Id::new(api_key::FIELD)));

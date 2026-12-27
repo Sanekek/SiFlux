@@ -46,33 +46,17 @@ fn both_icon(p: &Painter, c: Pos2, stroke: Stroke) {
     p.vline(c.x, frame.y_range(), stroke);
 }
 
-/// Alt with the number pad types characters on Windows, such as Ω with Alt+234.
-#[cfg(windows)]
-fn types_character(key: Key) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3};
-    let pad = match key {
-        Key::Num1 => VK_NUMPAD1,
-        Key::Num2 => VK_NUMPAD2,
-        _ => VK_NUMPAD3,
-    };
-    // SAFETY: only reads the state of one key. The sign says that it is down.
-    unsafe { GetAsyncKeyState(pad.into()) < 0 }
-}
-#[cfg(not(windows))]
-fn types_character(_: Key) -> bool {
-    false
-}
-
 /// Takes the shortcut for a view, and the digit it would type.
 pub(crate) fn pressed(ctx: &Context) -> Option<View> {
     ctx.input_mut(|input| {
-        let (index, key) =
-            input.events.iter().enumerate().find_map(|(index, event)| match event {
-                Event::Key {
-                    key: key @ (Key::Num1 | Key::Num2 | Key::Num3), pressed: true, modifiers, ..
-                } if modifiers.matches_exact(MODIFIER) && !types_character(*key) => Some((index, *key)),
-                _ => None,
-            })?;
+        let (index, key) = input.events.iter().enumerate().find_map(|(index, event)| match event {
+            Event::Key { key: key @ (Key::Num1 | Key::Num2 | Key::Num3), pressed: true, modifiers, .. }
+                if modifiers.matches_exact(MODIFIER) && !crate::shortcuts::types_character(*key) =>
+            {
+                Some((index, *key))
+            }
+            _ => None,
+        })?;
         input.events.remove(index);
         if matches!(input.events.get(index), Some(Event::Text(_))) {
             input.events.remove(index);

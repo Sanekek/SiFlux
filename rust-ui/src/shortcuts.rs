@@ -153,7 +153,8 @@ impl Keys {
                 "shift" => Modifiers::SHIFT,
                 _ => {
                     return Err(format!(
-                        "“{word}” is not a key to hold. Use {}",
+                        "{} is not a key to hold. Use {}",
+                        quoted(word),
                         if MAC { "Cmd, Ctrl, Alt or Shift" } else { "Ctrl, Alt or Shift" }
                     ));
                 }
@@ -162,7 +163,7 @@ impl Keys {
         let name = name.trim();
         let key = Key::from_name(name)
             .or_else(|| Key::ALL.iter().copied().find(|key| key.name().eq_ignore_ascii_case(name)))
-            .ok_or_else(|| format!("there is no key “{name}”"))?;
+            .ok_or_else(|| format!("there is no key {}", quoted(name)))?;
         Ok(Self { key, modifiers })
     }
 
@@ -186,15 +187,20 @@ impl Keys {
         if !held && !alt && !function && !wiring {
             return Err(format!("{self} is for typing. Add {} or Alt", if MAC { "Cmd, Ctrl" } else { "Ctrl" }));
         }
+        if !held && !alt && matches!(key, F | L | Plus | Minus | Equals) {
+            return Err(format!("{self} is for the plotter. Choose another key"));
+        }
         Ok(())
     }
 
-    fn pressed(self, key: Key, physical: Option<Key>, held: Modifiers) -> bool {
+    /// Whether this is what was pressed. `loosely` also takes a symbol that this keyboard only types with Shift.
+    fn pressed(self, key: Key, physical: Option<Key>, held: Modifiers, loosely: bool) -> bool {
+        let symbol = is_symbol(self.key);
         // With Shift, a key such as 1 or / arrives as the character that it types.
-        let name = self.key.name();
-        let same = name.starts_with(|c: char| c.is_ascii_uppercase()) && self.key.symbol_or_name() == name;
-        let typed = held.shift && !same && physical == Some(self.key);
+        let typed = held.shift && symbol && is_symbol(key) && physical == Some(self.key);
+        let shifted = Modifiers { shift: true, ..self.modifiers };
         self.modifiers == held && (self.key == key || typed)
+            || loosely && symbol && self.key == key && shifted == held
     }
 
     /// The keys to hold, then the other one, as they are printed on a keyboard.
@@ -260,9 +266,9 @@ impl Shortcuts {
         let at = COMMANDS
             .iter()
             .position(|command| command.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("there is no command “{name}”"))?;
+            .ok_or_else(|| format!("there is no command {}", quoted(name)))?;
         if std::mem::replace(&mut seen[at], true) {
-            return Err(format!("“{name}” is there twice. Remove one"));
+            return Err(format!("{} is there twice. Remove one", quoted(name)));
         }
         if keys.trim().is_empty() {
             self.keys[at] = None;
@@ -305,36 +311,87 @@ impl Shortcuts {
     }
 
     /// Turns the user's keys into the standard ones, and takes out standard ones that do nothing now.
-    pub fn translate(&self, events: &mut Vec<Event>) {
-        let differs =
-            || self.keys.iter().zip(STANDARD.iter()).filter(|(keys, standard)| **keys != Some(**standard));
-        if differs().next().is_none() {
-            return;
-        }
+    /// `down` has those that are still held.
+    pub fn translate(&self, events: &mut Vec<Event>, down: &mut Vec<Down>) {
         let mut at = 0;
         while let Some(event) = events.get(at) {
-            let &Event::Key { key, physical_key, pressed, repeat, modifiers } = event else {
-                at += 1;
-                continue;
-            };
-            let hit = |keys: Keys| keys.pressed(key, physical_key, modifiers);
-            let to = differs().find_map(|(keys, standard)| keys.is_some_and(hit).then_some(*standard));
-            if to.is_none() && !differs().any(|(_, standard)| hit(*standard)) {
-                at += 1;
+            at += 1;
+            if *event == Event::WindowFocused(false) {
+                down.clear();
+            }
+            let &Event::Key { key, physical_key, pressed, repeat, modifiers } = event else { continue };
+            let cap = physical_key.unwrap_or(key);
+            if !pressed {
+                // By now other keys can be held with it, so only this says what it was.
+                if let Some(held) = down.iter().position(|down| down.cap == cap) {
+                    let key = down.swap_remove(held).key;
+                    events.insert(at, Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers });
+                    at += 1;
+                }
                 continue;
             }
+            if modifiers.alt && types_character(key) {
+                continue;
+            }
+            let hit = |keys: &Keys, loosely| keys.pressed(key, physical_key, modifiers, loosely);
+            let find = |loosely| self.keys.iter().position(|keys| keys.as_ref().is_some_and(|k| hit(k, loosely)));
+            let to = match find(false).or_else(|| find(true)) {
+                Some(command) if self.keys[command] == Some(STANDARD[command]) => continue,
+                Some(command) => Some(STANDARD[command]),
+                None if STANDARD.iter().any(|keys| hit(keys, true)) => None,
+                None => continue,
+            };
             // Alt with a letter also types it.
-            if pressed && modifiers.alt && matches!(events.get(at + 1), Some(Event::Text(_))) {
-                events.remove(at + 1);
+            if modifiers.alt && matches!(events.get(at), Some(Event::Text(_))) {
+                events.remove(at);
             }
             let Some(Keys { key, modifiers }) = to else {
+                at -= 1;
                 events.remove(at);
                 continue;
             };
-            events[at] = Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers };
-            at += 1;
+            events[at - 1] = Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers };
+            if !down.contains(&Down { cap, key }) {
+                down.push(Down { cap, key });
+            }
         }
     }
+}
+
+/// A key of the user that is held, and the one that SiFlux took it for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Down {
+    cap: Key,
+    key: Key,
+}
+
+/// Digits and punctuation, which keyboards have in different places.
+fn is_symbol(key: Key) -> bool {
+    let arrow = matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
+    let digit = key.name().starts_with(|c: char| c.is_ascii_digit());
+    !arrow && (digit || key == Key::Quote || key.symbol_or_name() != key.name())
+}
+
+/// Alt with the number pad types characters on Windows, such as Ω with Alt+234.
+#[cfg(windows)]
+pub fn types_character(key: Key) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_NUMPAD0};
+    let Ok(digit) = key.name().parse::<u16>() else { return false };
+    // SAFETY: only reads the state of one key. The sign says that it is down.
+    unsafe { GetAsyncKeyState((VK_NUMPAD0 + digit).into()) < 0 }
+}
+#[cfg(not(windows))]
+pub fn types_character(_: Key) -> bool {
+    false
+}
+
+/// What the user wrote, for a message.
+fn quoted(text: &str) -> String {
+    let mut short: String = text.chars().take(40).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    format!("“{short}”")
 }
 
 /// What the file says before the user changes it.

@@ -1,5 +1,5 @@
 use crate::{
-    App, Result,
+    App, Dialog, Result,
     assistant::{
         bridge::Rules,
         provider::{LEVELS, Provider},
@@ -144,6 +144,7 @@ impl App {
             if self.agent.verifying() {
                 self.cancel_run();
             }
+            self.chat_ends = true;
             self.agent.cancel();
             self.agent.uploads.revoke(None);
             self.stop_asked_upload();
@@ -151,14 +152,25 @@ impl App {
         Ok(())
     }
 
-    /// Without AI the open chat goes too, but only now, so that a wrong click loses nothing.
-    pub fn leave_preferences(&mut self) {
+    /// Without AI the open chat ends too, but only once Preferences are closed in any way, so that a wrong
+    /// click loses nothing.
+    pub fn end_chat_without_ai(&mut self) {
+        let mut dialog = self.dialog.as_ref();
+        while let Some(back) = dialog.and_then(Dialog::back) {
+            dialog = Some(back);
+        }
+        if matches!(dialog, Some(Dialog::Preferences(_))) || !std::mem::take(&mut self.chat_ends) {
+            return;
+        }
         if self.ai_disabled {
             self.agent.reset();
             self.agent.usage.reset();
             self.panes.reset_draft();
         }
-        // The numbers.
+    }
+
+    /// Saves the numbers, which change while they are dragged.
+    pub fn leave_preferences(&mut self) {
         if let Err(e) = self.save_preferences() {
             self.notice = format!("Preferences not saved. {e}");
         }

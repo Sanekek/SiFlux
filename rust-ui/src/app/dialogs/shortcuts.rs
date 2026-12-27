@@ -167,7 +167,8 @@ impl App {
             Err(e) => Shortcuts::unread(format!("SiFlux can't read {FILE} and uses the standard keys. {e}.")),
         };
         let wrong = !read.problems.is_empty();
-        if shortcuts::use_now(ctx, read) && wrong && self.dialog.is_none() {
+        let free = self.dialog.is_none() && matches!(self.notice.as_str(), "Ready" | "Saved");
+        if shortcuts::use_now(ctx, read) && wrong && free {
             self.notice = format!("{FILE} has a mistake. See Help → Keyboard shortcuts.");
         }
     }
@@ -231,6 +232,10 @@ impl App {
                 if dialog_button(ui, "Change keys…", 124., false, INK).on_hover_text(hint).clicked() {
                     self.change_shortcuts(ui.ctx(), window);
                 }
+                if !shortcuts.is_standard() {
+                    // Changed since the reset.
+                    window.before = None;
+                }
                 if window.before.is_some() {
                     if dialog_button(ui, "Undo reset", 96., false, INK).clicked() {
                         self.write_shortcuts(ui.ctx(), window, true);
@@ -251,7 +256,7 @@ impl App {
 
     /// Resets the file, or puts back what it was before.
     fn write_shortcuts(&mut self, ctx: &Context, window: &mut Window, undo: bool) {
-        let (text, before) = match window.before.take() {
+        let (text, before) = match window.before.clone() {
             Some(before) if undo => (before, None),
             // Not even an unreadable file keeps Reset from working.
             _ => (shortcuts::standard_file(), self.book.shortcuts().ok().flatten()),

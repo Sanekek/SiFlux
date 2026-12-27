@@ -337,3 +337,34 @@ fn the_status_bar_describes_what_is_shown() {
         assert_eq!((labels.contains(&circuit), labels.contains("Ln 1, Col 1")), (wiring, code), "{labels}");
     }
 }
+
+#[test]
+fn empty_editor_says_how_to_open_a_file() {
+    let (fixture, mut app, ctx) = desktop();
+    app.close_tab();
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Click a file on the left\nor press\nCtrl+P"), "{shown}");
+    dialog_click(&mut app, &ctx, "Click a file on the left");
+    assert!(app.palette.take().is_some());
+
+    // The files are not on the left if their panel is closed, shows something else or is folded.
+    let closed = |app: &mut App| {
+        let shown = dialog_labels(app, &ctx);
+        assert!(shown.contains("Press\nCtrl+P\nto open a file") && !shown.contains("on the left"), "{shown}");
+    };
+    app.panes.layout.left = false;
+    closed(&mut app);
+    app.panes.files();
+    app.panes.section = crate::shell::LIBRARIES;
+    closed(&mut app);
+    app.panes.files();
+    app.panes.layout.collapsed = true;
+    closed(&mut app);
+
+    // The user can choose other keys, or none.
+    for (keys, expected) in [("Ctrl+J", "Press\nCtrl+J\nto open a file"), ("", "Click here to open a file")] {
+        fs::write(fixture.root().join("shortcuts.txt"), format!("Go to a file = {keys}")).unwrap();
+        let shown = dialogs::whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+}

@@ -337,7 +337,7 @@ impl App {
                 if self.project.files.contains_key("AGENTS.md") {
                     self.active = "AGENTS.md".into();
                     self.wiring = false;
-                    self.panes.section = 2;
+                    self.panes.section = FILES;
                 } else {
                     self.agent.status = "No AGENTS.md in this project.".into();
                 }
@@ -1054,7 +1054,7 @@ impl App {
                         if res.on_hover_text("Open project instructions").clicked() {
                             self.active = "AGENTS.md".into();
                             self.wiring = false;
-                            self.panes.section = 2;
+                            self.panes.section = FILES;
                         }
                     });
                 }

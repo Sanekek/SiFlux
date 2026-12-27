@@ -550,7 +550,8 @@ impl App {
         } else if self.agent.verifying() {
             let stage = if self.monitor.sample.ready { "Simulating" } else { "Building" };
             let auto = &self.agent.auto;
-            let scope = format!("Try {} of {}", auto.used, auto.limit);
+            let limit = auto.limit.map(|limit| format!(" of {limit}")).unwrap_or_default();
+            let scope = format!("Try {}{limit}", auto.used);
             activity_box(ui, stage, self.monitor.build_elapsed().unwrap_or_default(), &scope, &[]);
         }
         if !self.agent.status.is_empty() {
@@ -647,7 +648,9 @@ impl App {
                 "Building runs code of this project on your computer."
             };
             (format!("Trust {} on {}?", base.name, self.board_name()), note, format!("Trust and {what}"))
-        } else if auto.on && auto.used >= auto.limit {
+        } else if auto.on && auto.stuck() {
+            ("The assistant is stuck".into(), "It got the same result 3 times.", "Go on".into())
+        } else if auto.on && !auto.may_go_on() {
             let tries = if auto.used == 1 { "1 try".into() } else { format!("{} tries", auto.used) };
             (format!("{tries} used"), "The assistant wants to go on.", "Go on".into())
         } else {
@@ -1446,9 +1449,10 @@ impl App {
                     let auto_label = if compact_auto { "" } else { "Auto" };
                     let auto_style = if self.agent.auto.on { ChatBtnStyle::Amber } else { ChatBtnStyle::Quiet };
                     let hint = if self.agent.auto.on {
+                        let limit = self.agent.auto.limit.map(|limit| format!(", up to {limit} times for each message"));
                         format!(
-                            "Auto is on. In projects that you trust, the assistant builds, simulates and fixes by itself, up to {} times for each message.",
-                            self.agent.auto.limit
+                            "Auto is on. In projects that you trust, the assistant builds, simulates and fixes by itself{}.",
+                            limit.unwrap_or_default()
                         )
                     } else {
                         "Auto is off. You start each build and simulation.".into()

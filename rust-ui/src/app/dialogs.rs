@@ -328,12 +328,22 @@ impl App {
                     ui.add_enabled_ui(auto.on, |ui| {
                         ui.horizontal(|ui| {
                             ui.label("Tries for each message");
-                            ui.add(DragValue::new(&mut auto.limit).range(1..=crate::assistant::runs::MOST_TRIES).speed(0.05));
+                            // Below the lowest number there is no limit.
+                            let mut limit = auto.limit.unwrap_or_default();
+                            ui.add(
+                                DragValue::new(&mut limit)
+                                    .range(0..=crate::assistant::runs::MOST_TRIES)
+                                    .speed(0.05)
+                                    .custom_formatter(|n, _| if n < 1. { "No limit".into() } else { format!("{n:.0}") })
+                                    .custom_parser(|text| if text.trim() == "No limit" { Some(0.) } else { text.trim().parse().ok() }),
+                            )
+                            .on_hover_text("Drag to the right or type a number to set a limit. 0 is no limit.");
+                            auto.limit = (limit > 0).then_some(limit);
                         });
                     });
                     ui.add(
                         Label::new(
-                            "In projects that you trust. It gets the result of each try and fixes what is wrong. Each result is one more request at your plan or API costs.",
+                            "In projects that you trust. It gets the result of each try, fixes what is wrong and stops when it gets the same result 3 times. Each result is one more request at your plan or API costs.",
                         )
                         .wrap(),
                     );

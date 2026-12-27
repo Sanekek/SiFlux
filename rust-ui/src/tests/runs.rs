@@ -49,7 +49,7 @@ fn shown(app: &mut App, ctx: &Context) -> String {
 #[test]
 fn the_assistant_builds_and_fixes_until_its_tries_are_used_up() {
     let (_fixture, mut app, ctx) = trusted();
-    app.agent.auto.limit = 2;
+    app.agent.auto.limit = Some(2);
     let show = app.monitor.show;
     app.agent.scripted = Some(change(&app, "// one\n", "build").to_string());
     app.send_agent("Blink", ctx.clone()).unwrap();
@@ -86,6 +86,38 @@ fn the_assistant_builds_and_fixes_until_its_tries_are_used_up() {
     assert_eq!(app.agent.auto.used, 0);
     settle(&mut app, &ctx);
     assert!(!app.monitor.busy() && app.agent.build.is_none(), "it asked for nothing");
+}
+
+#[test]
+fn the_assistant_stops_when_it_gets_no_further() {
+    let (_fixture, mut app, ctx) = trusted();
+    assert_eq!(app.agent.auto.limit, None);
+    // Seven different errors, then one that comes back although its line moves.
+    let mut errors: Vec<_> = (0..7).map(|n| format!("e{n}")).collect();
+    errors.extend(["again".to_owned(), "other".into(), "again".into(), "other".into(), "again".into()]);
+    app.agent.scripted = Some(change(&app, "// start\n", "build").to_string());
+    app.send_agent("Blink", ctx.clone()).unwrap();
+    settle(&mut app, &ctx);
+    for (n, error) in errors.iter().enumerate() {
+        assert!(app.monitor.busy() && app.agent.auto.used == n + 1, "{n}: {}", app.agent.status);
+        app.monitor.pretend_to_debug();
+        let text = shown(&mut app, &ctx);
+        assert!(text.lines().any(|line| line == format!("Try {}", n + 1)), "{text}");
+        let log = format!("<sketch>/blink.ino:{}:1: error: {error}", n + 1);
+        let result = json!({"error":"Compilation failed","log":log});
+        app.monitor.pretend_result(&app.project, app.board(), result);
+        app.agent.scripted = Some(change(&app, &format!("// {n}\n"), "build").to_string());
+        app.poll_agent(&ctx);
+        // The reply may be there already, and the next build on.
+        if app.agent.busy() {
+            settle(&mut app, &ctx);
+        }
+    }
+    assert!(!app.monitor.busy() && app.agent.build.is_some());
+    let text = shown(&mut app, &ctx);
+    assert!(text.contains("The assistant is stuck") && text.contains("It got the same result 3 times."), "{text}");
+    dialog_click(&mut app, &ctx, "Go on");
+    assert!(app.monitor.busy() && app.agent.auto.used == 1 && !app.agent.auto.stuck());
 }
 
 #[test]

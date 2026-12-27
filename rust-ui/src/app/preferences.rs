@@ -2,7 +2,7 @@ use crate::{
     App, Result,
     assistant::{
         provider::{LEVELS, Provider},
-        runs::{MOST_TRIES, TRIES},
+        runs::MOST_TRIES,
     },
     editor::{FONT_SIZES, TAB_WIDTHS},
     shell::LayoutPrefs,
@@ -31,9 +31,9 @@ pub struct Preferences {
     /// Assistants build and simulate trusted projects without a click.
     #[serde(default = "enabled")]
     auto: bool,
-    /// How often one message may build or simulate.
-    #[serde(default = "tries")]
-    tries: usize,
+    /// How often one message may build or simulate, if there is a limit.
+    #[serde(default)]
+    tries: Option<usize>,
     // Added later; older preference files default to the stable UI.
     #[serde(default)]
     dev: bool,
@@ -70,10 +70,6 @@ pub struct Preferences {
     hides_secrets: bool,
     #[serde(default)]
     code: CodePrefs,
-}
-
-fn tries() -> usize {
-    TRIES
 }
 
 fn enabled() -> bool {
@@ -190,7 +186,7 @@ impl App {
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;
         self.agent.auto.on = prefs.auto;
-        self.agent.auto.limit = prefs.tries.clamp(1, MOST_TRIES);
+        self.agent.auto.limit = prefs.tries.map(|tries| tries.clamp(1, MOST_TRIES));
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
         self.bridge.enabled = prefs.bridge;

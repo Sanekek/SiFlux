@@ -42,9 +42,10 @@ The assistant sees whether its change works, and goes on until it does:
 3. A simulation runs for 10 seconds. The assistant gets the result in another
    request and answers with a fix or with what it saw.
 
-One message starts at most 5 builds and simulations. After that you choose
-whether it goes on. **Edit → Preferences…** has the number, from 1 to 20. Each
-result is one more request on your plan or API key.
+It goes on until the result is right. When it gets the same result 3 times within
+its last 8 tries, it stops, and you choose whether it goes on. Each result is one
+more request on your plan or API key. **Edit → Preferences…** can set a limit from 1 to 20 on the tries of
+each message.
 
 The box in the chat and the toolbar show each run. **Stop** ends it, and nothing
 more is sent. A change of yours during a run ends the tries too. With **Auto** off,

@@ -104,8 +104,9 @@ These protect users and their hardware. Keep them.
   ask again.
 - They see the results: compiler messages, serial output and circuit values.
   Passwords, keys and host paths are hidden first.
-- The user sees each build and run, and can stop it at any time. Each message in the
-  chat has a limit on tries.
+- The user sees each build and run, and can stop it at any time. The chat stops by
+  itself when the assistant gets the same result again and again. The user can also
+  set a limit on tries.
 - On Linux, these builds can read only the project, its libraries and the tools. Where
   a system can't limit that, the trust window says so.
 - They get no shell, files outside the project, network listeners or devices.

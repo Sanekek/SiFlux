@@ -3,7 +3,7 @@
 use crate::{
     App, Project, Result,
     project::{After, Snapshot},
-    run::report::Report,
+    run::report::{Outcome, Report},
     setup,
 };
 use eframe::egui::Context;
@@ -13,9 +13,12 @@ use embedded_lab::{
 };
 use std::time::Duration;
 
-/// How often one message may build or simulate, unless the user picked another number.
-pub const TRIES: usize = 5;
+/// The highest limit that the user can set on the tries of one message.
 pub const MOST_TRIES: usize = 20;
+/// The assistant is stuck when it gets the same result this often within its recent tries. It may go back
+/// and forth between two mistakes, so they need not come in a row.
+const STUCK: usize = 3;
+const RECENT: usize = 8;
 /// How long a simulation runs, in seconds.
 pub const LENGTH: u64 = 10;
 
@@ -25,15 +28,43 @@ pub const NEXT_MESSAGE: &str = "The assistant sees it with your next message.";
 /// What the assistant can do without asking.
 pub struct Auto {
     pub on: bool,
-    /// How many builds and simulations one message may cause. Each result is another request.
-    pub limit: usize,
+    /// How many builds and simulations one message may cause, if the user wants a limit. Each result is
+    /// another request.
+    pub limit: Option<usize>,
     /// How many the current message caused.
     pub used: usize,
+    /// The results of the recent ones, the newest at the end.
+    recent: Vec<Outcome>,
+}
+
+impl Auto {
+    /// The user wrote or clicked, so counting starts over.
+    pub fn restart(&mut self) {
+        self.used = 0;
+        self.recent.clear();
+    }
+
+    /// Whether the last result is one that the assistant got again and again.
+    pub fn stuck(&self) -> bool {
+        let same = |last: &Outcome| self.recent.iter().filter(|before| before.same(last)).count();
+        self.recent.last().is_some_and(|last| same(last) >= STUCK)
+    }
+
+    pub fn may_go_on(&self) -> bool {
+        !self.stuck() && self.limit.is_none_or(|limit| self.used < limit)
+    }
+
+    fn note(&mut self, outcome: Outcome) {
+        if self.recent.len() == RECENT {
+            self.recent.remove(0);
+        }
+        self.recent.push(outcome);
+    }
 }
 
 impl Default for Auto {
     fn default() -> Self {
-        Self { on: true, limit: TRIES, used: 0 }
+        Self { on: true, limit: None, used: 0, recent: vec![] }
     }
 }
 
@@ -44,12 +75,15 @@ pub const WAITING: &str =
     "The user starts builds and simulations themselves, also those that you ask for with action build or check.";
 
 /// What the assistant is asked after a run.
-pub fn task(simulated: bool, left: usize) -> String {
+pub fn task(simulated: bool, auto: &Auto) -> String {
     let what = if simulated { "simulation" } else { "build" };
-    let next = match left {
-        0 => "This was the last try for this message. If something is still wrong, say what it is and what you would do next, with action none.".into(),
-        1 => "If something is wrong, fix it and ask for a build or simulation again. You have 1 more try.".into(),
-        n => format!("If something is wrong, fix it and ask for a build or simulation again. You have {n} more tries."),
+    let fix = "If something is wrong, fix it and ask for a build or simulation again.";
+    let next = match auto.limit.map(|limit| limit.saturating_sub(auto.used)) {
+        _ if auto.stuck() => format!("You got the same result {STUCK} times. If something is still wrong, do not try again: say what it is, what you tried and what you need to know from the user, with action none."),
+        Some(0) => "This was the last try for this message. If something is still wrong, say what it is and what you would do next, with action none.".into(),
+        Some(1) => format!("{fix} You have 1 more try."),
+        Some(n) => format!("{fix} You have {n} more tries."),
+        None => format!("{fix} If you get no further, say what is in the way, with action none."),
     };
     format!(
         "This message is from SiFlux, not from the user. last_run is the result of the {what} that you asked for. Compare it with what the user wants. If it is right, change nothing and say in one or two sentences what you saw, with action none. {next} It was a simulation at most, so do not say that anything works on a real board."
@@ -98,7 +132,7 @@ impl App {
         let auto = &self.agent.auto;
         if free
             && auto.on
-            && auto.used < auto.limit
+            && auto.may_go_on()
             && self.trusts()
             && self.tools_ready(board)
             && let Err(e) = self.run_for_chat(ctx)
@@ -122,7 +156,7 @@ impl App {
             // The request waits until the user has installed them.
             return Ok(());
         }
-        self.agent.auto.used = 0;
+        self.agent.auto.restart();
         if !self.trusts() {
             if !snapshot.warnings.is_empty() {
                 // There is more to read than fits below a reply.
@@ -161,6 +195,7 @@ impl App {
             self.agent.status = "The run left no result. See Output.".into();
             return;
         };
+        self.agent.auto.note(report.outcome(self.project.graph.as_ref()));
         if !self.agent.auto.on {
             // Another request is up to the user. Their next message takes the result along.
             self.agent.status = format!("{} {NEXT_MESSAGE}", report.short);

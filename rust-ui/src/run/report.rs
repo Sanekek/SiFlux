@@ -169,6 +169,8 @@ fn each_text(value: &mut Value, change: &dyn Fn(&mut String)) {
 pub struct Report {
     /// Everything as it was. Assistants get [`Report::shared`].
     data: Value,
+    /// What the compiler said, without places.
+    messages: Vec<String>,
     /// How the pins stood at the end of a simulation.
     pub states: Option<Case>,
     /// The same in a few words, for the user.
@@ -176,7 +178,59 @@ pub struct Report {
     pub simulated: bool,
 }
 
+/// What tells whether another try got any further.
+pub struct Outcome {
+    simulated: bool,
+    error: String,
+    /// Compiler messages without their places, which move with every edit, or the log if there are none.
+    messages: Vec<String>,
+    serial: String,
+    /// The rate, the time at a high level in percent and the state at the end of each pin.
+    pins: Vec<(f64, f64, Value)>,
+    graph: Option<Value>,
+}
+
+impl Outcome {
+    /// Two runs of the same sketch are never equally long to the byte.
+    pub fn same(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() <= (a.max(b) * 0.05).max(0.2);
+        let alike = |a: &(f64, f64, Value), b: &(f64, f64, Value)| {
+            near(a.0, b.0) && (a.1 - b.1).abs() <= 5. && (a.0 > 0. || a.2 == b.2)
+        };
+        let (short, long) = match self.serial.len() <= other.serial.len() {
+            true => (&self.serial, &other.serial),
+            false => (&other.serial, &self.serial),
+        };
+        // The last line can be cut anywhere.
+        let whole = short.rfind('\n').map_or(short.as_str(), |end| &short[..end]);
+        (self.simulated, &self.error, &self.messages) == (other.simulated, &other.error, &other.messages)
+            && short.is_empty() == long.is_empty()
+            && long.starts_with(whole)
+            && self.pins.len() == other.pins.len()
+            && self.pins.iter().zip(&other.pins).all(|(a, b)| alike(a, b))
+            && self.graph == other.graph
+    }
+}
+
 impl Report {
+    /// `graph` is the wiring that ran. A build does not depend on it.
+    pub fn outcome(&self, graph: Option<&Value>) -> Outcome {
+        let text = |name: &str| self.data[name].as_str().unwrap_or_default().to_owned();
+        let pin = |pin: &Value| {
+            let number = |name: &str| pin[name].as_f64().unwrap_or_default();
+            (number("hertz"), number("high_percent"), pin["end"].clone())
+        };
+        let messages = if self.messages.is_empty() { vec![text("log")] } else { self.messages.clone() };
+        Outcome {
+            simulated: self.simulated,
+            error: text("error"),
+            messages,
+            serial: text("serial"),
+            pins: self.data["pins"].as_array().into_iter().flatten().map(pin).collect(),
+            graph: graph.filter(|_| self.simulated).cloned(),
+        }
+    }
+
     /// What an assistant gets: without passwords, keys and folders of this computer, and not too long.
     pub fn shared(mut self, cover: &mut Cover) -> Value {
         without_folders(&mut self.data);
@@ -201,6 +255,7 @@ impl Monitor {
             self.build.report.as_ref().filter(|_| !self.busy() && !self.preview && self.source.is_some())?;
         let error = self.result["error"].as_str();
         let mut data = json!({});
+        let said: Vec<_> = build.diagnostics.iter().map(|d| d.message.clone()).collect();
         let count = |severity| build.diagnostics.iter().filter(|d| d.severity == severity).count();
         let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
         let messages: Vec<_> = build
@@ -230,11 +285,12 @@ impl Monitor {
                 1 => "The build failed with 1 error.".into(),
                 n => format!("The build failed with {n} errors."),
             };
-            return Some(Report { data, states: None, short, simulated: false });
+            return Some(Report { data, messages: said, states: None, short, simulated: false });
         }
         if !self.simulated {
             data["state"] = json!("The build succeeded. Nothing was simulated.");
-            return Some(Report { data, states: None, short: "The build succeeded.".into(), simulated: false });
+            let short = "The build succeeded.".into();
+            return Some(Report { data, messages: said, states: None, short, simulated: false });
         }
         let measured = self.result["measurement"].as_object();
         let seconds = match (self.signals.tracks.is_empty(), measured) {
@@ -310,7 +366,7 @@ impl Monitor {
             );
         }
         let states = Some(self.signals.states()).filter(|states| !states.is_empty() && !self.touched);
-        Some(Report { data, states, short, simulated: true })
+        Some(Report { data, messages: said, states, short, simulated: true })
     }
 }
 

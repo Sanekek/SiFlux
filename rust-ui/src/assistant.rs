@@ -360,7 +360,7 @@ impl Agent {
         self.status.clear();
         self.build = None;
         self.run = None;
-        self.auto.used = 0;
+        self.auto.restart();
     }
     /// Switching backends starts a fresh conversation with its defaults.
     /// Checks the fixed package locations. Runs only on demand, never polled.
@@ -602,15 +602,14 @@ impl App {
     pub fn send_agent(&mut self, text: &str, ctx: Context) -> Result<()> {
         let run = self.last_run();
         self.request("You", text, text, run, ctx)?;
-        self.agent.auto.used = 0;
+        self.agent.auto.restart();
         Ok(())
     }
 
     /// Goes on after a build or simulation that the assistant asked for.
     fn send_result(&mut self, report: Report, ctx: &Context) -> Result<()> {
-        let left = self.agent.auto.limit.saturating_sub(self.agent.auto.used);
         let (short, simulated) = (report.short.clone(), report.simulated);
-        self.request(SIFLUX, &short, &runs::task(simulated, left), Some(report), ctx.clone())
+        self.request(SIFLUX, &short, &runs::task(simulated, &self.agent.auto), Some(report), ctx.clone())
     }
 
     /// Sends `task`, which the chat shows as `text` from `role`.

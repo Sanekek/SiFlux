@@ -156,6 +156,28 @@ fn the_end_of_the_circuit_is_not_calculated_after_the_user_moved_something() {
 }
 
 #[test]
+fn the_same_result_is_known_again() {
+    let blink = |half: u64, serial: &str, graph: &Value| {
+        let points = (0..10_000 / half).map(|n| point(n * half, u128::from(n % 2) << 8, 1 << 8)).collect();
+        let batch = capture(vec![channel("D8", "R1", Signal::Output(8))], points);
+        ran(Some(batch), serial, json!({"board":"uno"})).outcome(Some(graph))
+    };
+    let (graph, other) = (json!({"parts":{}}), json!({"parts":{"R1":"Resistor"}}));
+    let first = blink(500, "on\noff\non\n", &graph);
+    // It ran a little longer, and a line was cut.
+    assert!(first.same(&blink(505, "on\noff\non\nof", &graph)));
+    for changed in [
+        blink(250, "on\noff\non\n", &graph),
+        blink(500, "on\non\non\n", &graph),
+        blink(500, "", &graph),
+        blink(500, "on\noff\non\n", &other),
+        ran(None, "on\noff\non\n", json!({"error":"Floating input on D2."})).outcome(Some(&graph)),
+    ] {
+        assert!(!first.same(&changed) && !changed.same(&first));
+    }
+}
+
+#[test]
 fn there_is_no_report_without_a_finished_build() {
     let mut monitor = Monitor::default();
     assert!(monitor.report().is_none());

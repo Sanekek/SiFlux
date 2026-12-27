@@ -4,6 +4,7 @@ pub(crate) mod changes;
 mod chat;
 mod files;
 mod menus;
+mod no_file;
 pub(crate) mod palette;
 mod rail;
 mod toolbar;
@@ -28,6 +29,7 @@ const RAIL: f32 = 44.;
 
 const SECTIONS: [&str; 5] = ["Parts", "Pin inspector", "Files", "Libraries", "Debugger"];
 
+pub(crate) const FILES: usize = 2;
 pub(crate) const LIBRARIES: usize = 3;
 const DEBUGGER: usize = 4;
 
@@ -163,7 +165,7 @@ impl Default for Panes {
                 as usize;
         Self {
             selection: None,
-            section: 2,
+            section: FILES,
             tabs: vec!["Untitled.ino".into()],
             layout: LayoutPrefs::default(),
             middle: f32::INFINITY,
@@ -206,7 +208,7 @@ impl Panes {
     }
     pub fn files(&mut self) {
         self.layout.left = true;
-        self.section = 2;
+        self.section = FILES;
     }
     /// Show the debugger until the run ends.
     pub fn debugger(&mut self) {
@@ -509,12 +511,7 @@ impl App {
     fn code_view(&mut self, ui: &mut Ui, inset: f32) {
         let r = ui.max_rect();
         if self.active.is_empty() {
-            let button = Rect::from_center_size(r.center(), r.size().min(vec2(300., 32.)));
-            if flat(ui, button, &format!("Open a project file    {}", Shortcut::Files.label(ui.ctx())), false)
-                .clicked()
-            {
-                self.panes.files();
-            }
+            self.no_file(ui);
             return;
         }
         let open = |project: &crate::Project, k: &str| {

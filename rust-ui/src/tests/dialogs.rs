@@ -276,7 +276,7 @@ fn saving_shows_the_place_and_says_when_a_name_is_taken() {
 }
 
 /// A frame as the window system asks for it.
-fn whole_frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> String {
+pub(super) fn whole_frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> String {
     let mut input = RawInput { events, ..Default::default() };
     eframe::App::raw_input_hook(app, ctx, &mut input);
     let _ = ctx.run(input.take(), |ctx| {

@@ -383,7 +383,7 @@ impl App {
         if self.project.graph.is_some() && (self.wiring || self.panes.layout.both) {
             self.panes.section = 0;
         } else if self.panes.section == 0 {
-            self.panes.section = 2;
+            self.panes.section = crate::shell::FILES;
         }
     }
     pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {

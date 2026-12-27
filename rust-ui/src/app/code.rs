@@ -103,7 +103,7 @@ impl App {
         all
     }
 
-    /// Go to the change below the caret, in this file or the next one.
+    /// Go to the change below the caret, in this file, the next one or the wiring.
     pub(crate) fn next_change(&mut self) {
         let here = (self.active.clone(), self.editor.selection(&self.active).start);
         let mut places: Vec<_> = Vec::new();
@@ -111,7 +111,10 @@ impl App {
             places.extend(page.hunks.iter().map(|hunk| (name.clone(), page.lines.start(hunk.lines.start))));
         }
         places.sort();
-        if let Some((name, at)) = places.iter().find(|place| **place > here).or(places.first()).cloned() {
+        let next = if self.wiring { places.first() } else { places.iter().find(|place| **place > here) };
+        if next.is_none() && self.canvas.marked() && !self.wiring_shown() {
+            self.wiring = true;
+        } else if let Some((name, at)) = next.or(places.first()).cloned() {
             self.open_range(name, at..at);
         }
     }

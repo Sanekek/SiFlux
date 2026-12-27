@@ -77,7 +77,7 @@ impl App {
                 small(
                     ui,
                     "Chat in Claude Desktop, Cursor or another app that supports MCP. It reads the project open \
-                     here and proposes changes for you to review.",
+                     here and changes it. You can undo each change.",
                     MUTED,
                 );
                 let available = linux_only("Connecting external apps");

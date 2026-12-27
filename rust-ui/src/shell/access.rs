@@ -38,8 +38,8 @@ impl App {
             let (allow, deny, right) = ui
                 .scope_builder(buttons, |ui| {
                     let allow = dialog_button(ui, "Allow", 73., true, INK).on_hover_text(
-                        "It can read this project and suggest changes. You decide about each one. This ends when \
-                         it disconnects or you open another project.",
+                        "It can read and change this project. You can undo each change. This ends when it \
+                         disconnects or you open another project.",
                     );
                     let deny = dialog_button(ui, "Don’t allow", 102., false, MUTED)
                         .on_hover_text("It can ask again after it reconnects");

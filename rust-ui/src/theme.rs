@@ -285,17 +285,6 @@ pub fn dialog_footer<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     let size = vec2(ui.available_width(), 30.);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), content).inner
 }
-pub fn gradient(p: &Painter, r: Rect, from: Color32, to: Color32) {
-    let mut mesh = Mesh::default();
-    for (point, color) in
-        [(r.left_top(), from), (r.right_top(), from), (r.right_bottom(), to), (r.left_bottom(), to)]
-    {
-        mesh.colored_vertex(point, color)
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(2, 3, 0);
-    p.add(mesh);
-}
 
 // Keep egui's wheel, track and thumb handling. Reserve space at each end for
 // the step buttons and draw a thin outline around the movable thumb.

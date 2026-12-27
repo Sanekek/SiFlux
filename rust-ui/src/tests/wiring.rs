@@ -65,71 +65,6 @@ fn save_commits_in_progress_caption_and_invalid_value_blocks_save() {
 }
 
 #[test]
-fn circuit_review_matches_switch_fixture_and_keeps_edits_pending() {
-    let (_fixture, mut app, ctx) = desktop();
-    let mut base = Project::new("Circuit");
-    let mut graph: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
-    graph["version"] = json!(2);
-    base.graph = Some(graph);
-    app.replace(base, true).unwrap();
-    let base = app.project.clone();
-    let mut reply = answer();
-    reply["parts"] = json!([
-        {"id":"toggle","kind":"Switch","x":520,"y":50,"rotation":0,"value":""},
-        {"id":"r1","kind":"Resistor","x":360,"y":286,"rotation":0,"value":"470"}
-    ]);
-    reply["remove"] = json!(["sw"]);
-    reply["connect"] =
-        json!([{"a":"uno.D2","b":"toggle.A"},{"a":"toggle.B","b":"uno.GND"},{"a":"r2.2","b":"toggle.A"}]);
-    reply["files"] = json!([{"name":base.main(),"text":"// proposed\n"}]);
-    reply["action"] = json!("build");
-    let reply = reply.to_string();
-    app.receive_agent(&reply).unwrap();
-    frame(&mut app, &ctx, vec![]);
-    let labels = |app: &mut App| labels(ctx.run(RawInput::default(), |ctx| app.layout(ctx)));
-    let named = |s: &str, id: &str| s.lines().any(|line| line == id);
-    let changes = labels(&mut app);
-    for s in [
-        "1 added",
-        "3 changed",
-        "1 removed",
-        "330 Ω → 470 Ω",
-        "toggle.A ↔ uno.D2",
-        "sw.B ↔ uno.GND",
-        "toggle D2 INPUT",
-        "Diff + sketch",
-    ] {
-        assert!(changes.contains(s), "{s} missing from {changes}");
-    }
-    click(&mut app, &ctx, pos2(410., 64.));
-    let before = labels(&mut app);
-    assert!(named(&before, "sw") && !named(&before, "toggle"));
-    click(&mut app, &ctx, pos2(555., 64.));
-    let after = labels(&mut app);
-    assert!(!named(&after, "sw") && named(&after, "toggle"));
-    click(&mut app, &ctx, pos2(650., 64.));
-    assert!(labels(&mut app).contains("+ // proposed"));
-    assert_eq!(app.project, base);
-    assert!(app.agent.build.is_none());
-    click(&mut app, &ctx, pos2(890., 568.));
-    assert!(app.agent.pending.is_none() && app.agent.build.is_none());
-    assert_eq!(app.project, base);
-    app.receive_agent(&reply).unwrap();
-    app.project.files.get_mut(&base.main()).unwrap().push(' ');
-    app.decide_wiring(true);
-    assert!(app.agent.status.contains("changed") && app.agent.build.is_none());
-    assert_eq!(app.project.graph, base.graph);
-    app.project = base.clone();
-    app.receive_agent(&reply).unwrap();
-    click(&mut app, &ctx, pos2(966., 568.));
-    assert!(app.agent.build.is_some());
-    assert!(app.agent.pending.is_none() && app.dirty() && !app.monitor.busy());
-    assert_eq!(app.project.files[&base.main()], "// proposed\n");
-    assert_eq!(app.project.graph.as_ref().unwrap()["properties"]["r1"]["ohms"], 470);
-    assert_eq!(app.undo_review.unwrap().0, base);
-}
-
-#[test]
 fn missing_part_values_block_the_whole_reply_until_corrected() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
@@ -146,12 +81,11 @@ fn missing_part_values_block_the_whole_reply_until_corrected() {
         let error = app.receive_agent(&reply.to_string()).unwrap_err().to_string();
         assert!(error.contains(kind) && error.contains(unit) && error.contains(value));
         assert_eq!(app.project, base);
-        assert!(app.agent.pending.is_none());
         reply["parts"][0]["value"] = json!(value);
         app.receive_agent(&reply.to_string()).unwrap();
-        assert!(app.agent.pending.is_some());
+        assert_ne!(app.project, base);
+        app.undo_edit();
         assert_eq!(app.project, base);
-        app.decide_wiring(false);
     }
 }
 

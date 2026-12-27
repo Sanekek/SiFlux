@@ -20,29 +20,25 @@ pub(super) fn rail_outline(corners: &[Pos2], stroke: Stroke) -> Shape {
     Shape::closed_line(path, stroke)
 }
 
-pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, reviewing: bool) {
+pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes) {
     let rail = ui.max_rect();
     let p = ui.painter();
     p.vline(rail.right() - 0.5, rail.y_range(), SEP);
     let buttons = std::array::from_fn::<_, { SECTIONS.len() }, _>(|index| {
         let slot = Rect::from_min_size(rail.min + vec2(0., 3. + index as f32 * RAIL), Vec2::splat(RAIL));
-        let enabled = !reviewing;
-        let sense = if enabled { Sense::click() } else { Sense::hover() };
-        let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), sense);
-        if enabled && res.clicked() {
+        let res = ui.interact(slot, Id::new(("sidebar", SECTIONS[index])), Sense::click());
+        if res.clicked() {
             panes.layout.left = !panes.layout.left || panes.section != index;
             panes.section = index;
         }
-        (res, enabled)
+        res
     });
-    for (index, (res, enabled)) in buttons.into_iter().enumerate() {
+    for (index, res) in buttons.into_iter().enumerate() {
         let slot = res.rect;
         let name = SECTIONS[index];
-        let selected = enabled && panes.layout.left && panes.section == index;
-        res.widget_info(|| {
-            WidgetInfo::selected(WidgetType::SelectableLabel, enabled && ui.is_enabled(), selected, name)
-        });
-        let hot = enabled && (res.hovered() || res.has_focus());
+        let selected = panes.layout.left && panes.section == index;
+        res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, name));
+        let hot = res.hovered() || res.has_focus();
         if selected || hot {
             p.rect(
                 slot.shrink(5.),
@@ -55,16 +51,7 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, reviewing: bool) {
         if selected {
             p.rect_filled(Rect::from_center_size(slot.left_center() + vec2(1., 0.), vec2(2., 24.)), 1., INK);
         }
-        let stroke = Stroke::new(
-            1.6_f32,
-            if !enabled {
-                rgb(0x66696e)
-            } else if selected || hot {
-                Color32::WHITE
-            } else {
-                ICON
-            },
-        );
+        let stroke = Stroke::new(1.6_f32, if selected || hot { Color32::WHITE } else { ICON });
         let at = |x, y| slot.center() + vec2(x, y);
         match index {
             0 => {
@@ -115,18 +102,6 @@ pub(super) fn sidebar_rail(ui: &mut Ui, panes: &mut Panes, reviewing: bool) {
                 p.line_segment([at(-10., -1.), at(10., -1.)], stroke);
             }
         }
-        if enabled {
-            res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
-        } else {
-            res.on_hover_text("Finish reviewing changes first");
-        }
-    }
-    if reviewing {
-        let slot = Rect::from_min_size(rail.min + vec2(0., 3. + SECTIONS.len() as f32 * RAIL), Vec2::splat(RAIL));
-        let changes = flat(ui, slot.shrink(5.), "", panes.layout.left);
-        text(ui.painter(), slot.center(), Align2::CENTER_CENTER, "±", 19., INK);
-        if changes.on_hover_text("Changes").clicked() {
-            panes.layout.left = !panes.layout.left;
-        }
+        res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
     }
 }

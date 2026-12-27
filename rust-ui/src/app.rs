@@ -17,7 +17,7 @@ use crate::{
     editor::Editor,
     libraries::{self, catalog},
     project::{
-        After, Project, Snapshot,
+        After, Edit, Project, Snapshot,
         store::{self, Book},
     },
     run::{CIRCUIT, Monitor, PLOTTER},
@@ -261,8 +261,9 @@ impl App {
         self.draft_due = Some(Instant::now() + Duration::from_millis(700));
     }
     pub fn update_draft(&mut self, ctx: &Context) {
+        let foreign = std::mem::take(&mut self.canvas.foreign);
         if std::mem::take(&mut self.canvas.changed) {
-            self.edited_here();
+            if foreign { self.edited() } else { self.edited_here() }
         }
         let Some(due) = self.draft_due else { return };
         let now = Instant::now();
@@ -293,9 +294,45 @@ impl App {
     }
     pub(crate) fn undo_edit(&mut self) {
         if let Some((old, _)) = self.undo_review.take() {
-            let result = self.install(Project { board: self.project.board, ..old });
+            let result = self.take_over(Project { board: self.project.board, ..old });
             self.report(result);
         }
+    }
+    /// Applies what an assistant changed. The user can keep or undo it afterwards.
+    pub(crate) fn accept(&mut self, next: Project, edit: &Edit) -> Result<()> {
+        let old = self.project.clone();
+        let wiring = match (&old.graph, &next.graph) {
+            (Some(before), Some(after)) if before != after => {
+                Some((before, canvas::Review::new(&old, &next, edit.diff.clone())?))
+            }
+            _ => None,
+        };
+        self.take_over(next)?;
+        self.review_edits(&old);
+        if let Some((before, review)) = wiring {
+            self.canvas.mark(before)?;
+            self.last_wiring = Some(Box::new(review));
+        }
+        self.undo_review = Some((old, self.project.clone()));
+        Ok(())
+    }
+    /// Continues with another version of this project. Tabs, view and the steps to undo stay.
+    fn take_over(&mut self, next: Project) -> Result<()> {
+        match (&self.project.graph, &next.graph) {
+            (Some(now), Some(new)) if now != new => {
+                let mut graph = now.clone();
+                self.canvas.take_over(&mut graph, new)?;
+                self.last_wiring = None;
+            }
+            (now, new) if now != new => return self.install(next),
+            _ => {}
+        }
+        self.debugger.project_changed(&self.project, &next);
+        self.project = next;
+        self.edited();
+        self.undo_review = None;
+        self.undo = None;
+        Ok(())
     }
     pub fn stale(&self) -> bool {
         self.monitor.source.as_ref().is_some_and(|(p, b)| !p.builds_like(&self.project) || *b != self.board())
@@ -711,7 +748,7 @@ impl eframe::App for App {
         }
         // Another program can only have changed the project while its window was in front.
         self.disk_due |= ctx.input(|i| i.events.contains(&Event::WindowFocused(true)));
-        if self.disk_due && self.dialog.is_none() && self.agent.pending.is_none() && !self.closing {
+        if self.disk_due && self.dialog.is_none() && !self.closing {
             self.disk_due = false;
             self.look_at_disk(None);
         }
@@ -721,7 +758,7 @@ impl eframe::App for App {
         self.poll_libraries(ctx);
         self.poll_catalog(ctx);
         self.hear_helper();
-        let free = self.dialog.is_none() && self.agent.pending.is_none() && self.palette.is_none();
+        let free = self.dialog.is_none() && self.palette.is_none();
         if free && !self.canvas.asks() {
             self.shortcuts(ctx);
         }

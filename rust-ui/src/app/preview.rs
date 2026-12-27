@@ -83,7 +83,7 @@ impl Preview {
         let content = Rect::from_min_max(r.min + vec2(0., 40.), r.max);
         match &mut self.content {
             Content::Review(review) => {
-                return review.show_read_only(ui, content, self.title);
+                return review.show(ui, content, self.title);
             }
             Content::Monitor(monitor) => {
                 let mut body = pane(ui, content, "dev-preview-monitor");
@@ -144,7 +144,7 @@ fn circuit_diff() -> Result<Box<canvas::Review>> {
         ]
     });
     let (after, edit) = before.review(&reply.to_string(), true)?;
-    Ok(canvas::Review::new(&before, &after, edit.diff)?.preview())
+    Ok(Box::new(canvas::Review::new(&before, &after, edit.diff)?.preview()))
 }
 
 /// A room whose heater follows a target, 50 times per second.

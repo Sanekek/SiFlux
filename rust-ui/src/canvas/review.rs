@@ -1,4 +1,4 @@
-//! Read-only, independently routed snapshots with a shared camera.
+//! What the last change did to the wiring: read-only, independently routed snapshots with a shared camera.
 use super::{effect::Effect, *};
 
 pub(super) const ADDED: Color32 = rgb(0x56e09e);
@@ -8,6 +8,8 @@ pub(super) const REMOVED: Color32 = rgb(0xff8e97);
 #[derive(Default)]
 pub(super) struct Overlay {
     pub removed: bool,
+    /// On the circuit that the user works on, which looks as usual otherwise.
+    pub working: bool,
     pub wires: BTreeSet<usize>,
     /// Pins that are on another supply than on the other side.
     pub supplies: BTreeSet<String>,
@@ -32,7 +34,8 @@ pub struct Review {
     pan: Vec2,
     sketch: bool,
     pub diff: String,
-    read_only: Option<&'static str>,
+    /// Where the change comes from.
+    source: &'static str,
     effect: Effect,
 }
 
@@ -60,35 +63,41 @@ fn connections(side: &Canvas, other: &Canvas, touched: &mut Selection) -> Overla
     layer
 }
 
+/// What is different: what `before` had, and what `after` has.
+pub(super) fn compare(before: &Canvas, after: &Canvas) -> (Overlay, Overlay) {
+    let mut touched = Selection::new();
+    let mut old = Overlay { removed: true, ..connections(before, after, &mut touched) };
+    let mut new = connections(after, before, &mut touched);
+    for id in before.diagram.parts.keys() {
+        if !after.diagram.parts.contains_key(id) {
+            old.parts.insert(id.clone(), REMOVED);
+        }
+    }
+    for (id, part) in &after.diagram.parts {
+        let color = match before.diagram.parts.get(id) {
+            None => ADDED,
+            Some(prev)
+                // Automatic terminal reflow is a consequence of edits to other parts.
+                if prev.mid != part.mid
+                    || prev.angle != part.angle
+                    || prev.pins.iter().map(|p| &p.0).ne(part.pins.iter().map(|p| &p.0))
+                    || before.info["components"][id] != after.info["components"][id]
+                    || touched.contains(id) =>
+            {
+                CHANGED
+            }
+            _ => continue,
+        };
+        new.parts.insert(id.clone(), color);
+    }
+    (old, new)
+}
+
 impl Review {
     pub fn new(base: &crate::Project, next: &crate::Project, diff: String) -> Result<Self> {
         let before = base.graph.as_ref().map(Canvas::load).transpose()?.unwrap_or_default();
         let after = Canvas::load(next.graph.as_ref().ok_or("Missing proposed circuit")?)?;
-        let mut touched = Selection::new();
-        let mut old = Overlay { removed: true, ..connections(&before, &after, &mut touched) };
-        let mut new = connections(&after, &before, &mut touched);
-        for id in before.diagram.parts.keys() {
-            if !after.diagram.parts.contains_key(id) {
-                old.parts.insert(id.clone(), REMOVED);
-            }
-        }
-        for (id, part) in &after.diagram.parts {
-            let color = match before.diagram.parts.get(id) {
-                None => ADDED,
-                Some(prev)
-                    // Automatic terminal reflow is a consequence of edits to other parts.
-                    if prev.mid != part.mid
-                        || prev.angle != part.angle
-                        || prev.pins.iter().map(|p| &p.0).ne(part.pins.iter().map(|p| &p.0))
-                        || before.info["components"][id] != after.info["components"][id]
-                        || touched.contains(id) =>
-                {
-                    CHANGED
-                }
-                _ => continue,
-            };
-            new.parts.insert(id.clone(), color);
-        }
+        let (old, new) = compare(&before, &after);
         Ok(Self {
             before,
             after,
@@ -99,23 +108,13 @@ impl Review {
             pan: Vec2::ZERO,
             sketch: base.files != next.files,
             diff,
-            read_only: None,
+            source: "Applied · Read only",
             effect: Effect::default(),
         })
     }
 
-    pub fn applied(mut self) -> Box<Self> {
-        self.mode = Mode::Changes;
-        self.zoom = 1.;
-        self.pan = Vec2::ZERO;
-        self.read_only = Some("Applied · Read only");
-        Box::new(self)
-    }
-
-    pub fn preview(self) -> Box<Self> {
-        let mut preview = self.applied();
-        preview.read_only = Some("Preview · sample changes");
-        preview
+    pub fn preview(self) -> Self {
+        Self { source: "Preview · sample changes", ..self }
     }
 
     fn description(&self, id: &str) -> String {
@@ -176,7 +175,7 @@ impl Review {
         self.effect.poll(ctx, &self.before.info["graph"], &self.after.info["graph"]);
     }
 
-    pub fn list(&mut self, ui: &mut Ui) {
+    fn list(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
         ScrollArea::vertical().id_salt("proposal").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
@@ -216,11 +215,7 @@ impl Review {
             if self.sketch {
                 ui.add_space(10.);
                 ui.strong("Sketch included");
-                ui.label(if self.read_only.is_some() {
-                    "Source changes were applied too."
-                } else {
-                    "Accept applies the source changes too."
-                });
+                ui.label("Source changes were applied too.");
             }
         });
     }
@@ -270,17 +265,18 @@ impl Review {
         }
     }
 
-    pub fn show_read_only(&mut self, ui: &mut Ui, rect: Rect, title: &str) -> bool {
+    /// Returns false when the user closes it.
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, title: &str) -> bool {
         let split = rect.left() + (rect.width() * 0.29).min(350.);
         let mut side = pane(ui, rect.with_max_x(split - 14.), "review-list");
         side.heading(title);
         side.add_space(10.);
         self.list(&mut side);
         let mut board = pane(ui, rect.with_min_x(split), "review-board");
-        self.show(&mut board).is_none()
+        self.comparison(&mut board)
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<bool> {
+    fn comparison(&mut self, ui: &mut Ui) -> bool {
         self.poll(ui.ctx());
         let r = ui.max_rect();
         let mut x = r.left() + 8.;
@@ -333,34 +329,9 @@ impl Review {
                 color,
             );
         }
-        let accept = Rect::from_min_size(r.max - vec2(80., 39.), vec2(70., 32.));
-        if let Some(label) = self.read_only {
-            text(ui.painter(), r.left_bottom() + vec2(10., -23.), Align2::LEFT_CENTER, label, 14., MUTED);
-            return flat(ui, accept, "Close", true).clicked().then_some(false);
-        }
-        let undo = accept.translate(vec2(-74., 0.));
-        let at = r.left_bottom() + vec2(10., -23.);
-        if let Some((title, details, color)) = self.effect.warning() {
-            // Also seen while the list of changes is hidden.
-            text(ui.painter(), at, Align2::LEFT_CENTER, &title, 15., color);
-            let area = Rect::from_min_max(at - vec2(0., 12.), pos2(undo.left() - 8., at.y + 12.));
-            ui.interact(area, ui.id().with("problems"), Sense::hover()).on_hover_text(details);
-        } else {
-            let title = if self.sketch { "Wiring + sketch" } else { "Wiring edit" };
-            text(ui.painter(), at, Align2::LEFT_CENTER, title, 15., INK);
-        }
-        if flat(ui, undo, "Undo", false).on_hover_text("Discard this proposal").clicked() {
-            return Some(false);
-        }
-        let res = ui.interact(accept, ui.id().with("accept"), Sense::click());
-        gradient(
-            ui.painter(),
-            accept,
-            Color32::WHITE,
-            if res.hovered() || res.has_focus() { rgb(0xeeeeee) } else { rgb(0xc7c9cc) },
-        );
-        text(ui.painter(), accept.center(), Align2::CENTER_CENTER, "Accept", 13., FIELD);
-        res.on_hover_text("Apply to the editor without saving").clicked().then_some(true)
+        text(ui.painter(), r.left_bottom() + vec2(10., -23.), Align2::LEFT_CENTER, self.source, 14., MUTED);
+        let close = Rect::from_min_size(r.max - vec2(80., 39.), vec2(70., 32.));
+        !flat(ui, close, "Close", true).clicked()
     }
 }
 
@@ -393,7 +364,7 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
             },
             |ctx| {
                 CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                    review.show(ui);
+                    review.comparison(ui);
                 });
             },
         );

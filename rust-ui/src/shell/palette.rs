@@ -104,7 +104,7 @@ impl App {
 
     pub(super) fn palette(&mut self, ctx: &Context) {
         let Some(mut palette) = self.palette.take() else { return };
-        if self.dialog.is_some() || self.agent.pending.is_some() {
+        if self.dialog.is_some() {
             return;
         }
         let screen = ctx.content_rect();

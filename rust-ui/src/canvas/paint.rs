@@ -524,6 +524,8 @@ impl Canvas {
         };
         let hovered = pointer.and_then(|pt| diagram.hit(pt));
         let ghosts = overlay.is_some_and(|layer| layer.removed);
+        // Two circuits side by side show only their differences.
+        let compared = overlay.is_some_and(|layer| !layer.working);
         let trace = &self.trace;
         let dimmed = (0.45 * trace.veil()).max(DARK * trace.shade());
         let dim = |color: Color32| color.lerp_to_gamma(PAPER, dimmed);
@@ -563,7 +565,7 @@ impl Canvas {
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
-                let crosses = overlay.is_some() || routes.crosses.get(index).copied().unwrap_or(true);
+                let crosses = compared || routes.crosses.get(index).copied().unwrap_or(true);
                 let gap = crate::canvas::route::CROSSING_GAP * z;
                 if !highlight || marked {
                     if crosses {
@@ -710,7 +712,7 @@ impl Canvas {
             };
             // Parts without any wire stay in the background until someone turns to them.
             let loose = id != "uno"
-                && overlay.is_none()
+                && !compared
                 && !part
                     .pins
                     .iter()
@@ -750,7 +752,7 @@ impl Canvas {
             };
             let mid = view.point(part.mid);
             let called = trace.called(id);
-            if overlay.is_none() && kind != "Junction" && called > 0. {
+            if !compared && kind != "Junction" && called > 0. {
                 let r = view.rect(part.body().expand2(vec2(8., 6.)));
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
@@ -774,7 +776,7 @@ impl Canvas {
             } else {
                 symbol_state(&self.info, id, None)
             };
-            let calculated = live.is_none() && overlay.is_none();
+            let calculated = live.is_none() && !compared;
             if calculated
                 && self.circuit.open
                 && let Some(shown) = self.circuit.state(id, &self.info["components"][id])

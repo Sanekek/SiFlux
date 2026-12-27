@@ -18,6 +18,7 @@ pub(crate) use control::start_position;
 mod geometry;
 mod library;
 mod live;
+mod marks;
 mod neat;
 use live::Live;
 mod paint;
@@ -103,6 +104,11 @@ pub struct Canvas {
     live: live::State,
     inspector: live::Inspector,
     pub inspector_visible: bool,
+    /// Changes of assistants that the user did not keep or undo yet.
+    marks: Option<Box<marks::Marks>>,
+    /// What changed outside of the wiring, for the bar above it. The user asks to see that with `next_change`.
+    pub elsewhere: String,
+    pub next_change: bool,
     pub diff_available: bool,
     pub show_diff: bool,
     /// Room for the view switch at the start of the toolbar.
@@ -119,6 +125,10 @@ pub struct Canvas {
     /// Pointing at something shows only what it is connected to.
     pub highlight: bool,
     pub changed: bool,
+    /// Not only the user made this change, so it needs another look before a build.
+    pub foreign: bool,
+    /// Undo and Redo can bring back what an assistant drew.
+    mixed: bool,
     zoom: f32,
     pan: Vec2,
     selected: Selection,
@@ -403,12 +413,8 @@ impl Canvas {
         if !circuit::same_circuit(g, &previous) {
             self.circuit.changed();
         }
-        if record && changed {
-            if self.undo.len() >= 64 {
-                self.undo.pop_front();
-            }
-            self.undo.push_back(previous);
-            self.redo.clear();
+        if record {
+            self.remember(previous, g);
         }
         let diagram = Diagram::new(g, &info);
         if let Some(apart::Preview { diagram: d, routes: r, .. }) = self.preview.take() {
@@ -443,7 +449,18 @@ impl Canvas {
         self.pending = None;
         self.gesture = None;
         self.error.clear();
+        self.refresh_marks();
         Ok(())
+    }
+    /// Makes a change one step for Undo.
+    fn remember(&mut self, previous: Value, now: &Value) {
+        if previous != *now {
+            if self.undo.len() >= 64 {
+                self.undo.pop_front();
+            }
+            self.undo.push_back(previous);
+            self.redo.clear();
+        }
     }
     fn commit(&mut self, g: &mut Value, mut next: Value) {
         if *g != next
@@ -596,6 +613,7 @@ impl Canvas {
                     let current = g.clone();
                     match self.apply(g, &old, false) {
                         Ok(()) => {
+                            self.foreign |= self.mixed;
                             self.redo.push(current);
                             self.keep_whole = self.whole;
                         }
@@ -611,6 +629,7 @@ impl Canvas {
                     let current = g.clone();
                     match self.apply(g, &next, false) {
                         Ok(()) => {
+                            self.foreign |= self.mixed;
                             self.undo.push_back(current);
                             self.keep_whole = self.whole;
                         }
@@ -940,11 +959,11 @@ impl Canvas {
             self.pan = (pos2(400., 205.) - scene.center()) * z;
         }
     }
-    /// Whether all parts are in sight.
+    /// Whether all parts and wires are in sight.
     fn shows_whole(&self, bounds: Rect) -> bool {
         let z = (self.zoom * view_fit(bounds)).min(2.5);
         let view = paint::View { bounds, z, zero: bounds.center() + self.pan - vec2(400., 205.) * z };
-        self.diagram.parts.values().all(|part| bounds.contains_rect(view.rect(part.body())))
+        self.diagram.parts.is_empty() || bounds.contains_rect(view.rect(self.diagram.area(&self.routes)))
     }
     fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
         let fit = view_fit(bounds);
@@ -1421,7 +1440,10 @@ impl Canvas {
             self.live.switch_loads(&self.info, sample);
         }
         let locked = locked || running;
-        let bounds = self.toolbar(ui, g, locked, sample, contacts);
+        let mut bounds = self.toolbar(ui, g, locked, sample, contacts);
+        if !running && bounds.is_positive() {
+            bounds = self.marks_bar(ui, g, bounds, locked);
+        }
         if !bounds.is_positive() {
             return;
         }
@@ -1590,13 +1612,16 @@ impl Canvas {
             .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
             .and_then(|(pt, _)| self.diagram.body(pt));
         self.glide(ui.ctx());
+        let mut marks = self.marks.take();
+        let overlay = marks.as_mut().filter(|_| !running).and_then(|marks| marks.show(ui, &p, view, self));
         let hovered = self.render(
             &p,
             view,
             pointer.filter(|_| !running && (response.contains_pointer() || self.gesture.is_some())),
             running.then_some(Live { sample, contacts, loads: &self.live.loads.active }),
-            None,
+            overlay,
         );
+        self.marks = marks;
         if let Some(pin) = hovered.filter(|_| {
             !running
                 && self.menu.is_none()

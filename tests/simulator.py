@@ -24,17 +24,30 @@ OTHER = {"avr": ("esp",), "esp32": ("esp8266",), "esp8266": ("esp32", "esp-"), "
 SKIP = {"cores", "desktop-history", "runs", "avr-wiring", "esp-wiring"}
 
 
-def wanted(kind):
+PACKAGE_FOLDERS = {
+    "embedded-lab": ("src", "tests"),
+    "siflux": ("rust-ui/src",),
+}
+
+
+def wanted(kind, packages=None):
     pattern = re.compile(rf'#\[ignore = "simulator {kind}: [^"]*"\](?:\s*#\[[^\n]*\])*\s*(?:pub )?fn (\w+)')
     names = set()
-    for folder in ("src", "rust-ui/src", "tests"):
-        for path in (BASE / folder).rglob("*.rs"):
-            names.update(pattern.findall(path.read_text(encoding="utf-8")))
-    return names
+    needed = []
+    for pkg in packages or tuple(PACKAGE_FOLDERS):
+        found = set()
+        for folder in PACKAGE_FOLDERS[pkg]:
+            for path in (BASE / folder).rglob("*.rs"):
+                found.update(pattern.findall(path.read_text(encoding="utf-8")))
+        if found:
+            needed.append(pkg)
+            names.update(found)
+    return names, needed
 
 
-def binaries():
-    build = subprocess.run(["cargo", "test", "-p", "embedded-lab", "-p", "siflux", "--locked", "--offline", "--no-run",
+def binaries(packages):
+    args = [flag for pkg in packages for flag in ("-p", pkg)]
+    build = subprocess.run(["cargo", "test", *args, "--locked", "--offline", "--no-run",
                             "--message-format=json"], cwd=BASE, stdout=subprocess.PIPE, check=True)
     for line in build.stdout.splitlines():
         message = json.loads(line)
@@ -42,8 +55,8 @@ def binaries():
             yield message["executable"], Path(message["manifest_path"]).parent
 
 
-def tests(names):
-    for binary, folder in binaries():
+def tests(names, packages):
+    for binary, folder in binaries(packages):
         listing = subprocess.run([binary, "--list", "--ignored"], capture_output=True, text=True, check=True)
         for line in listing.stdout.splitlines():
             name = line.removesuffix(": test")
@@ -90,9 +103,31 @@ def clone(source, target, kind):
     target.mkdir(mode=0o700)
     # The tests of a kind need no tools for other boards. Those of the code helper need all of them.
     items = [p for p in source.iterdir() if p.name not in SKIP and not p.name.startswith(OTHER[kind])]
+    if not items:
+        return
     if sys.platform == "linux":
         # Copy-on-write where the filesystem has it, so a multi-gigabyte tool folder costs nothing.
         subprocess.run(["cp", "-a", "--reflink=auto", *items, target], check=True)
+        return
+    if sys.platform == "darwin":
+        # APFS copy-on-write clone avoids copying thousands of compiler files byte-for-byte.
+        if subprocess.run(["cp", "-a", "-c", *items, target], stderr=subprocess.DEVNULL).returncode == 0:
+            return
+        shutil.rmtree(target)
+        target.mkdir(mode=0o700)
+    if sys.platform == "win32":
+        # Multi-threaded directory copies cut NTFS overhead across thousands of tiny toolchain files.
+        for item in items:
+            if item.is_dir():
+                result = subprocess.run(
+                    ["robocopy", str(item), str(target / item.name), "/E", "/MT:16", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if result.returncode >= 8:
+                    shutil.copytree(item, target / item.name, symlinks=True, dirs_exist_ok=True)
+            else:
+                shutil.copy2(item, target)
         return
     for item in items:
         if item.is_dir():
@@ -117,10 +152,13 @@ def main():
     parser.add_argument("kind", nargs="?", choices=("avr", "esp32", "esp8266", "code"), default="avr")
     parser.add_argument("name_filter", nargs="?", default="")
     parser.add_argument("--part", type=part, default=(1, 1))
+    parser.add_argument("--package", choices=tuple(PACKAGE_FOLDERS), action="append",
+                        help="limit to simulator tests in the given workspace package(s)")
     options = parser.parse_args()
     kind, (number, parts) = options.kind, options.part
     source = installation()
-    found = [test for test in tests(wanted(kind)) if options.name_filter in test[2]]
+    names, packages = wanted(kind, options.package)
+    found = [test for test in tests(names, packages) if options.name_filter in test[2]] if packages else []
     # Neighbours are often alike and slow, so they go to different parts.
     queue = grouped(found)[number - 1 :: parts]
     if not queue:

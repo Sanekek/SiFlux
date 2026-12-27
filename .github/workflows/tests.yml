@@ -34,7 +34,8 @@ jobs:
       - name: Fetch locked crates
         run: |
           rustc -Vv
-          cargo fetch --locked --target "$(rustc --print host-tuple)"
+          cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
+            cargo fetch --locked --target "$(rustc --print host-tuple)"
       - name: Formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
@@ -66,6 +67,41 @@ jobs:
           python3 tests/repair.py
           python3 tests/wiring.py
           python3 tests/esp32_installer.py
+      # Reuse the already-compiled siflux test binary for the 3 GUI AVR sketch tests so sketch
+      # shards only have to compile embedded-lab. Any change to archive pins or installer code
+      # misses the cache and exercises installs_from_arduino end-to-end on all three OSes.
+      - name: Locate tool folder
+        run: |
+          case $RUNNER_OS in
+            Windows) echo "SIFLUX_TOOLS=$LOCALAPPDATA\\SiFlux\\Uno" >> "$GITHUB_ENV" ;;
+            macOS) echo "SIFLUX_TOOLS=$HOME/Library/Application Support/SiFlux/Uno" >> "$GITHUB_ENV" ;;
+            *) echo "SIFLUX_TOOLS=$HOME/.local/share/SiFlux/Uno" >> "$GITHUB_ENV" ;;
+          esac
+      - name: Restore cached Arduino compiler
+        id: avr_tools_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SIFLUX_TOOLS }}
+          key: tools-avr-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/archives.json', 'rust-ui/src/setup/**') }}
+      - name: Ensure cached tool folder permissions
+        if: steps.avr_tools_cache.outputs.cache-hit == 'true' && runner.os != 'Windows'
+        run: chmod 700 "$SIFLUX_TOOLS"
+      - name: Install the Arduino compiler like the app does
+        if: steps.avr_tools_cache.outputs.cache-hit != 'true'
+        run: cargo test -p siflux --locked --offline installs_from_arduino -- --ignored --nocapture
+      - name: Save cached Arduino compiler
+        if: steps.avr_tools_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SIFLUX_TOOLS }}
+          key: ${{ steps.avr_tools_cache.outputs.cache-primary-key }}
+      # Arduino's compiler for macOS is made for Intel processors.
+      - name: Install Rosetta
+        if: runner.os == 'macOS'
+        run: softwareupdate --install-rosetta --agree-to-license
+      - name: GUI AVR sketch tests
+        run: python3 tests/simulator.py avr --package siflux
 
   # Slow where starting a compiler is slow, so several machines share the tests.
   # GitHub's public-repo concurrency cap for macOS is 5 runners, so checks + 4 sketch
@@ -99,7 +135,9 @@ jobs:
           shared-key: tests
           save-if: false
       - name: Fetch locked crates
-        run: cargo fetch --locked --target "$(rustc --print host-tuple)"
+        run: |
+          cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
+            cargo fetch --locked --target "$(rustc --print host-tuple)"
       # Builds isolate their tools with unshare, which Ubuntu's AppArmor default blocks.
       - name: Allow unprivileged user namespaces on this runner
         if: runner.os == 'Linux'
@@ -108,22 +146,50 @@ jobs:
       - name: Install Rosetta
         if: runner.os == 'macOS'
         run: softwareupdate --install-rosetta --agree-to-license
-      - name: Build the tests
-        run: cargo test -p embedded-lab -p siflux --locked --offline --no-run
-      - name: Install the Arduino compiler like the app does
+      - name: Locate tool folder
+        id: tools_env
         run: |
           case $RUNNER_OS in
-            Windows) data=$LOCALAPPDATA ;;
-            macOS) data="$HOME/Library/Application Support" ;;
-            *) data="$HOME/.local/share" ;;
+            Windows) echo "SIFLUX_TOOLS=$LOCALAPPDATA\\SiFlux\\Uno" >> "$GITHUB_ENV" ;;
+            macOS) echo "SIFLUX_TOOLS=$HOME/Library/Application Support/SiFlux/Uno" >> "$GITHUB_ENV" ;;
+            *) echo "SIFLUX_TOOLS=$HOME/.local/share/SiFlux/Uno" >> "$GITHUB_ENV" ;;
           esac
-          echo "SIFLUX_TOOLS=$data/SiFlux/Uno" >> "$GITHUB_ENV"
-          SIFLUX_TOOLS="$data/SiFlux/Uno" cargo test -p siflux --locked --offline installs_from_arduino -- --ignored --nocapture
+      - name: Restore cached compiler toolchains
+        id: tools_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SIFLUX_TOOLS }}
+          key: >-
+            tools-${{ matrix.kind }}-v1-${{ runner.os }}-${{ runner.arch }}-${{
+              matrix.kind == 'esp8266'
+                && hashFiles('tools/archives.json', 'tools/esp8266-archives.json', 'rust-ui/src/setup/**')
+                || hashFiles('tools/archives.json', 'rust-ui/src/setup/**')
+            }}
+      - name: Ensure cached tool folder permissions
+        if: steps.tools_cache.outputs.cache-hit == 'true' && runner.os != 'Windows'
+        run: chmod 700 "$SIFLUX_TOOLS"
+      # On cache hit, only embedded-lab tests need to be built — skipping the 70 MB siflux GUI crate.
+      - name: Build engine tests
+        if: steps.tools_cache.outputs.cache-hit == 'true'
+        run: cargo test -p embedded-lab --locked --offline --no-run
+      - name: Build tests including installer (cache miss)
+        if: steps.tools_cache.outputs.cache-hit != 'true'
+        run: cargo test -p embedded-lab -p siflux --locked --offline --no-run
+      - name: Install the Arduino compiler like the app does
+        if: steps.tools_cache.outputs.cache-hit != 'true'
+        run: cargo test -p siflux --locked --offline installs_from_arduino -- --ignored --nocapture
       - name: Install the ESP8266 compiler like the app does
-        if: matrix.kind == 'esp8266'
+        if: steps.tools_cache.outputs.cache-hit != 'true' && matrix.kind == 'esp8266'
         run: cargo test -p siflux --locked --offline installs_for_esp8266 -- --ignored --nocapture
+      - name: Save cached compiler toolchains
+        if: steps.tools_cache.outputs.cache-hit != 'true' && startsWith(matrix.part, '1/')
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SIFLUX_TOOLS }}
+          key: ${{ steps.tools_cache.outputs.cache-primary-key }}
       - name: Builds and simulation of real sketches
-        run: python3 tests/simulator.py ${{ matrix.kind }} --part ${{ matrix.part }}
+        run: python3 tests/simulator.py ${{ matrix.kind }} --package embedded-lab --part ${{ matrix.part }}
 
   # The only check that master requires, so the jobs above can be split or renamed.
   # It always runs, because GitHub counts a skipped check as passed.

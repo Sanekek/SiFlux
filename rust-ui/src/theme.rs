@@ -349,11 +349,9 @@ pub fn plus_button(ui: &Ui, center: Pos2, size: f32, id: Id, label: &str, hint: 
     let side = ((size * scale - line) / 2.).round() * 2. + line;
     let square = Rect::from_min_size((center * scale - Vec2::splat(side / 2.)).round(), Vec2::splat(side)) / scale;
     let p = ui.painter();
+    let space = if label.is_empty() { 0. } else { 8. };
     let label = p.layout_no_wrap(label.into(), FontId::monospace(12.), Color32::PLACEHOLDER);
-    let mut rect = square;
-    if !label.is_empty() {
-        rect.min.x -= label.size().x + 8.;
-    }
+    let rect = square.with_min_x(square.left() - label.size().x - space);
     let res = ui.interact(rect, id, Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), hint));
     let hot = res.hovered() || res.has_focus();

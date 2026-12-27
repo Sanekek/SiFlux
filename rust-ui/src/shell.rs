@@ -151,6 +151,8 @@ pub struct Panes {
     /// The tab that the user only looks at so far. The next file that they look at takes its place.
     pub passing: Option<String>,
     moving: Option<tabs::Moving>,
+    /// The open tab that was scrolled into sight.
+    in_sight: String,
     /// Folders of the project and its libraries that are closed in the tree.
     pub folded: std::collections::BTreeSet<String>,
     /// The row of the tree with an open menu.
@@ -182,6 +184,7 @@ impl Default for Panes {
             tabs: vec!["Untitled.ino".into()],
             passing: None,
             moving: None,
+            in_sight: String::new(),
             folded: Default::default(),
             menu: None,
             layout: LayoutPrefs::default(),

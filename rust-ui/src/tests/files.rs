@@ -625,3 +625,28 @@ fn the_menu_of_a_tab_closes_the_right_ones() {
     assert!(menu.contains("Ctrl+W") && app.active.is_empty(), "{menu}");
     assert_eq!(app.project.files.len(), 5, "the files stay in the project");
 }
+
+#[test]
+fn the_open_tab_is_in_sight_beside_the_new_file_button() {
+    let (_fixture, mut app, ctx) = with_tabs();
+    let find = |id: Id| ctx.read_response(id).unwrap().rect;
+    let tab = |name: &str| find(Id::new(("file-tab", name)).with("close"));
+    let plus = || find(Id::new("new-file-tab"));
+    app.panes.tabs.truncate(2);
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(plus().width(), plus().height());
+    assert!(tab("src/lock/a.h").right() < plus().left());
+    for n in 0..12 {
+        app.project.files.insert(format!("more{n}.h"), String::new());
+        app.panes.tabs.push(format!("more{n}.h"));
+    }
+    for name in ["more11.h", "Untitled.ino", "more5.h"] {
+        app.active = name.into();
+        for _ in 0..60 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let area = tab(name);
+        assert!(area.right() <= plus().left() && area.left() > app.panes.middle.min(100.), "{name} {area:?}");
+    }
+}

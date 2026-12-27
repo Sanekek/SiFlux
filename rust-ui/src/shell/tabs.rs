@@ -118,6 +118,10 @@ impl App {
                 }
             };
             let rect = Rect::from_min_size(origin + vec2(left, 0.), vec2(widths[at], strip.height()));
+            if *name == self.active && self.panes.in_sight != *name {
+                self.panes.in_sight.clone_from(name);
+                ui.scroll_to_rect(rect, None);
+            }
             let passing = self.panes.passing.as_ref() == Some(name);
             let (tab, close) = file_tab(ui, rect, name, &labels[at], *name == self.active, passing);
             context_menu(&tab, |ui| self.tab_menu(ui, name));

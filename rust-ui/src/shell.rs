@@ -688,17 +688,36 @@ impl App {
             if is_chat && self.ai_disabled {
                 continue;
             }
-            if flat(ui, rect, &format!("  {label}"), *on).clicked() {
+            let res = ui.interact(rect, Id::new(("panel", label)), Sense::click());
+            let enabled = ui.is_enabled();
+            res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, enabled, *on, label));
+            if res.clicked() {
                 *on = !*on;
             }
-            let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
-            let pen = Stroke::new(1.3_f32, INK);
-            ui.painter().rect_stroke(icon, 0., pen, StrokeKind::Inside);
-            if !is_chat {
-                ui.painter().hline(icon.x_range(), icon.bottom() - 4., pen);
-            } else {
-                ui.painter().vline(icon.right() - 4., icon.y_range(), pen);
+            let hot = enabled && (res.hovered() || res.has_focus());
+            let p = ui.painter();
+            if hot {
+                p.rect_filled(rect, 2., rgb(0x292a2d));
             }
+            let color = match (hot, *on) {
+                (true, _) => Color32::WHITE,
+                (_, true) => INK,
+                _ => rgb(0x85878d),
+            };
+            // The part of the window that the panel takes. It is filled while the panel is open.
+            let icon = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(12., 12.));
+            let part =
+                if is_chat { icon.with_min_x(icon.right() - 5.) } else { icon.with_min_y(icon.bottom() - 5.) };
+            let pen = Stroke::new(1.3_f32, color);
+            p.rect_stroke(icon, 1., pen, StrokeKind::Inside);
+            if *on {
+                p.rect_filled(part, 1., color);
+            } else if is_chat {
+                p.vline(part.left() + 1., icon.y_range(), pen);
+            } else {
+                p.hline(icon.x_range(), part.top() + 1., pen);
+            }
+            text(p, rect.left_center() + vec2(27., 0.), Align2::LEFT_CENTER, label, 13., color);
         }
         let mut status = Rect::from_min_max(pos2(r.left() + 14., r.top()), output.left_bottom() - vec2(12., 0.));
         if self.project.graph.is_some() {

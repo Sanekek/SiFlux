@@ -45,7 +45,7 @@ impl App {
         let operation = match snapshot.after {
             After::Save => "Build and save the program",
             After::Upload => "Build for upload review",
-            After::Nothing => operation,
+            After::Nothing | After::Chat | After::ExternalApp => operation,
         };
         ui.set_width(496.);
         ui.spacing_mut().item_spacing = vec2(8., 0.);
@@ -138,7 +138,12 @@ impl App {
                     ui.add(Label::new(crate::project::ESP_ADC_SIMULATION_LIMIT).wrap());
                 }
                 ui.add_space(12.);
+                let (reach, unlimited) = crate::assistant::runs::reach();
                 ui.horizontal(|ui| {
+                    if !unlimited {
+                        ui.add(Label::new(RichText::new(reach).size(12.).color(MUTED)).wrap());
+                        return;
+                    }
                     let amber = theme::AMBER;
                     let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
                     let at = |x, y| icon.min + vec2(x, y);
@@ -146,12 +151,12 @@ impl App {
                     ui.painter().add(Shape::closed_line(vec![at(9., 2.), at(17., 16.), at(1., 16.)], stroke));
                     ui.painter().line_segment([at(9., 6.), at(9., 11.)], stroke);
                     ui.painter().circle_filled(at(9., 13.5), 0.85, amber);
-                    ui.label(RichText::new("Build tools run locally without a sandbox.").size(12.).color(amber));
+                    ui.add(Label::new(RichText::new(reach).size(12.).color(amber)).wrap());
                 });
-                ui.add_space(15.);
+                ui.add_space(8.);
                 ui.add(
                     Label::new(
-                        RichText::new("Trust is for this board and lasts while only you edit. SiFlux asks again after changes from an assistant, a library or another program.")
+                        RichText::new("If you trust it, assistants can also build and simulate it by themselves. SiFlux asks again after changes from another program, new libraries or another board.")
                             .size(12.)
                             .color(MUTED),
                     )

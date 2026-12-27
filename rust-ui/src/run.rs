@@ -25,6 +25,7 @@ mod composer;
 mod controls;
 pub mod history;
 mod plotter;
+pub(crate) mod report;
 mod serial;
 
 /// The tab of the logic analyzer.
@@ -210,6 +211,14 @@ pub struct Monitor {
     cancelled: bool,
     /// What the sketch used that the simulator does not model.
     pub unmodeled: Vec<String>,
+    /// The last run was more than a build.
+    simulated: bool,
+    signals: report::Signals,
+    /// Since when the sketch runs, and how long it did.
+    runs: Option<Instant>,
+    ran: Duration,
+    /// When a run that an assistant started ends, from when the sketch runs.
+    limit: Option<Duration>,
 }
 impl Monitor {
     pub fn busy(&self) -> bool {
@@ -228,6 +237,18 @@ impl Monitor {
     }
     pub fn build_elapsed(&self) -> Option<Duration> {
         self.build.started.map(|t| t.elapsed())
+    }
+    /// A run for an assistant. It ends after this time and opens no panel.
+    pub fn start_for_assistant(&mut self, snapshot: Snapshot, length: Duration, ctx: Context) -> Result<()> {
+        let show = self.show;
+        self.start(snapshot, ctx)?;
+        self.show = show;
+        self.limit = Some(length);
+        Ok(())
+    }
+    /// The user ended the last run.
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled
     }
     pub fn start(&mut self, snapshot: Snapshot, ctx: Context) -> Result<()> {
         if self.busy() {
@@ -248,10 +269,11 @@ impl Monitor {
             op.panel(contacts.command());
             op.adc_controls(&contacts.adc);
         }
+        let tools = crate::setup::tools().map_err(|e| e.to_string());
         let handle = thread::Builder::new().name("siflux-build".into()).spawn(move || {
-            let result = match crate::setup::tools() {
+            let result = match tools {
                 Ok(path) => task.run_with_tools(&snapshot.bytes, Some(&path)),
-                Err(e) => json!({"error":e.to_string()}),
+                Err(e) => json!({"error":e}),
             };
             ctx.request_repaint();
             result
@@ -266,6 +288,7 @@ impl Monitor {
         self.contacts = contacts;
         self.analyzer.identity = identity;
         self.live_plain = live_plain;
+        self.simulated = snapshot.simulate;
         if let Some(tab) = open {
             self.tab = tab;
         }
@@ -273,7 +296,7 @@ impl Monitor {
         self.source = Some((snapshot.project, snapshot.board));
         self.build.started = Some(Instant::now());
         self.show = true;
-        self.data = "Running approved snapshot…".into();
+        self.data = "Building…".into();
         Ok(())
     }
     fn reset_run(&mut self) {
@@ -345,6 +368,10 @@ impl Monitor {
     /// Look like a finished run with this result.
     #[cfg(test)]
     pub fn pretend_result(&mut self, project: &Project, board: Board, result: Value) {
+        if let Some(Worker { op, handle, .. }) = self.worker.take() {
+            drop(op);
+            handle.join().unwrap();
+        }
         self.source = Some((project.clone(), board));
         self.finish(result);
     }
@@ -387,7 +414,7 @@ impl Monitor {
             self.analyzer.measurement(&value["measurement"]);
         }
         // Only a failure opens the output by itself. The user may have closed it during the run.
-        self.show |= self.analyzer.failed && !self.cancelled;
+        self.show |= self.analyzer.failed && !self.cancelled && self.limit.is_none();
         if value["error"].is_string() {
             self.tab = 0;
         } else if value["measurement"].is_object() {
@@ -443,7 +470,14 @@ impl Monitor {
                 self.uart = data
             }
             if let Some(batch) = w.op.take_capture() {
+                self.signals.follow(&batch);
                 self.analyzer.append(batch);
+            }
+            if self.sample.ready {
+                self.runs.get_or_insert_with(Instant::now);
+            }
+            if self.runs.zip(self.limit).is_some_and(|(since, limit)| since.elapsed() >= limit) {
+                self.contacts.stop = true;
             }
             if let Some(built) = w.op.take_built() {
                 let main_tab = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
@@ -458,8 +492,10 @@ impl Monitor {
                 if let Some(done) = self.worker.take() {
                     let result = done.handle.join().unwrap_or_else(|_| json!({"error":"Build worker panicked"}));
                     if let Some(batch) = done.op.take_capture() {
+                        self.signals.follow(&batch);
                         self.analyzer.append(batch);
                     }
+                    self.ran = self.runs.take().map(|since| since.elapsed()).unwrap_or_default();
                     if result["firmware"].is_object() && result.get("error").is_none() {
                         self.firmware = done.op.take_firmware().map(Arc::new);
                     }

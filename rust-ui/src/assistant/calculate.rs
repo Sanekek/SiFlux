@@ -7,7 +7,7 @@ use super::{
 use crate::{Project, Result};
 use embedded_lab::desktop::{
     analog::{Bench, Finding, Severity, Values},
-    handle,
+    handle, wiring_pin,
 };
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +23,8 @@ pub const FIELDS: [&str; 5] = ["calculate", "parts", "remove", "disconnect", "co
 const FINDINGS: usize = 40;
 const ABOUT: &str = "Calculated by SiFlux with ideal parts at steady state. Not measured, and no proof that a \
     circuit is safe.";
+const MOMENT: &str = "Calculated by SiFlux with ideal parts, with the output pins as they stood at the end of the \
+    simulation and the parts as they start.";
 /// Read right after the results. Small models forget what the guidance above the project data says.
 const NEXT: &str = "Answer from these results. Say that they are calculated with ideal parts, not that anything is \
     safe.";
@@ -96,6 +98,17 @@ pub fn report(graph: &Value, cases: &[Case]) -> Result<Value> {
         "states_tried":check.states,"every_state":check.complete}}))
 }
 
+/// The circuit at one moment, with the pins as a simulation left them.
+pub fn moment(graph: &Value, case: &Case) -> Result<Value> {
+    let parts = serde_json::from_value(graph["parts"].clone())?;
+    // A run names pins as the board does, and some wirings use the names of the chip.
+    let case = case.iter().map(|(pin, level)| (wiring_pin(&parts, pin.clone()), level.clone())).collect();
+    let values = Bench::new(&serde_json::to_vec(graph)?)?.case(&case)?;
+    let mut result = state(&values);
+    result["about"] = json!(MOMENT);
+    Ok(result)
+}
+
 /// Calculates the project's circuit, changed as a question with these [`FIELDS`] describes.
 pub fn answer(project: &Project, question: &Value, free: bool) -> Result<Value> {
     let mut reply = json!({"summary":"Calculate","files":[],"action":"none","contact":0});
@@ -136,6 +149,8 @@ pub struct Circuit {
     pub free: bool,
     /// How many calculations this message may ask for. If it may, one more request can correct the wiring.
     pub rounds: usize,
+    /// How a simulation left the pins, if this message is about one.
+    pub pins: Option<Case>,
 }
 
 /// Sends a prompt with the calculated circuit, and calculates what the replies ask for until one is
@@ -147,11 +162,13 @@ pub fn converse(
     progress: Report<'_>,
     mut request: impl FnMut(&str, bool) -> std::result::Result<String, String>,
 ) -> std::result::Result<String, String> {
-    let Some(Circuit { project, free, rounds }) = circuit else { return request(&prompt, false) };
+    let Some(Circuit { project, free, rounds, pins }) = circuit else { return request(&prompt, false) };
     progress(Progress::Stage("Calculating circuit"));
     let now = project.graph.as_ref().and_then(|graph| report(graph, &[]).ok());
     // A project that fills the prompt goes without.
     let start = now.and_then(|now| extend(&prompt, "calculated", now)).unwrap_or(prompt);
+    let end = pins.zip(project.graph.as_ref()).and_then(|(pins, graph)| moment(graph, &pins).ok());
+    let start = end.and_then(|end| extend(&start, "circuit_at_end", end)).unwrap_or(start);
     let mut prompt = start.clone();
     let mut done = vec![];
     loop {
@@ -262,7 +279,7 @@ mod tests {
         rounds: usize,
         replies: &[Value],
     ) -> (std::result::Result<String, String>, Vec<Value>, Vec<bool>, String) {
-        let circuit = Circuit { project: project(), free: false, rounds };
+        let circuit = Circuit { project: project(), free: false, rounds, pins: None };
         let (sent, seen) = (RefCell::new(vec![]), Mutex::new(String::new()));
         let mut replies = replies.iter();
         let answer = converse(
@@ -320,5 +337,19 @@ mod tests {
         let data = json!({"request":"x".repeat(super::super::MAX_PROMPT - 100)});
         assert!(extend(&format!("Guidance\n{data}"), "calculated", json!("y".repeat(200))).is_none());
         assert!(extend(&format!("Guidance\n{data}"), "calculated", json!("y")).is_some());
+    }
+
+    #[test]
+    fn the_end_of_a_run_takes_the_names_that_the_board_prints() {
+        for (board, pin, name) in [("ESP xiao-c3", "GPIO7", "D5"), ("Uno Rev3", "D5", "D5")] {
+            let graph = json!({"version":2,"parts":{"uno":board,"R1":"Resistor","LED1":"LED"},
+                "layout":{"uno":[60,30],"R1":[400,100],"LED1":[600,100]},"properties":{"R1":{"ohms":220}},
+                "wires":[["LED1.A","R1.2"],["LED1.K","uno.GND"],["R1.1",format!("uno.{pin}")]]});
+            let current = |level: &str| {
+                let end = moment(&graph, &Case::from([(format!("uno.{name}"), level.into())])).unwrap();
+                end["milliamps"]["LED1"].as_f64().unwrap()
+            };
+            assert!(current("high") > 1. && current("low") < 0.01, "{board}");
+        }
     }
 }

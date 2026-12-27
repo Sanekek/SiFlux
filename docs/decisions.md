@@ -25,7 +25,7 @@ here.
 | Code editor | Our own view on egui, with our own colors and undo | The text field of egui slows down with long files and has no carets, folds or changes to review |
 | Code helper | clangd 23.1.0 as an optional download, with a small client of our own | It knows C++ better than anything we could write. LSP crates need async or cover far more |
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
-| Trust | Stays while only the user types | Asking after each own edit taught people to click it away |
+| Trust | Stays while the user and assistants edit. Other programs, new libraries and another board ask again | Asking after each edit taught people to click it away, and an assistant that sees its results fixes its mistakes itself |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |
 | Compiler setup | Written in Rust inside the app, from one list of pins per system | New users need no terminal, and every system shares the code |
 | Compilers of other families | A folder of their own in the tool folder, with a list of its archives. They use the Arduino CLI of the AVR compiler | Each can come and go alone. The list shows whether the tools fit this version |
@@ -35,7 +35,7 @@ here.
 | Board settings | Our own list of values, checked against the core, instead of every menu that Arduino has | Each one is tested with the real compiler, and nothing else from a project file reaches a build |
 | Uploads to added boards | Our AVRDUDE with values from `boards.txt` that we know. Never the commands in `platform.txt` | Any program could be behind those, with a device at hand |
 | Board of a project | Saved in `siflux.json`, without paths or tools | A project builds the same on another computer |
-| Untrusted projects | Not built. No sandbox exists | A build runs code |
+| Untrusted projects | Not built. On Linux, Landlock also keeps trusted builds away from other files | A build runs code |
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
 | API keys | The password store of the system, never a file. On Linux a small client of our own for its bus | A key beside the encrypted file protects nothing. Crates for that bus bring an async runtime or need a C library |
 | HTTP | In-house blocking client over rustls with ring | Vendor SDKs need async and a newer Rust |

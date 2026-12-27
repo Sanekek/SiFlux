@@ -67,8 +67,8 @@ fn a_reply_changes_wiring_and_code_at_once_and_is_marked() {
     let parts = &app.project.graph.as_ref().unwrap()["parts"];
     assert!(parts.get("sw").is_none() && parts["toggle"] == "Switch");
     assert!(app.wiring && app.dirty() && app.canvas.marked());
-    assert!(app.agent.build.is_some() && !app.monitor.busy(), "a build still waits for the user");
-    assert!(!app.trusts(), "the user did not write this");
+    assert!(app.agent.build.is_some() && !app.monitor.busy(), "nothing starts before the reply is complete");
+    assert!(app.trusts(), "the user trusts the project, whoever of the two writes it");
     let text = shown(&mut app, &ctx);
     for part in ["1 added", "changed", "1 removed", "1 file", "Keep all", "Undo all", "Next"] {
         assert!(text.contains(part), "{part} missing from {text}");
@@ -105,7 +105,7 @@ fn keep_all_and_undo_all_cover_code_and_wiring_from_both_views() {
             assert!(!app.canvas.marked() && app.under_review().is_empty());
             assert_eq!(app.project.files, if keep { &changed } else { &base }.files);
             assert_eq!(wiring(&app.project), wiring(if keep { &changed } else { &base }));
-            assert!(!app.trusts(), "neither makes it the user's own work");
+            assert!(app.trusts());
             app.replace(base.clone(), true).unwrap();
         }
     }
@@ -133,20 +133,18 @@ fn next_goes_from_the_wiring_through_the_code_and_back() {
 }
 
 #[test]
-fn keys_undo_wiring_of_assistants_and_never_pass_it_off_as_the_users() {
+fn keys_undo_and_redo_wiring_of_assistants() {
     let (_fixture, mut app, ctx) = button_circuit();
     let base = app.project.clone();
     app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
     let changed = app.project.clone();
     frame(&mut app, &ctx, vec![]);
-    trust(&mut app);
     frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
     assert_eq!(wiring(&app.project), wiring(&base));
     assert!(!app.canvas.marked());
-    trust(&mut app);
     frame(&mut app, &ctx, vec![key(Key::Y, Modifiers::CTRL)]);
     assert_eq!(app.project, changed);
-    assert!(!app.trusts(), "redo brings back what the assistant wrote");
+    assert!(app.trusts());
 }
 
 #[test]

@@ -163,7 +163,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
         "Board · uno",
         "Build only",
         "motor.h",
-        "Build tools run locally without a sandbox.",
+        crate::assistant::runs::reach().0,
         "Build once",
         "Trust and build",
     ] {

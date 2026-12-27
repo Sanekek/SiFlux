@@ -24,9 +24,9 @@ pub enum Kind {
 /// Who changes a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
-    /// In the editor. Everything else asks for trust again.
+    /// In the editor.
     User,
-    /// Other parts of SiFlux and other programs.
+    /// Other parts of SiFlux and other programs. The project asks for trust again.
     Other,
     /// The user reviews this.
     Assistant,
@@ -401,9 +401,9 @@ impl Page {
         self.put(&splices, carets);
     }
 
-    /// Go back or forward by one step. Says whether everything that can come back is the user's own.
+    /// Go back or forward by one step. Says whether nothing that can come back is from another program.
     pub fn undo(&mut self, back: bool) -> Option<bool> {
-        let own = self.steps.iter().all(|step| step.by == By::User);
+        let own = self.steps.iter().all(|step| step.by != By::Other);
         let mut moved = false;
         loop {
             let index = if back { self.done.checked_sub(1)? } else { self.done };
@@ -638,8 +638,7 @@ mod tests {
         assert_eq!((page.hunks.len(), page.text.as_str()), (1, "a\nB\nB2\nc\nd\ne\nf"));
         page.decide(None, false, 4.);
         assert_eq!((page.text.as_str(), page.reviewing()), ("a\nB\nB2\nc\nd\ne\n", false));
-        // It comes from elsewhere, so the project asks for trust again.
-        assert_eq!(page.undo(true), Some(false));
+        assert_eq!(page.undo(true), Some(true), "an assistant's edit keeps the trust");
         page.undo(false);
         // Everything that was removed at the end is still shown.
         page.revise("", 5.);

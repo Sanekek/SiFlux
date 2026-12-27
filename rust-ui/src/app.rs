@@ -261,9 +261,8 @@ impl App {
         self.draft_due = Some(Instant::now() + Duration::from_millis(700));
     }
     pub fn update_draft(&mut self, ctx: &Context) {
-        let foreign = std::mem::take(&mut self.canvas.foreign);
         if std::mem::take(&mut self.canvas.changed) {
-            if foreign { self.edited() } else { self.edited_here() }
+            self.edited_here();
         }
         let Some(due) = self.draft_due else { return };
         let now = Instant::now();
@@ -315,7 +314,8 @@ impl App {
         self.undo_review = Some((old, self.project.clone()));
         Ok(())
     }
-    /// Continues with another version of this project. Tabs, view and the steps to undo stay.
+    /// Continues with another version of this project, from an assistant. Tabs, view, the steps to undo
+    /// and the trust of the user stay.
     fn take_over(&mut self, next: Project, mark: bool) -> Result<()> {
         match (&self.project.graph, &next.graph) {
             (Some(now), Some(new)) if now != new => {
@@ -323,12 +323,12 @@ impl App {
                 self.canvas.take_over(&mut graph, new, mark)?;
                 self.last_wiring = None;
             }
-            (now, new) if now != new => return self.install(next),
+            (now, new) if now != new => return self.with_trust(|app| app.install(next)),
             _ => {}
         }
         self.debugger.project_changed(&self.project, &next);
         self.project = next;
-        self.edited();
+        self.edited_here();
         self.undo_review = None;
         self.undo = None;
         Ok(())
@@ -380,6 +380,7 @@ impl App {
         self.install(p)?;
         self.first_panel();
         self.bridge.approved.clear();
+        self.bridge.runs.forget();
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
@@ -572,6 +573,15 @@ impl App {
     }
     pub fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
         let after = snapshot.after;
+        // These have a time limit and report to an assistant.
+        match after {
+            After::Chat => {
+                let result = self.run_for_chat(ctx);
+                return self.report(result);
+            }
+            After::ExternalApp => return self.run_for_app(ctx),
+            After::Nothing | After::Save | After::Upload => {}
+        }
         let result = self.monitor.start(snapshot, ctx.clone());
         if after != After::Nothing && result.is_ok() {
             self.monitor.show = true;

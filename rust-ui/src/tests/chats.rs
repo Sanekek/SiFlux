@@ -46,7 +46,6 @@ fn chats_survive_restart_outside_the_project_and_continue() {
     reply["commands"] = json!([{"command":"ls /dev/ttyACM*","purpose":"List ports"}]);
     talk(&mut app, &ctx, "Blink\n  faster µ", reply);
     talk(&mut app, &ctx, "Thanks", answer());
-    app.agent.turbo = true;
     app.save(None).unwrap();
     assert_eq!(files(&fixture.root().join("Lights")), project, "nothing is added to the project");
     let (messages, commands) = (app.agent.messages.clone(), app.agent.commands.clone());
@@ -61,7 +60,7 @@ fn chats_survive_restart_outside_the_project_and_continue() {
     assert_eq!((&app.agent.messages, &app.agent.commands), (&messages, &commands));
     assert_eq!((&app.agent.edits, &app.agent.builds), (&edits, &builds));
     assert!(edits[&1].is_some() && builds[&1] == Build::Waiting);
-    assert!(!app.agent.turbo && app.agent.build.is_none());
+    assert!(app.agent.build.is_none());
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Not built yet"));
     assert_eq!(text_shapes(frame(&mut app, &ctx, vec![])).filter(|(text, ..)| text == "Changes").count(), 1);
     // Continuing adds to the same chat, and the next request carries its history.

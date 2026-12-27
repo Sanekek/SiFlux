@@ -38,6 +38,10 @@ pub enum After {
     Upload,
     /// The user gets the program as a file.
     Save,
+    /// The assistant in the chat gets the result.
+    Chat,
+    /// An external app gets the result.
+    ExternalApp,
 }
 
 /// The exact project and board shown for approval, plus the validated worker input.

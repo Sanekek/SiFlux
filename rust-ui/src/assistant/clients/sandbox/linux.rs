@@ -1,7 +1,7 @@
 //! Confinement with Landlock and process groups.
 use super::Finished;
 use crate::Result;
-use embedded_lab::platform::kill_group;
+use embedded_lab::platform::{kill_group, limit};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -73,33 +73,17 @@ fn interpreter(binary: &str) -> io::Result<Option<PathBuf>> {
 
 /// Paths execve needs: the binary and, if dynamically linked, its loader.
 /// The loader is resolved through links and must be trusted too.
-fn executables(binary: &str) -> Result<Vec<std::ffi::CString>> {
-    let mut paths = vec![std::ffi::CString::new(binary)?];
+fn executables(binary: &str) -> Result<Vec<PathBuf>> {
+    let mut paths = vec![PathBuf::from(binary)];
     if let Some(loader) = interpreter(binary)? {
         let loader = fs::canonicalize(loader)?;
         if !loader.to_str().is_some_and(trusted) {
             return Err("The client's system loader is not a root-owned file.".into());
         }
-        paths.push(std::ffi::CString::new(loader.into_os_string().into_vec())?);
+        paths.push(loader);
     }
     Ok(paths)
 }
-
-// Landlock filesystem rights, ABI v1 to v3.
-const EXECUTE: u64 = 1;
-const WRITE_FILE: u64 = 1 << 1;
-const READ_FILE: u64 = 1 << 2;
-const READ_DIR: u64 = 1 << 3;
-/// Remove and make directories, regular files, sockets, FIFOs and symbolic links.
-const CHANGE_TREE: u64 = (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 10) | (1 << 12);
-const MAKE_DEVICES: u64 = (1 << 6) | (1 << 11);
-const REFER: u64 = 1 << 13;
-const TRUNCATE: u64 = 1 << 14;
-const READ: u64 = READ_FILE | READ_DIR;
-const WRITE: u64 = READ | WRITE_FILE | CHANGE_TREE | REFER | TRUNCATE;
-/// Rights that apply to a file rather than a directory.
-const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE;
-const CONFINED: u64 = EXECUTE | WRITE | MAKE_DEVICES;
 
 /// Paths a confined client may use. Everything else on the filesystem is denied.
 pub struct Confinement {
@@ -135,23 +119,6 @@ impl Confinement {
     }
 }
 
-/// The kernel's Landlock ABI version, or an error without Landlock.
-fn landlock_abi() -> io::Result<i64> {
-    // SAFETY: LANDLOCK_CREATE_RULESET_VERSION takes no attribute.
-    let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u64>(), 0usize, 1u32) };
-    if abi < 0 { Err(io::Error::last_os_error()) } else { Ok(abi) }
-}
-
-/// Rules for existing paths. Missing paths are skipped and stay denied.
-fn rules(paths: &[PathBuf], access: u64, rules: &mut Vec<(std::ffi::CString, u64)>) -> Result<()> {
-    for path in paths {
-        let Ok(meta) = fs::metadata(path) else { continue };
-        let access = if meta.is_dir() { access } else { access & FILE_RIGHTS };
-        rules.push((std::ffi::CString::new(path.as_os_str().as_bytes())?, access));
-    }
-    Ok(())
-}
-
 /// The client process, running in `cwd` and limited to `files`. Callers add
 /// arguments and fixed variables.
 pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result<Command> {
@@ -167,46 +134,26 @@ pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let parent = std::process::id() as i32;
-    // ABI 3 adds truncation; without it a confined client could still truncate files.
-    if landlock_abi().map_err(|e| format!("Linux Landlock is unavailable ({e})"))? < 3 {
+    if !limit::supported() {
         return Err("Assistant clients need Linux 6.2 or newer with Landlock.".into());
     }
-    let mut allowed = Vec::new();
+    let mut allowed = limit::Files::default();
     for path in executables(binary)? {
-        allowed.push((path, EXECUTE | READ_FILE));
+        allowed.allow(&path, limit::RUN)?;
     }
-    rules(&files.read, READ, &mut allowed)?;
-    rules(&files.write, WRITE, &mut allowed)?;
-    let handled = CONFINED;
-    // SAFETY: only system calls after fork; `allowed` was built before it.
-    // Landlock ruleset_attr with the v1 field only and packed
-    // path_beneath_attr. Fail closed before exec.
+    for path in &files.read {
+        allowed.allow(path, limit::READ)?;
+    }
+    for path in &files.write {
+        allowed.allow(path, limit::WRITE)?;
+    }
+    allowed.limit(&mut cmd);
+    // SAFETY: only system calls after fork.
     unsafe {
         cmd.pre_exec(move || {
-            #[repr(C, packed)]
-            struct Rule {
-                access: u64,
-                fd: i32,
-            }
-            let rules = libc::syscall(libc::SYS_landlock_create_ruleset, &handled, 8usize, 0);
-            if rules < 0 {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            for (path, access) in &allowed {
-                let fd = libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
-                let rule = Rule { access: *access, fd };
-                if fd < 0 || libc::syscall(libc::SYS_landlock_add_rule, rules, 1, &rule, 0) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                libc::close(fd);
-            }
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
-                || libc::syscall(libc::SYS_landlock_restrict_self, rules, 0) != 0
-                || libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            libc::close(rules as i32);
             if libc::getppid() != parent {
                 return Err(io::ErrorKind::Interrupted.into());
             }
@@ -374,7 +321,7 @@ mod tests {
 
     #[test]
     fn confined_clients_reach_only_listed_paths() {
-        if landlock_abi().is_ok_and(|abi| abi < 3) || landlock_abi().is_err() {
+        if !limit::supported() {
             eprintln!("skipped: Landlock ABI 3 is unavailable");
             return;
         }

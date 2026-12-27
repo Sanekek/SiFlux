@@ -1,6 +1,9 @@
 use crate::{
     App, Result,
-    assistant::provider::{LEVELS, Provider},
+    assistant::{
+        provider::{LEVELS, Provider},
+        runs::{MOST_TRIES, TRIES},
+    },
     editor::{FONT_SIZES, TAB_WIDTHS},
     shell::LayoutPrefs,
 };
@@ -20,7 +23,17 @@ pub struct Preferences {
     model: String,
     effort: String,
     chat_only: bool,
-    turbo: bool,
+    /// Files of earlier versions have it, when it only sent a repair request. Its place is taken by
+    /// `auto`, which is on from the start.
+    #[serde(default, skip_serializing)]
+    #[serde(rename = "turbo")]
+    _turbo: serde::de::IgnoredAny,
+    /// Assistants build and simulate trusted projects without a click.
+    #[serde(default = "enabled")]
+    auto: bool,
+    /// How often one message may build or simulate.
+    #[serde(default = "tries")]
+    tries: usize,
     // Added later; older preference files default to the stable UI.
     #[serde(default)]
     dev: bool,
@@ -57,6 +70,10 @@ pub struct Preferences {
     hides_secrets: bool,
     #[serde(default)]
     code: CodePrefs,
+}
+
+fn tries() -> usize {
+    TRIES
 }
 
 fn enabled() -> bool {
@@ -125,7 +142,9 @@ impl App {
             remembered_keys,
             leaving_keys,
             chat_only: self.agent.chat_only,
-            turbo: !self.ai_disabled && self.agent.turbo,
+            _turbo: Default::default(),
+            auto: self.agent.auto.on,
+            tries: self.agent.auto.limit,
             dev: self.dev,
             ai_disabled: self.ai_disabled,
             confirm_hardware: self.confirm_hardware,
@@ -170,7 +189,8 @@ impl App {
         self.agent.effort = LEVELS.iter().copied().find(|level| *level == prefs.effort);
         self.agent.chat_only = prefs.chat_only;
         self.ai_disabled = prefs.ai_disabled;
-        self.agent.turbo = !self.ai_disabled && prefs.turbo && !prefs.chat_only;
+        self.agent.auto.on = prefs.auto;
+        self.agent.auto.limit = prefs.tries.clamp(1, MOST_TRIES);
         self.dev = prefs.dev;
         self.confirm_hardware = prefs.confirm_hardware;
         self.bridge.enabled = prefs.bridge;

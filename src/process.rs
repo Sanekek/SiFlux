@@ -10,7 +10,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::platform::Tool;
+use crate::platform::{Reach, Tool};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
@@ -206,10 +206,11 @@ pub fn run(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, PAUSE, false, None, None, |_| Ok(()))
+    run_inner(control, root, work, program, reach, args, deadline, PAUSE, false, None, None, |_| Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,6 +219,7 @@ pub(crate) fn run_with_stream(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pause: Duration,
@@ -225,7 +227,7 @@ pub(crate) fn run_with_stream(
     on_stderr: Option<ChunkCallback<'_>>,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
+    run_inner(control, root, work, program, reach, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
 }
 
 #[cfg(target_os = "linux")]
@@ -235,13 +237,14 @@ pub(crate) fn run_with_io(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pipe_stdin: bool,
     on_stdout: ChunkCallback<'_>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
+    run_inner(control, root, work, program, reach, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,6 +253,7 @@ fn run_inner(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pause: Duration,
@@ -259,7 +263,7 @@ fn run_inner(
     mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
-    let mut tool = Tool::start(program, work, |cmd| {
+    let mut tool = Tool::start(program, work, reach, |cmd| {
         cmd.args(args)
             .env("ARDUINO_DIRECTORIES_DATA", root.join("data"))
             .env("ARDUINO_DIRECTORIES_USER", work.join("user"))

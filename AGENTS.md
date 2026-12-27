@@ -94,13 +94,21 @@ shares them between machines that way. Other ignored tests name what they need:
 
 These protect users and their hardware. Keep them.
 
-- Opening a project only parses data. Builds need the user's trust and have no
-  sandbox.
+- Opening a project only parses data. Builds need the user's trust.
 - Reject path traversal, links that escape and swapped paths. Use argument
   arrays, private staging and process groups that die with the parent.
 - Assistants and MCP clients can edit only the open project. The user sees every
-  edit and can undo it, nothing is saved, and the next build asks for trust again.
-  They get no shell, files outside the project, builds, network listeners or devices.
+  edit and can undo it, and nothing is saved.
+- Once the user trusts a project, they can also build and simulate it. Their own
+  edits keep that trust. Changes from other programs, new libraries and another board
+  ask again.
+- They see the results: compiler messages, serial output and circuit values.
+  Passwords, keys and host paths are hidden first.
+- The user sees each build and run, and can stop it at any time. Each message in the
+  chat has a limit on tries.
+- On Linux, these builds can read only the project, its libraries and the tools. Where
+  a system can't limit that, the trust window says so.
+- They get no shell, files outside the project, network listeners or devices.
 - Provider sign-in stays in the official clients. Never read credentials.
 - Never open, reset or flash a port without a fresh, single-use approval from
   the person at the desktop. On doubt or disconnect stop. Never retry. One

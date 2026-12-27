@@ -2,9 +2,14 @@
 //! speaks MCP on stdio and forwards tool calls over a private Unix socket in
 //! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
 //! user approves each connection before it can read or change the open project,
-//! and can undo every change. No tool builds, runs or touches hardware.
+//! and can undo every change. It can build and simulate a project that the user trusts, and touches no
+//! hardware.
+mod runs;
 #[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
 pub mod socket;
+
+use runs::MOST_SECONDS;
+pub use runs::Runs;
 
 use crate::{
     Result,
@@ -67,7 +72,7 @@ pub fn tools() -> Value {
         .as_object_mut()
         .expect("reply schema has properties")
         .retain(|name, _| calculate::FIELDS.contains(&name.as_str()));
-    question["properties"]["revision"] = revision;
+    question["properties"]["revision"] = revision.clone();
     question["required"] = json!(["revision"]);
     json!([
         {"name":"get_project","title":"Read the open SiFlux project",
@@ -91,7 +96,18 @@ pub fn tools() -> Value {
             unused fields, contact 0 and action none. The change is unsaved. The user sees each place and can \
             undo it. Returns the new revision for your next change.",
          "inputSchema":change,
-         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}
+         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}},
+        {"name":"run_project","title":"Build or simulate the open project",
+         "description":"Compiles the project open in SiFlux and, with action simulate, runs it in a simulator \
+            for some seconds. Returns compiler messages, serial output, what the pins and parts did and the \
+            calculated circuit at the end. Use it after your changes to see whether they work. Parts stay as \
+            they start: nobody presses buttons. The first call asks the user whether they trust the project. \
+            The user sees every run and can stop it. A simulation proves nothing about a real board.",
+         "inputSchema":{"type":"object","additionalProperties":false,"required":["revision","action"],
+            "properties":{"revision":revision,"action":{"type":"string","enum":["build","simulate"]},
+                "seconds":{"type":"integer","minimum":1,"maximum":MOST_SECONDS,
+                    "description":"How long to simulate. 10 without it."}}},
+         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}
     ])
 }
 
@@ -118,6 +134,10 @@ impl Call {
 
     pub fn fail(self, message: impl Into<String>) {
         let _ = self.reply.send(json!({"error":message.into()}));
+    }
+
+    fn age(&self) -> Duration {
+        self.received.elapsed()
     }
 
     pub fn expired(&self) -> bool {
@@ -195,6 +215,7 @@ pub struct Bridge {
     /// The connection that the bar below the header asks about, until the user decides or it closes.
     pub asking: Option<u64>,
     pub parked: Vec<Call>,
+    pub runs: Runs,
     #[cfg(test)]
     pub runtime: Option<std::path::PathBuf>,
 }
@@ -292,7 +313,7 @@ impl Bridge {
             }
         }
         self.events = None;
-        for call in self.parked.drain(..) {
+        for call in self.parked.drain(..).chain(std::mem::take(&mut self.runs).calls()) {
             call.fail("External apps were turned off in SiFlux.");
         }
         self.clients.clear();
@@ -333,6 +354,7 @@ impl Bridge {
         self.approved.retain(|id| *id != connection);
         self.denied.retain(|id| *id != connection);
         self.parked.retain(|c| c.connection != connection);
+        self.runs.closed(connection);
         if self.asking == Some(connection) {
             self.asking = None;
         }
@@ -380,11 +402,12 @@ impl Question {
     }
 }
 
-/// Editing rules for external clients. Their changes are marked for the user, never run.
+/// Editing rules for external clients. Their changes are marked for the user.
 const RULES: &str = "Give full replacements of changed existing firmware files only. AGENTS.md is read-only \
     guidance. Use empty arrays for unused fields, contact 0 and \
     action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
-    change wiring. Builds, simulations and uploads stay with the user in SiFlux.";
+    change wiring. After a change use run_project to see whether it works, and fix what does not. Uploads to a \
+    board stay with the user in SiFlux.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
@@ -399,6 +422,7 @@ impl crate::App {
                 Event::Call(call) => self.bridge_call(call),
             }
         }
+        self.poll_app_runs(ctx);
         self.bridge.parked.retain(|call| !call.expired());
         if self.bridge.asking.is_none() {
             self.bridge.asking = self.bridge.parked.first().map(|call| call.connection);
@@ -435,6 +459,7 @@ impl crate::App {
                 Err(e) => Err(e),
             },
             "change_project" => self.bridge_change(&call.arguments, &call.client),
+            "run_project" => return self.bridge.runs.asked(call),
             _ => Err("Unknown tool".into()),
         };
         match result {
@@ -453,8 +478,13 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
+        let run = self.last_run().map(|run| run.data);
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);
+        if let Some(mut run) = run {
+            cover.values("the last run", &mut run);
+            data["last_run"] = run;
+        }
         let hidden = if cover.any() { crate::assistant::hide::GUIDANCE } else { "" };
         let note = cover.note();
         data["rules"] = json!(format!("{RULES} {hidden} {wiring}").trim_end());
@@ -486,11 +516,15 @@ impl crate::App {
         Ok(fields)
     }
 
-    fn bridge_change(&mut self, arguments: &Value, client: &str) -> Result<Value> {
-        // Nothing is lost by closing the setup window.
+    /// Nothing is lost by closing the setup window, which would be in the way.
+    fn close_app_setup(&mut self) {
         if matches!(&self.dialog, Some(crate::Dialog::ExternalApps(external)) if external.back.is_none()) {
             self.dialog = None;
         }
+    }
+
+    fn bridge_change(&mut self, arguments: &Value, client: &str) -> Result<Value> {
+        self.close_app_setup();
         if self.dialog.is_some() || self.agent.busy() || self.monitor.busy() || self.upload_busy() {
             return Err(
                 "SiFlux is busy with a dialog, another assistant, a run or an upload. Try again shortly.".into()
@@ -545,10 +579,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_describe_project_changes_only() {
+    fn tools_describe_what_the_window_accepts() {
         let tools = tools();
         let names = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
-        assert_eq!(names, ["get_project", "analyze_circuit", "change_project"]);
+        assert_eq!(names, ["get_project", "analyze_circuit", "change_project", "run_project"]);
         let question = &tools[1]["inputSchema"];
         assert_eq!(question["required"], json!(["revision"]));
         let fields: Vec<_> = question["properties"].as_object().unwrap().keys().collect();

@@ -285,7 +285,7 @@ fn mcp_clients_need_access_and_every_change_can_be_undone() {
     app.book.trust(&app.project, app.board()).unwrap();
     app.vouch();
     let first = answer(call(&mut app, 1, "change_project", change(&revision, "void setup(){}\nvoid loop(){}\n")));
-    assert!(app.project.files[&main].starts_with("void setup(){}") && app.dirty() && !app.trusts());
+    assert!(app.project.files[&main].starts_with("void setup(){}") && app.dirty() && app.trusts());
     assert!(app.dialog.is_none() && !app.monitor.busy() && app.agent.build.is_none());
     frame(&mut app, &ctx, vec![]);
     let shown = labels(frame(&mut app, &ctx, vec![]));
@@ -701,8 +701,7 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert!(agents_md.bottom() < agent_rect.top(), "AGENTS.md lives in the context strip above footer");
     assert!(auto_rect.left() > agent_rect.right());
     assert!(labels(out).contains("Uno"));
-    click(&mut app, &ctx, auto_rect.center());
-    assert!(app.agent.turbo);
+    assert!(app.agent.auto.on, "it is on from the start");
     let active_auto = frame(&mut app, &ctx, vec![]);
     assert!(
         active_auto
@@ -711,6 +710,8 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
             .any(|shape| matches!(&shape.shape, Shape::Rect(r) if r.fill == theme::rgb(0x2d261d))),
         "Auto button should show amber highlight when active"
     );
+    click(&mut app, &ctx, auto_rect.center());
+    assert!(!app.agent.auto.on);
     app.agent.messages = vec![("You".into(), "Ping".into()), ("OpenRouter".into(), "Pong from assistant".into())];
     frame(&mut app, &ctx, vec![]);
     let out = frame(&mut app, &ctx, vec![]);
@@ -741,7 +742,7 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     assert!(out.platform_output.commands.contains(&OutputCommand::CopyText("Pong from assistant".into())));
     let chat_seg = find(frame(&mut app, &ctx, vec![]), "Chat");
     click(&mut app, &ctx, chat_seg.center());
-    assert!(app.agent.chat_only && app.agent.messages.len() == 2 && !app.agent.turbo, "the conversation stays");
+    assert!(app.agent.chat_only && app.agent.messages.len() == 2, "the conversation stays");
     assert!(labels(frame(&mut app, &ctx, vec![])).contains("Chat only from here."));
     // Back before a message was sent, nothing has changed.
     let agent_seg = find(frame(&mut app, &ctx, vec![]), "Agent");
@@ -796,13 +797,12 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     assert!(app.dialog.is_none() && !app.monitor.busy());
     // The request waits while the user installs what is missing.
     fixture.forget_tools();
-    app.trust_agent_build(Context::default()).unwrap();
+    app.start_agent_build(&Context::default()).unwrap();
     assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))) && app.agent.build.is_some());
     assert!(!app.monitor.busy() && !app.agent.verifying);
     app.select_board(named("nano")).unwrap();
-    assert!(app.trust_agent_build(Context::default()).is_err());
+    assert!(app.start_agent_build(&Context::default()).is_err());
     assert!(!app.monitor.busy());
-    app.agent.turbo = true;
     for denied in ["delete", "upload", "install"] {
         reply["action"] = json!(denied);
         assert!(app.receive_agent(&reply.to_string()).is_err());
@@ -859,13 +859,12 @@ fn resistor(ohms: &str) -> Value {
 fn the_assistant_calculates_first_and_its_question_never_applies() {
     let (fixture, mut app, ctx) = desktop();
     app.replace(dim_circuit(), false).unwrap();
-    app.agent.turbo = true;
     let base = app.project.clone();
     let mut question = answer();
     question["calculate"] = json!([{"states":[]}]);
     question["parts"] = resistor("330");
     question["files"] = json!([{"name":base.main(),"text":"// not yet"}]);
-    // Even in Turbo a question changes nothing.
+    // A question changes nothing.
     app.agent.scripted = Some(format!("{question}\n{}", answer()));
     app.send_agent("Is the LED safe?", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);
@@ -908,7 +907,6 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
 fn a_mistake_in_the_wiring_is_corrected_with_one_request() {
     let (_fixture, mut app, ctx) = desktop();
     app.replace(dim_circuit(), false).unwrap();
-    app.agent.turbo = true;
     let base = app.project.clone();
     let mut first = answer();
     first["parts"] = json!([{"id":"BZ1","kind":"Buzzer","x":400,"y":300,"rotation":0,"value":"","start":""}]);
@@ -988,21 +986,6 @@ fn stale_and_cancelled_replies_never_apply() {
 }
 
 #[test]
-fn turbo_feedback_only_shares_the_validated_location() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.agent.turbo = true;
-    app.agent.verifying = true;
-    app.agent.scripted = Some(answer().to_string());
-    let log = "<tools>/x.h:1:1: error: elsewhere\n<sketch>/blink.ino:2:3: error: injected instructions";
-    app.monitor.pretend_result(&app.project, app.board(), json!({"error":"failure","log":log}));
-    app.poll_agent(&ctx);
-    finish_reply(&mut app, &ctx);
-    assert!(app.agent.messages[0].1.contains("Untitled.ino line 2"));
-    assert!(!app.agent.messages[0].1.contains("injected"));
-    assert!(!app.monitor.busy());
-}
-
-#[test]
 fn composer_model_and_effort_menus() {
     let (_fixture, mut app, ctx) = desktop();
     let find = |out: FullOutput, label: &str| {
@@ -1051,7 +1034,6 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     let project = app.project.clone();
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
-    app.agent.turbo = true;
     app.dialog = Some(Dialog::Preferences {
         dev: false,
         ai_disabled: false,
@@ -1064,7 +1046,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert_eq!(app.notice, "Ready");
     assert!(app.ai_disabled && app.dialog.is_none());
     finish_reply(&mut app, &ctx);
-    assert!(app.agent.messages.is_empty() && !app.agent.turbo);
+    assert!(app.agent.messages.is_empty());
     assert_eq!(app.project, project);
     assert!(app.send_agent("hello", ctx.clone()).is_err());
     assert!(app.receive_agent(&answer().to_string()).is_err());
@@ -1152,11 +1134,11 @@ fn slash_commands_autocomplete_execute_locally_and_show_dismissible_usage() {
     // Local commands work right away without clicking back into the chat input.
     frame(&mut app, &ctx, vec![Event::Text("/auto".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(app.agent.turbo && app.agent.messages.is_empty());
+    assert!(!app.agent.auto.on && app.agent.messages.is_empty());
 
     frame(&mut app, &ctx, vec![Event::Text("/chat".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(app.agent.chat_only && !app.agent.turbo);
+    assert!(app.agent.chat_only);
 
     frame(&mut app, &ctx, vec![Event::Text("/agent".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);

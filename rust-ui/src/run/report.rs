@@ -1,0 +1,276 @@
+//! What assistants get to know about a build or simulation, and how long theirs may run.
+use super::{Monitor, build_view::Severity};
+use crate::assistant::calculate::Case;
+use embedded_lab::desktop::{
+    Sample,
+    capture::{Capture, Channel, Signal},
+    display::Picture,
+};
+use serde_json::{Value, json};
+
+/// Serial text and compiler messages beyond this are left out, from the middle.
+const TEXT: usize = 8000;
+/// Warnings and errors beyond this are only counted.
+const MESSAGES: usize = 20;
+/// What stays at a level for longer than the sketch needs to start is no signal.
+const SETTLED: f64 = 0.05;
+/// How long the check of a sketch without wiring takes, in simulated seconds.
+const CHECK: f64 = 4.;
+
+struct Track {
+    channel: Channel,
+    changes: u64,
+    rises: u64,
+    /// Ticks at a high level, and all that are known.
+    high: u64,
+    known: u64,
+    level: Option<bool>,
+    millivolts: Option<(u16, u16, u16)>,
+}
+
+/// What the pins did during a run.
+#[derive(Default)]
+pub(super) struct Signals {
+    hz: u64,
+    host: bool,
+    first: u64,
+    last: u64,
+    tracks: Vec<Track>,
+}
+
+/// The level of a digital pin, or nothing if the sketch leaves an output alone.
+fn level(signal: Signal, sample: &Sample) -> Option<bool> {
+    match signal {
+        Signal::Input(pin) => Some(sample.levels >> pin & 1 != 0),
+        Signal::Output(pin) => (sample.outputs >> pin & 1 != 0).then_some(sample.levels >> pin & 1 != 0),
+        Signal::Analog(_) => None,
+    }
+}
+
+impl Signals {
+    pub(super) fn follow(&mut self, batch: &Capture) {
+        let Some(first) = batch.points.first() else { return };
+        if self.tracks.is_empty() {
+            (self.hz, self.host) = (batch.hz.max(1), batch.host);
+            (self.first, self.last) = (first.tick, first.tick);
+            let track = |channel: &Channel| Track {
+                channel: channel.clone(),
+                changes: 0,
+                rises: 0,
+                high: 0,
+                known: 0,
+                level: None,
+                millivolts: None,
+            };
+            self.tracks = batch.channels.iter().map(track).collect();
+        }
+        for point in &batch.points {
+            let passed = if point.gap { 0 } else { point.tick.saturating_sub(self.last) };
+            self.last = point.tick;
+            for track in &mut self.tracks {
+                if let Some(high) = track.level {
+                    track.known += passed;
+                    track.high += passed * u64::from(high);
+                }
+                let level = level(track.channel.signal, &point.sample);
+                if let (Some(before), Some(now)) = (track.level, level)
+                    && before != now
+                {
+                    track.changes += 1;
+                    track.rises += u64::from(now);
+                }
+                track.level = level;
+                if let (Signal::Analog(input), Some(row)) = (track.channel.signal, point.sample.adc_mv) {
+                    let now = row[input.min(15)];
+                    let (low, high, _) = track.millivolts.unwrap_or((now, now, now));
+                    track.millivolts = Some((low.min(now), high.max(now), now));
+                }
+            }
+        }
+    }
+
+    fn seconds(&self) -> f64 {
+        (self.last - self.first) as f64 / self.hz.max(1) as f64
+    }
+
+    fn report(&self) -> Vec<Value> {
+        let seconds = self.seconds();
+        let track = |track: &Track| {
+            let mut entry = json!({"pin":track.channel.pin,"part":track.channel.part});
+            if let Some((low, high, end)) = track.millivolts {
+                entry["millivolts"] = json!({"lowest":low,"highest":high,"end":end});
+                return entry;
+            }
+            entry["end"] = json!(match (track.level, track.known) {
+                (Some(true), _) => "high",
+                (Some(false), _) => "low",
+                (None, 0) => "never an output",
+                (None, _) => "not driven any more",
+            });
+            if track.known > 0 && seconds > SETTLED {
+                entry["changes"] = json!(track.changes);
+                entry["high_percent"] = json!((track.high * 1000 / track.known) as f64 / 10.);
+                if track.rises > 1 {
+                    entry["hertz"] = json!((track.rises as f64 / seconds * 100.).round() / 100.);
+                }
+            }
+            entry
+        };
+        self.tracks.iter().map(track).collect()
+    }
+
+    /// How the pins stand at the end, as a calculation of the circuit takes it.
+    fn states(&self) -> Case {
+        let output = |track: &Track| match (track.channel.signal, track.level) {
+            (Signal::Output(_), Some(high)) => {
+                Some((format!("uno.{}", track.channel.pin), if high { "high" } else { "low" }.to_owned()))
+            }
+            _ => None,
+        };
+        self.tracks.iter().filter_map(output).collect()
+    }
+}
+
+/// The start and the end of a long text.
+fn excerpt(text: &str) -> String {
+    if text.len() <= TEXT {
+        return text.to_owned();
+    }
+    let boundary = |at: usize| (at..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+    let (start, end) = (boundary(TEXT / 3), boundary(text.len() - TEXT * 2 / 3));
+    format!("{}\n[{} bytes left out]\n{}", &text[..start], end - start, &text[end..])
+}
+
+/// Compiler messages name no folder of this computer already. This is for what else an error can say.
+fn without_home(text: &str) -> String {
+    let home = std::env::home_dir().filter(|home| home.components().count() > 1);
+    home.map_or_else(|| text.to_owned(), |home| text.replace(&*home.to_string_lossy(), "~"))
+}
+
+/// What the last build or simulation did.
+pub struct Report {
+    pub data: Value,
+    /// How the pins stood at the end of a simulation.
+    pub states: Option<Case>,
+    /// The same in a few words, for the user.
+    pub short: String,
+    pub simulated: bool,
+}
+
+impl Monitor {
+    /// Nothing without a finished build of a project. What a board sent over USB is not in it.
+    pub fn report(&self) -> Option<Report> {
+        let build =
+            self.build.report.as_ref().filter(|_| !self.busy() && !self.preview && self.source.is_some())?;
+        let error = self.result["error"].as_str();
+        let mut data = json!({});
+        let count = |severity| build.diagnostics.iter().filter(|d| d.severity == severity).count();
+        let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+        let messages: Vec<_> = build
+            .diagnostics
+            .iter()
+            .take(MESSAGES)
+            .map(|d| {
+                let kind = if d.severity == Severity::Error { "error" } else { "warning" };
+                format!("{}: {kind}: {}", d.location, d.message).trim_start_matches(": ").to_owned()
+            })
+            .collect();
+        if !messages.is_empty() {
+            data["compiler"] = json!({"errors":errors,"warnings":warnings,"messages":messages});
+        }
+        if let Some(flash) = build.flash {
+            data["flash"] = json!({"used":flash.used,"of":flash.max});
+        }
+        if let Some(ram) = build.ram {
+            data["ram"] = json!({"used":ram.used,"of":ram.max});
+        }
+        if build.failed && !build.stopped {
+            data["state"] = json!("The build failed.");
+            data["error"] = json!(without_home(error.unwrap_or_default()));
+            data["log"] = json!(excerpt(&without_home(&build.clean_log)));
+            let short = match errors {
+                0 => "The build failed.".into(),
+                1 => "The build failed with 1 error.".into(),
+                n => format!("The build failed with {n} errors."),
+            };
+            return Some(Report { data, states: None, short, simulated: false });
+        }
+        if !self.simulated {
+            data["state"] = json!("The build succeeded. Nothing was simulated.");
+            return Some(Report { data, states: None, short: "The build succeeded.".into(), simulated: false });
+        }
+        let measured = self.result["measurement"].as_object();
+        let seconds = match (self.signals.tracks.is_empty(), measured) {
+            (false, _) => self.signals.seconds(),
+            (true, Some(_)) => CHECK,
+            (true, None) => self.ran.as_secs_f64(),
+        };
+        let time = format!("{seconds:.1} s");
+        let (state, short) = match error {
+            Some(error) => {
+                data["error"] = json!(without_home(error));
+                (
+                    "The build succeeded, and the simulation ended with an error.",
+                    "The simulation ended with an error.".into(),
+                )
+            }
+            None => ("The build succeeded and the sketch ran in the simulator.", format!("Simulated for {time}.")),
+        };
+        data["state"] = json!(state);
+        if seconds > 0. {
+            data["seconds"] = json!((seconds * 10.).round() / 10.);
+        }
+        let serial = String::from_utf8_lossy(&self.uart.1);
+        data["serial"] = json!(excerpt(&serial));
+        let lost = self.uart.0.saturating_sub(self.uart.1.len() as u64);
+        if lost > 0 {
+            data["serial_lost_at_start"] = json!(lost);
+        }
+        if let Some(measured) = measured {
+            // Its verdict is about one exercise. What the pin did says more about other sketches.
+            let kit = self.source.as_ref().is_some_and(|(project, _)| project.graph.is_some());
+            let names: &[_] = if kit {
+                &["pin", "verdict", "reason"]
+            } else {
+                &["pin", "clock_hz", "measured", "interval_count", "observed_output"]
+            };
+            let known = names
+                .iter()
+                .filter_map(|name| Some((*name, measured.get(*name)?)))
+                .filter(|(_, value)| !value.is_null());
+            data["measured"] = known.map(|(name, value)| (name, value.clone())).collect();
+        }
+        let pins = self.signals.report();
+        if !pins.is_empty() {
+            data["pins"] = json!(pins);
+            if self.signals.host {
+                data["pins_note"] = json!("Sampled about every 10 ms. Faster signals look different here.");
+            }
+        }
+        let graph = self.source.as_ref().and_then(|(project, _)| project.graph.as_ref());
+        let readings = self.contacts.readings.iter().map(|(id, reading)| {
+            let servo = graph.is_some_and(|graph| graph["parts"][id] == "Servo");
+            (id.clone(), json!(crate::canvas::live::pulse_text(*reading, servo)))
+        });
+        let pictures = self.contacts.pictures.iter().map(|(id, picture)| {
+            let shown = match picture {
+                Picture::Lcd(lcd) => json!({"state":picture.text(),"lines":lcd.lines()}),
+                _ => json!({"state":picture.text(),"note":"What it draws is not in this report."}),
+            };
+            (id.clone(), shown)
+        });
+        let parts: serde_json::Map<_, _> = readings.chain(pictures).collect();
+        if !parts.is_empty() {
+            data["parts"] = json!(parts);
+        }
+        let missing = &self.result["not_simulated"];
+        if missing.is_array() {
+            data["not_simulated"] = missing.clone();
+        }
+        let states = Some(self.signals.states()).filter(|states| !states.is_empty());
+        Some(Report { data, states, short, simulated: true })
+    }
+}
+
+#[cfg(test)]
+mod tests;

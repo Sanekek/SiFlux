@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Result, library, live,
-    platform::{self, Tool},
+    platform::{self, Reach, Tool},
 };
 use serde_json::{Value, json};
 use std::{
@@ -233,7 +233,7 @@ impl Session {
             fs::create_dir(folder.path().join(name))?;
         }
         let compilers = [&flags.cpp, &flags.c].map(|command| command.first().cloned().unwrap_or_default());
-        let mut tool = Tool::start(program, &folder.path().join("home"), |cmd| {
+        let mut tool = Tool::start(program, &folder.path().join("home"), Reach::Everything, |cmd| {
             cmd.args(arguments);
             cmd.args([
                 // Settings of the user or of the project change what it does, and can start programs.

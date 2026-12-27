@@ -36,7 +36,7 @@ pub enum Ask {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Typed {
     pub text: String,
-    /// The user made this change here. Everything else asks for trust again.
+    /// The user or an assistant made this change here. Everything else asks for trust again.
     pub own: bool,
 }
 
@@ -204,7 +204,7 @@ impl Editor {
         let time = self.moved_at;
         let page = self.pages.get_mut(name)?;
         page.decide(None, keep, time);
-        (!keep).then(|| Typed { text: page.text.clone(), own: false })
+        (!keep).then(|| Typed { text: page.text.clone(), own: true })
     }
 }
 

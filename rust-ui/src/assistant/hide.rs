@@ -649,14 +649,15 @@ impl Cover<'_> {
                 *text = self.text(name, text);
             }
         }
-        self.all("the wiring", &mut project["graph"]);
+        self.values("the wiring", &mut project["graph"]);
     }
 
-    fn all(&mut self, place: &str, value: &mut Value) {
+    /// Covers every text in a value.
+    pub fn values(&mut self, place: &str, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.text(place, text),
-            Value::Array(list) => list.iter_mut().for_each(|value| self.all(place, value)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.all(place, value)),
+            Value::Array(list) => list.iter_mut().for_each(|value| self.values(place, value)),
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.values(place, value)),
             _ => {}
         }
     }

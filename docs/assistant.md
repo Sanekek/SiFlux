@@ -17,8 +17,8 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
   leaves out earlier Agent messages, because they can quote the project.
-- **Auto** may send one repair request after a recognized compiler error in a
-  build that you approved. Builds and simulations still need your trust.
+- **Auto** lets the assistant [build and simulate](#builds-and-simulations) by
+  itself in projects that you trust. It is on from the start.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
 - Replies show common Markdown. Links appear with their address and are never
@@ -29,9 +29,40 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
   session info on other backends), `/new`, `/agent`, `/chat`, `/auto`,
   `/undo`, `/diff` and `/rules`.
 
-Assistants cannot build, run, upload, open ports, delete files, add libraries
-or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
+Assistants cannot upload, open ports, delete files, add libraries or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
+
+## Builds and simulations
+
+The assistant sees whether its change works, and goes on until it does:
+
+1. It changes the project and asks for a build or a simulation.
+2. The first time, SiFlux asks whether you [trust the project](desktop.md#building).
+   After that it starts right away.
+3. A simulation runs for 10 seconds. The assistant gets the result in another
+   request and answers with a fix or with what it saw.
+
+One message starts at most 5 builds and simulations. After that you choose
+whether it goes on. **Edit → Preferences…** has the number, from 1 to 20. Each
+result is one more request on your plan or API key.
+
+The box in the chat and the toolbar show each run. **Stop** ends it, and nothing
+more is sent. A change of yours during a run ends the tries too. With **Auto** off,
+you start each build with a button, and the result goes along with your next message.
+
+The result has:
+
+- up to 20 compiler messages, the log of a failed build, and the memory in use
+- serial output, shortened in the middle beyond 8,000 bytes
+- for each wired pin how often it changed, how long it was high, its rate and
+  its state at the end, and the lowest and highest voltage of analog pins
+- text of an LCD display, pulses of servos and what the simulator leaves out
+- voltages and currents of the circuit as the pins were at the end
+
+Passwords and keys are hidden, and your home folder is `~`. Nobody presses
+buttons during such a run, so parts stay as they start. Pictures of OLED displays
+and LED matrices are not in the result. A sketch without wiring gets a check of its LED pin only.
+A simulation proves nothing about a real board.
 
 ## Hidden passwords and keys
 
@@ -124,7 +155,7 @@ instead of estimating them.
 - **Before it answers**, an assistant can ask what a circuit would do: other
   states, other values or other wiring. One question compares up to 8 cases.
   SiFlux calculates a copy and sends the result in another request. Nothing of
-  the question applies, not even in Auto.
+  the question applies.
 - **After every change** of the wiring, SiFlux compares the circuit with the one before. New problems show in the
   bar above the wiring, with the currents before and after when you point at them.
 
@@ -149,7 +180,7 @@ unsaved. Another edit goes on top of the last one.
 - **Next** leads through all files and the wiring.
 - **Ctrl+Z** undoes edits too. **Edit → Undo last AI change** takes back a whole reply, as long as
   you changed nothing since.
-- Your trust in a project does not cover what an assistant wrote. The next build asks again.
+- Your trust in a project stays, so the next build does not ask again.
 
 ## Backends
 
@@ -276,15 +307,15 @@ Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in
 the project. SiFlux keeps the last 128 of each project plus pinned ones. Each
 reply also keeps what it changed and whether exactly that version was built,
 with the first error. Assistants never receive this. Complete project files,
-keys, Auto and approvals are not stored. Turn saving off in Preferences.
+keys and approvals are not stored. Turn saving off in Preferences.
 
 Projects that were never saved share one list. **File → New sketch** and **New
 circuit** delete it, except pinned chats. Saving a project first keeps its chats.
 
 ## MCP bridge
 
-External apps such as Claude Desktop or Cursor can read and change the open
-project. You can [undo](#edits) each change. The chat stays in that app.
+External apps such as Claude Desktop or Cursor can read, change, build and
+simulate the open project. You can [undo](#edits) each change. The chat stays in that app.
 
 1. Open the provider menu above the chat, choose **External apps** and tick
    **Let external apps connect**. **Edit → Preferences…** leads there too.
@@ -304,8 +335,15 @@ the status bar says so and opens the same window.
 | `get_project` | Board, firmware files, wiring, part and pin lists, revision |
 | `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing |
 | `change_project` | Changes firmware files and wiring at once, unsaved. Returns the new revision. Refused for stale revisions, or while a dialog, the chat or a run is busy |
+| `run_project` | Builds the project, or simulates it for 1 to 60 seconds, and returns [the result](#builds-and-simulations). Refused while a dialog, the chat, a run or an upload is busy |
 
-No tool builds, simulates, uploads, opens ports or reads other files. The
+The first `run_project` asks in the bar whether you trust the project. **Don't
+trust** counts until the app reconnects. SiFlux can't see the messages in another
+app, so it doesn't count tries there. **Stop** ends each run. A run that takes
+longer than 150 s answers that it is not done yet, and the same call again gets the
+result.
+
+No tool uploads, opens ports or reads other files. The
 window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks
 the peer's user. Any program running as you can still ask for access. Limits:
 two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions

@@ -69,11 +69,7 @@ impl Bench {
 
     /// The letters that a line shows, by their dots.
     fn line(&mut self, line: usize) -> String {
-        let letter = |dots: &[u8; 8]| {
-            let code = LETTERS.iter().position(|letter| letter.to_be_bytes() == *dots);
-            code.map_or('?', |code| char::from(code as u8 + b' '))
-        };
-        self.picture().characters[line].iter().map(letter).collect::<String>().trim_end().into()
+        self.picture().lines()[line].clone()
     }
 }
 

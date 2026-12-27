@@ -323,6 +323,20 @@ impl App {
                         )
                         .wrap(),
                     );
+                    let auto = &mut self.agent.auto;
+                    ui.checkbox(&mut auto.on, "Let the assistant build and simulate by itself");
+                    ui.add_enabled_ui(auto.on, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Tries for each message");
+                            ui.add(DragValue::new(&mut auto.limit).range(1..=crate::assistant::runs::MOST_TRIES).speed(0.05));
+                        });
+                    });
+                    ui.add(
+                        Label::new(
+                            "In projects that you trust. It gets the result of each try and fixes what is wrong. Each result is one more request at your plan or API costs.",
+                        )
+                        .wrap(),
+                    );
                 });
                 ui.horizontal(|ui| {
                     let (status, color) = self.external_apps_status();

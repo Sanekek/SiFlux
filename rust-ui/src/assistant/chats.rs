@@ -153,7 +153,7 @@ impl App {
         let (header, messages) = self.book.chat(&self.chats.folder, id)?;
         self.panes.close_changes();
         let agent = &mut self.agent;
-        // Approvals, pending wiring and Turbo never come back with a chat.
+        // Approvals and pending wiring never come back with a chat.
         agent.reset();
         // Continue in the mode that was used last.
         agent.chat_only = header.chat_only;
@@ -172,7 +172,7 @@ impl App {
             }
             agent.messages.push((message.role, message.text));
         }
-        if agent.messages.last().is_some_and(|(role, _)| role == "You") {
+        if agent.messages.last().is_some_and(|(role, _)| super::asks(role)) {
             agent.status = "No reply was saved".into();
         } else if header.provider != agent.provider.id() {
             let started = Provider::from_id(&header.provider).map_or("another assistant", Provider::label);

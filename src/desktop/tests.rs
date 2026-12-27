@@ -102,6 +102,21 @@ fn a_slider_moves_even_while_the_simulator_reads_it() {
     assert_eq!(*operation.0.adc.lock().unwrap(), values);
 }
 
+/// A message of the compiler quotes the line with the mistake, also from a file that is no source.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "simulator avr: file limit"]
+fn a_build_cannot_read_other_files() {
+    let private = std::env::temp_dir().join(crate::live::new_id("private").unwrap());
+    std::fs::write(&private, "hunter2-private\n").unwrap();
+    let source = format!("#include \"{}\"\nvoid setup() {{}}\nvoid loop() {{}}\n", private.display());
+    let sketch = json!({"source":source,"tabs":{},"simulate":false});
+    let result = Operation::default().run(sketch.to_string().as_bytes());
+    std::fs::remove_file(&private).unwrap();
+    let log = result["log"].as_str().unwrap();
+    assert_eq!(!log.contains("hunter2"), crate::platform::limits_files(), "{log}");
+}
+
 #[test]
 #[ignore = "simulator avr: live ADC"]
 fn live_adc_fixture() {

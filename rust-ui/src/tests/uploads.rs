@@ -146,11 +146,11 @@ fn the_header_bottom_line_is_one_pixel_and_tinted_by_destination() {
         lines
     };
     use crate::theme::rgb;
-    assert_eq!(edge(&mut app), [(1., rgb(0x3a4258))]);
+    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
     app.on_board = true;
-    assert_eq!(edge(&mut app), [(1., rgb(0x2b4a46))]);
+    assert_eq!(edge(&mut app), [(1., rgb(0x27403d))]);
     app.on_board = false;
-    assert_eq!(edge(&mut app), [(1., rgb(0x3a4258))]);
+    assert_eq!(edge(&mut app), [(1., rgb(0x333a4c))]);
 }
 
 #[test]

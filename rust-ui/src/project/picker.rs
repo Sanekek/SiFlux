@@ -242,9 +242,9 @@ fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, copy: bool, en
                 ui.add(Label::new(RichText::new(error).size(12.).color(Color32::LIGHT_RED)).wrap());
                 ui.add_space(8.);
             }
-            let (row_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-            let open_width = if copy { 92. } else { 70. };
-            let open_rect = Align2::RIGHT_CENTER.anchor_size(row_rect.right_center(), vec2(open_width, 28.));
+            let (row_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+            let open_width = if copy { 88. } else { 62. };
+            let open_rect = Align2::RIGHT_CENTER.anchor_size(row_rect.right_center(), vec2(open_width, 24.));
             open = open_button(ui, open_rect, action, enabled).clicked();
 
             let (switch_label, switch_hint) = if copy {
@@ -289,7 +289,7 @@ fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, copy: bool, en
     (switch_folder, open)
 }
 
-/// Primary Open / Open copy button in SiFlux's blue accent style.
+/// Quiet compact Open / Open copy button matching the footer tone.
 fn open_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let mut res = ui.interact(rect, ui.id().with(("picker-open", label)), sense);
@@ -300,13 +300,13 @@ fn open_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool) -> Response 
     let hovered = enabled && (res.hovered() || res.has_focus());
     let active = enabled && res.is_pointer_button_down_on();
     let (fill, stroke, fg) = if !enabled {
-        (rgb(0x1b1d22), Stroke::new(1_f32, rgb(0x2d3036)), rgb(0x5d6068))
+        (rgb(0x1b1d20), Stroke::new(1_f32, rgb(0x2b2d32)), rgb(0x5d6068))
     } else if active {
-        (rgb(0x22304d), Stroke::new(1_f32, SIM), Color32::WHITE)
+        (rgb(0x292b30), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
     } else if hovered {
-        (rgb(0x273759), Stroke::new(1_f32, SIM), Color32::WHITE)
+        (rgb(0x2e3036), Stroke::new(1_f32, rgb(0x4e5057)), Color32::WHITE)
     } else {
-        (rgb(0x1f2b45), Stroke::new(1_f32, rgb(0x4d6599)), rgb(0xc6dbfb))
+        (rgb(0x232529), Stroke::new(1_f32, rgb(0x3a3c41)), rgb(0xcfd1d5))
     };
     let p = ui.painter();
     p.rect(rect, 2., fill, stroke, StrokeKind::Inside);

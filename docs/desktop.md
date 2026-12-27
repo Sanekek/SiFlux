@@ -22,6 +22,11 @@ original libraries (`.siflux-libraries`), the library catalog
 - **Open sketch.** The list starts with what you edited last. An icon shows
   which sketches have a circuit, and the buttons above the list show only those
   or only the others. **Other folder…** opens a copy from another sketchbook.
+- **Files panel.** Lines show what each folder holds, and the line of the folder with
+  the open file is brighter. Rest the pointer on a row to see its path. A file that
+  you click opens in a tab with a slanted name, and the next one takes its place.
+  Type in it or double-click it to keep the tab. Tabs show folders only when two files
+  have the same name.
 - **Failed saves.** If a file cannot be written, SiFlux puts the others back and
   says why.
 - **Other programs.** When you come back to the window, SiFlux takes over files

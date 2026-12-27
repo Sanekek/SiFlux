@@ -9,7 +9,7 @@ pub const HEADER: Color32 = rgb(0x1e1f22);
 pub const PAPER: Color32 = rgb(0x131416);
 pub const INK: Color32 = rgb(0xe0e1e3);
 pub const MUTED: Color32 = rgb(0xadafb4);
-/// An icon without a frame that is not in use: a closed panel, the speaker.
+/// An icon without a frame that is not in use: a closed panel, the speaker, a plus.
 pub const ICON: Color32 = rgb(0x85888e);
 pub const BORDER: Color32 = rgb(0x38393c);
 pub const FIELD: Color32 = rgb(0x151618);
@@ -267,7 +267,7 @@ pub fn plus_button(ui: &Ui, center: Pos2, size: f32, id: Id, label: &str, hint: 
     let res = ui.interact(rect, id, Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), hint));
     let hot = res.hovered() || res.has_focus();
-    let color = if hot { Color32::WHITE } else { MUTED };
+    let color = if hot { Color32::WHITE } else { ICON };
     if hot {
         p.rect(rect, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
     }

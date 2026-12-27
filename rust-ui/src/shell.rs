@@ -8,6 +8,7 @@ mod no_file;
 pub(crate) mod palette;
 mod rail;
 mod toolbar;
+pub(crate) mod tree;
 pub(crate) mod view_switch;
 
 use crate::{
@@ -142,6 +143,12 @@ pub struct Panes {
     selection: Option<FileSelection>,
     pub section: usize,
     pub tabs: Vec<String>,
+    /// The tab that the user only looks at so far. The next file that they look at takes its place.
+    pub passing: Option<String>,
+    /// Folders of the project and its libraries that are closed in the tree.
+    pub folded: std::collections::BTreeSet<String>,
+    /// The row of the tree with an open menu.
+    pub menu: Option<String>,
     pub layout: LayoutPrefs,
     /// Width between the side panels.
     pub middle: f32,
@@ -167,6 +174,9 @@ impl Default for Panes {
             selection: None,
             section: FILES,
             tabs: vec!["Untitled.ino".into()],
+            passing: None,
+            folded: Default::default(),
+            menu: None,
             layout: LayoutPrefs::default(),
             middle: f32::INFINITY,
             made_room: false,
@@ -205,6 +215,35 @@ impl Panes {
     }
     pub fn close_changes(&mut self) {
         self.changes_open = None;
+    }
+    /// Gives a file a tab that stays only if the user does more with it.
+    pub fn visit(&mut self, name: &str) {
+        if self.tabs.iter().any(|tab| tab == name) {
+            return;
+        }
+        let passed = self.passing.replace(name.into());
+        match self.tabs.iter_mut().find(|tab| Some(&**tab) == passed.as_ref()) {
+            Some(tab) => *tab = name.into(),
+            None => self.tabs.push(name.into()),
+        }
+    }
+    /// The tab stays from now on.
+    pub fn keep_tab(&mut self, name: &str) {
+        self.passing.take_if(|tab| tab == name);
+    }
+    /// Opens the folders that a file is in.
+    pub fn unfold(&mut self, name: &str) {
+        self.folded.retain(|folder| !name.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')));
+    }
+    pub fn toggle_folder(&mut self, path: &str) {
+        if !self.folded.remove(path) {
+            self.folded.insert(path.into());
+        }
+    }
+    pub fn rename_tab(&mut self, old: &str, new: &str) {
+        for tab in self.tabs.iter_mut().chain(&mut self.passing).filter(|tab| *tab == old) {
+            *tab = new.into();
+        }
     }
     pub fn files(&mut self) {
         self.layout.left = true;
@@ -313,6 +352,7 @@ impl App {
     }
     pub fn close_tab(&mut self) {
         self.panes.tabs.retain(|name| name != &self.active);
+        self.panes.keep_tab(&self.active);
         self.active = self.panes.tabs.last().cloned().unwrap_or_default();
     }
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -518,6 +558,8 @@ impl App {
             project.has_text(k) || crate::libraries::compare::valid(project, k)
         };
         self.panes.tabs.retain(|k| open(&self.project, k));
+        let tabs = &self.panes.tabs;
+        self.panes.passing.take_if(|tab| !tabs.contains(tab));
         if !open(&self.project, &self.active) {
             self.active = self.project.main();
         }
@@ -536,17 +578,23 @@ impl App {
         let strip = Rect::from_min_max(bar.min + vec2(3., 0.), pos2(find.left() - 33., bar.bottom()));
         let mut tabs = pane(ui, strip, "tabs");
         let mut x = 0.;
-        let mut close = false;
+        let (mut close, mut keep) = (false, false);
         ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(
             &mut tabs,
             |ui| {
                 for name in &self.panes.tabs {
-                    let label = crate::libraries::tab_label(name);
-                    let label = label.as_str();
+                    let label = &tree::tab_name(name, &self.panes.tabs);
                     let w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), INK).size().x.ceil()
                         + 52.;
                     let rect = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(w, bar.height()));
-                    let (open, dismiss) = file_tab(ui, rect, label, name == &self.active);
+                    let passing = self.panes.passing.as_ref() == Some(name);
+                    let (tab, dismiss) = file_tab(ui, rect, name, label, name == &self.active, passing);
+                    // Two quick clicks can be on two tabs.
+                    keep |= tree::clicked_again(&tab) && name == &self.active;
+                    let open = tab.clicked();
+                    if crate::libraries::compare::target(name).is_none() {
+                        tab.on_hover_ui(|ui| tree::path_hint(ui, &self.place_of(name)));
+                    }
                     if open || dismiss {
                         self.active = name.clone();
                         close = dismiss;
@@ -556,6 +604,9 @@ impl App {
                 ui.set_min_size(vec2(x, bar.height()));
             },
         );
+        if keep {
+            self.panes.keep_tab(&self.active);
+        }
         if close {
             self.close_tab();
             return;

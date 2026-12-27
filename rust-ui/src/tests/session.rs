@@ -261,3 +261,14 @@ fn a_project_opens_with_a_fitting_panel_and_keeps_the_one_in_use() {
     assert_eq!(app.project.graph.as_ref().unwrap()["layout"]["r1"], json!([1000, 1000]));
     assert_eq!(app.panes.section, crate::shell::LIBRARIES);
 }
+
+#[test]
+fn the_tab_of_a_file_that_was_only_looked_at_comes_back_as_one() {
+    let (fixture, mut app, _ctx, _dir) = saved();
+    app.panes.visit("AGENTS.md");
+    app.save_session().unwrap();
+    drop(app);
+    let app = fixture.app();
+    assert_eq!(app.panes.passing.as_deref(), Some("AGENTS.md"));
+    assert!(app.panes.tabs.iter().any(|tab| tab == "AGENTS.md"));
+}

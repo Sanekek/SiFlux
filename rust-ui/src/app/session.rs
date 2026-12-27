@@ -19,6 +19,9 @@ pub struct Session {
     /// Open files with the start and the end of what is selected.
     tabs: Vec<(String, usize, usize)>,
     active: String,
+    /// The tab that the next file replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passing: Option<String>,
     wiring: bool,
 }
 
@@ -182,8 +185,10 @@ impl App {
         let names = changed(&self.project, &next);
         if next.graph != self.project.graph {
             let (tabs, active, wiring) = (self.panes.tabs.clone(), self.active.clone(), self.wiring);
+            let (passing, folded) = (self.panes.passing.clone(), self.panes.folded.clone());
             self.install(next)?;
             (self.panes.tabs, self.active) = (tabs, active);
+            (self.panes.passing, self.panes.folded) = (passing, folded);
             self.wiring = wiring && self.project.graph.is_some();
         } else if next != self.project {
             self.debugger.project_changed(&self.project, &next);
@@ -236,6 +241,7 @@ impl App {
             saved: store::mark(&self.clean)?,
             tabs: tabs.collect(),
             active: self.active.clone(),
+            passing: self.panes.passing.clone(),
             wiring: self.wiring,
         }))
     }
@@ -292,6 +298,7 @@ impl App {
             }
         }
         if !tabs.is_empty() {
+            self.panes.passing = session.passing.filter(|tab| tabs.contains(tab));
             self.panes.tabs = tabs;
         }
         self.wiring = session.wiring && self.project.graph.is_some();

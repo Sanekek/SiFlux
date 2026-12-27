@@ -3,13 +3,22 @@ use super::{Imported, Reading, Status, compare, key, split_key};
 use crate::{
     App, Dialog,
     project::folder,
-    shell::{folder_icon, item, separator},
+    shell::{
+        folder_icon, item, separator,
+        tree::{
+            Look, NAME_INK, ROW, Row as Inside, add_rows, clicked_again, file_icon, name_of, paint_name,
+            paint_row, path_hint,
+        },
+    },
     theme::*,
 };
 use eframe::egui::*;
 use std::{collections::BTreeSet, path::PathBuf, thread::JoinHandle};
 
-const ROW: f32 = 30.;
+/// The path of the row above all libraries.
+const HEADER: &str = "libraries";
+/// Narrower trees show only the names.
+const WIDE: f32 = 240.;
 pub(crate) const FROM_CATALOG: &str = "Add library…";
 pub(crate) const FROM_FOLDER: &str = "Add library from folder…";
 pub(crate) const FROM_ZIP: &str = "Add library from .zip…";
@@ -44,24 +53,8 @@ impl Pane {
 enum Row {
     Header,
     Library(String),
-    File(String, String),
-}
-
-fn triangle(p: &Painter, at: Pos2, open: bool) {
-    let d = if open { vec2(0., 4.) } else { vec2(4., 0.) };
-    p.add(Shape::convex_polygon(
-        vec![at + d * 0.5, at - d * 0.5 + d.rot90(), at - d * 0.5 - d.rot90()],
-        MUTED,
-        Stroke::NONE,
-    ));
-}
-
-fn file_glyph(p: &Painter, center: Pos2, color: Color32) {
-    let at = center + vec2(-4.5, -6.);
-    p.add(Shape::line(
-        vec![at, at + vec2(5., 0.), at + vec2(9., 4.), at + vec2(9., 12.), at + vec2(0., 12.), at],
-        Stroke::new(1.2_f32, color),
-    ));
+    /// A file or folder in a library, by the key of its tab.
+    Inside(String, Inside),
 }
 
 fn status_text(status: Status) -> (String, Color32) {
@@ -97,7 +90,11 @@ impl App {
         for library in &self.project.libraries {
             rows.push(Row::Library(library.dir.clone()));
             if self.libraries.expanded.contains(&library.dir) {
-                rows.extend(library.listed().map(|path| Row::File(library.dir.clone(), path.clone())));
+                let names: Vec<_> = library.listed().map(|path| key(&library.dir, path)).collect();
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                let mut inside = Vec::new();
+                add_rows(&mut inside, &names, &key(&library.dir, ""), &self.panes.folded);
+                rows.extend(inside.into_iter().map(|row| Row::Inside(library.dir.clone(), row)));
             }
         }
         rows
@@ -268,7 +265,7 @@ impl App {
     }
 
     /// Draw the Libraries section of the Files tree in `area`.
-    pub(crate) fn library_tree(&mut self, ui: &mut Ui, area: Rect) {
+    pub(crate) fn library_tree(&mut self, ui: &mut Ui, area: Rect, look: &Look) {
         let rows = self.library_rows();
         let mut inner = pane(ui, area, "library-tree");
         let current = if self.wiring { String::new() } else { self.active.clone() };
@@ -278,43 +275,31 @@ impl App {
             for row in &rows {
                 let (rect, res) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 let p = ui.painter().clone();
-                let selected = matches!(row, Row::File(d, f) if key(d, f) == current);
-                if selected || res.hovered() || res.context_menu_opened() {
-                    p.rect_filled(rect, 0., if selected { rgb(0x303236) } else { rgb(0x242629) });
-                }
-                let y = rect.left_center();
                 match row {
                     Row::Header => {
-                        triangle(&p, y + vec2(26., 0.), !self.libraries.collapsed);
-                        folder_icon(&p, y + vec2(48.5, 0.), !self.libraries.collapsed);
+                        let open = !self.libraries.collapsed;
+                        let place = paint_row(&p, rect, HEADER, look, &res, false, INK);
+                        paint_fold(&p, place.arrow, open, MUTED);
+                        folder_icon(&p, place.icon, open);
                         let count = self.project.libraries.len();
-                        text(&p, y + vec2(62., 0.), Align2::LEFT_CENTER, "Libraries", 13., INK);
-                        if count > 0 {
-                            text(
-                                &p,
-                                rect.right_center() - vec2(36., 0.),
-                                Align2::RIGHT_CENTER,
-                                &count.to_string(),
-                                11.,
-                                MUTED,
-                            );
-                        }
-                        // An odd size leaves the same room on both sides of a line of one pixel.
-                        let middle = rect.right_center() + vec2(-15.5, 0.5);
-                        let plus = Rect::from_center_size(middle, Vec2::splat(21.));
-                        let add = ui
-                            .interact(plus, ui.id().with("add-library"), Sense::click())
-                            .on_hover_text("Add library");
+                        // The plus is below the one of the panel.
+                        let at = rect.right_center() - vec2(21., 0.);
+                        let label = if rect.width() < WIDE { "" } else { "Add" };
+                        let id = ui.id().with("add-library");
+                        let add = plus_button(ui, at, 22., id, label, "Add library");
                         if add.clicked() {
                             action = Some(Box::new(|app, _| app.open_libraries(None)));
                         }
-                        if add.hovered() {
-                            p.rect(plus, 2., rgb(0x292a2d), BUTTON_BORDER, StrokeKind::Inside);
+                        let font = FontId::monospace(13.);
+                        let name = p.text(place.name, Align2::LEFT_CENTER, "Libraries", font, place.ink);
+                        let amount = p.layout_no_wrap(count.to_string(), FontId::monospace(11.), MUTED);
+                        let at = pos2(add.rect.left(), rect.center().y) - vec2(amount.size().x, amount.size().y / 2.);
+                        if count > 0 && at.x > name.right() + 4. {
+                            p.galley(at, amount, MUTED);
                         }
-                        paint_plus(&p, plus.center(), 11., MUTED);
                         let res = if count == 0 {
                             res.on_hover_text(
-                                "Add libraries to this project with +. Other projects are unaffected.",
+                                "No libraries in this project",
                             )
                         } else {
                             res
@@ -326,24 +311,36 @@ impl App {
                             ui.set_width(230.);
                             action = add_menu(ui, !self.libraries.busy(), true).or(action.take());
                         });
+                        if res.context_menu_opened() {
+                            self.panes.menu = Some(HEADER.into());
+                        }
                     }
                     Row::Library(dir) => {
                         let Some(library) = self.project.library(dir) else { continue };
                         let open = self.libraries.expanded.contains(dir);
-                        triangle(&p, y + vec2(44., 0.), open);
-                        let (status, color) = status_text(library.status());
-                        let status_w = p.layout_no_wrap(status.clone(), FontId::monospace(11.), color).size().x;
-                        let room = rect.width() - 62. - status_w - 20.;
-                        let name = fit_label(&p, &library.label(), &FontId::monospace(13.), room);
-                        text(&p, y + vec2(56., 0.), Align2::LEFT_CENTER, &name, 13., rgb(0xc7c9cc));
-                        text(&p, rect.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER, &status, 11., color);
-                        let res = res.on_hover_text(match library.status() {
+                        let path = format!("{}{dir}", super::PREFIX);
+                        let place = paint_row(&p, rect, &path, look, &res, false, INK);
+                        paint_fold(&p, place.arrow, open, MUTED);
+                        folder_icon(&p, place.icon, open);
+                        let mut end = rect.right() - 10.;
+                        if rect.width() >= WIDE {
+                            let (status, color) = status_text(library.status());
+                            let at = pos2(end, rect.center().y);
+                            let font = FontId::monospace(11.);
+                            end = p.text(at, Align2::RIGHT_CENTER, status, font, color).left() - 10.;
+                        }
+                        paint_name(&p, place.name, end, &library.label(), place.ink);
+                        let about = match library.status() {
                             Status::Original => "Original. Shared with other projects.",
                             Status::Edited(_) => "Editable copy kept in this project",
                             Status::EditedUnknown => {
                                 "Editable copy kept in this project. The original is not in this sketchbook."
                             }
                             Status::Missing => "Not in this sketchbook. Right-click and choose Show in Libraries, or add it again.",
+                        };
+                        let res = res.on_hover_ui(|ui| {
+                            path_hint(ui, &self.place_of(&path));
+                            ui.label(about);
                         });
                         if res.clicked() {
                             if open {
@@ -392,34 +389,64 @@ impl App {
                                     Some(Box::new(move |app, _| app.remove_library(&dir)));
                             }
                         });
+                        if res.context_menu_opened() {
+                            self.panes.menu = Some(path);
+                        }
                     }
-                    Row::File(dir, path) => {
+                    Row::Inside(_, Inside { path, folder: true }) => {
+                        let open = !self.panes.folded.contains(path);
+                        let place = paint_row(&p, rect, path, look, &res, false, INK);
+                        paint_fold(&p, place.arrow, open, MUTED);
+                        folder_icon(&p, place.icon, open);
+                        paint_name(&p, place.name, rect.right() - 10., name_of(path), place.ink);
+                        let res = res.on_hover_ui(|ui| path_hint(ui, &self.place_of(path)));
+                        let mut toggle = res.clicked();
+                        res.context_menu(|ui| {
+                            ui.set_width(200.);
+                            toggle |= item(ui, if open { "Collapse" } else { "Expand" }, "", true, 0.);
+                            if item(ui, "Copy Relative Path", "", true, 0.) {
+                                ui.ctx().copy_text(path.clone());
+                            }
+                        });
+                        if res.context_menu_opened() {
+                            self.panes.menu = Some(path.clone());
+                        }
+                        if toggle {
+                            self.panes.toggle_folder(path);
+                        }
+                    }
+                    Row::Inside(dir, Inside { path: tab, folder: false }) => {
                         let Some(library) = self.project.library(dir) else { continue };
+                        let Some((_, path)) = split_key(tab) else { continue };
                         let editable = library.edited.is_some();
                         let changed = library.file_changed(path);
-                        file_glyph(&p, y + vec2(76., 0.), if editable { INK } else { MUTED });
-                        let room = rect.width() - 90. - 18.;
-                        let label = fit_label(&p, path, &FontId::monospace(12.), room);
-                        let color = if selected {
-                            Color32::WHITE
-                        } else if editable {
-                            rgb(0xc7c9cc)
-                        } else {
-                            MUTED
-                        };
-                        text(&p, y + vec2(90., 0.), Align2::LEFT_CENTER, &label, 12., color);
+                        let ink = if editable { NAME_INK } else { MUTED };
+                        let place = paint_row(&p, rect, tab, look, &res, *tab == current, ink);
+                        file_icon(&p, place.icon, if editable { INK } else { MUTED });
+                        paint_name(&p, place.name, rect.right() - 22., name_of(path), place.ink);
                         if changed {
                             p.circle_filled(rect.right_center() - vec2(12., 0.), 3., AMBER);
                         }
-                        let res = if changed { res.on_hover_text("Changed from the original") } else { res };
-                        let (dir, path) = (dir.clone(), path.clone());
+                        let res = res.on_hover_ui(|ui| {
+                            path_hint(ui, &self.place_of(tab));
+                            if changed {
+                                ui.label("Changed from the original");
+                            }
+                        });
+                        let (dir, path) = (dir.clone(), path.to_owned());
                         if res.clicked() {
+                            self.panes.visit(tab);
                             self.open_library_file(&dir, &path);
+                            // Two quick clicks can be on two files.
+                            if clicked_again(&res) && *tab == current {
+                                self.panes.keep_tab(tab);
+                            }
                         }
                         res.context_menu(|ui| {
                             ui.set_width(200.);
                             if item(ui, "Open", "", true, 0.) {
                                 self.open_library_file(&dir, &path);
+                                self.panes.keep_tab(tab);
                             }
                             if item(ui, "Compare with original", "", changed, 0.) {
                                 let (dir, path) = (dir.clone(), path.clone());
@@ -431,9 +458,12 @@ impl App {
                             }
                             separator(ui);
                             if item(ui, "Copy Relative Path", "", true, 0.) {
-                                ui.ctx().copy_text(key(&dir, &path));
+                                ui.ctx().copy_text(tab.clone());
                             }
                         });
+                        if res.context_menu_opened() {
+                            self.panes.menu = Some(tab.clone());
+                        }
                     }
                 }
             }

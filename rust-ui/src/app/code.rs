@@ -53,6 +53,7 @@ impl App {
 
     /// Put the new text of a tab into the project.
     pub(crate) fn typed(&mut self, tab: &str, typed: Typed) {
+        self.panes.keep_tab(tab);
         let file = debugger::file(&self.project, tab);
         if let (Some(file), Some(old)) = (&file, self.project.text(tab)) {
             self.debugger.edited(file, old, &typed.text);

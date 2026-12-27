@@ -412,13 +412,14 @@ two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
 
 ### What apps may do
 
-The window **External apps** has three permissions. They count for every app, at once, and
-SiFlux remembers them. All are on **Ask** at first.
+The window **External apps** has three permissions. They count for every app, and SiFlux
+remembers them. All are on **Ask** at first. What waits for an answer goes on once you close
+the window.
 
 | Permission | Ask | Allow |
 | --- | --- | --- |
-| **Edit project** | You allow each app, until it disconnects or another project opens | Every app that connects can read and change the open project. Going back to **Ask** ends the access of all apps |
-| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made here builds without a question. One from elsewhere still asks once |
+| **Edit project** | You allow each app, until it disconnects or another project opens | Every app that connects can read and change the open project. Going back to **Ask** ends the access of all apps and what they run |
+| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made since SiFlux started builds without a question. SiFlux still asks about one that you opened, that another program changed, or that got a new library. It also asks if a library may read files outside of its folder, or if the system can’t [limit builds](desktop.md#building) |
 | **Upload to a board** | You allow each app, until you unplug the board | [Uploads](#uploads) start by themselves, on the board that you chose in the toolbar |
 
 With **Upload to a board** on **Allow**, SiFlux still simulates the program, checks the circuit

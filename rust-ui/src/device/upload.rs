@@ -225,6 +225,11 @@ impl App {
                     // It was stopped meanwhile.
                     return;
                 }
+                if asked && !(self.on_board && self.selected_port.as_ref() == Some(&port)) {
+                    let message = "Upload did not start. You chose another place for it meanwhile.";
+                    self.upload_failed(message.into(), false);
+                    return;
+                }
                 if self.stale() || self.monitor.source.is_none() {
                     self.notice = "Project or board changed. Start a new upload.".into();
                     return;
@@ -353,6 +358,9 @@ impl App {
                 self.notice = "Build cancelled.".into();
             }
             InlineAction::Dismiss => {
+                if self.agent.uploads.sending() && !self.upload_runs() {
+                    self.stop_asked_upload();
+                }
                 self.upload = None;
             }
             InlineAction::PickPort => {

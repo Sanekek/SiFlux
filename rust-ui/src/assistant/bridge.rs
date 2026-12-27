@@ -223,7 +223,7 @@ struct Listener {
 pub struct Rules {
     /// Read and change the open project.
     pub edit: bool,
-    /// Build projects that were made here. Others need the trust of the user first.
+    /// Build projects that were made here. Others still need the trust of the user first.
     pub build: bool,
     /// Upload to the board that the user chose.
     pub upload: bool,
@@ -479,9 +479,9 @@ impl crate::App {
         }
     }
 
-    /// Changes what external apps may do without a question. It counts at once, also for apps that wait for an
-    /// answer. What is not allowed any more also ends.
-    pub fn set_app_rules(&mut self, ctx: &Context, rules: Rules) -> Result<()> {
+    /// Changes what external apps may do without a question. What is not allowed any more ends at once. Builds
+    /// and uploads that wait for an answer go on once no window is open.
+    pub fn set_app_rules(&mut self, rules: Rules) -> Result<()> {
         let old = std::mem::replace(&mut self.bridge.rules, rules);
         if let Err(error) = self.save_preferences() {
             self.bridge.rules = old;
@@ -490,16 +490,19 @@ impl crate::App {
         match (old.edit, rules.edit) {
             (false, true) => {
                 self.bridge.denied.clear();
+                self.bridge.asking = None;
                 while let Some(call) = self.bridge.parked.first() {
                     self.decide_bridge(call.connection, true);
                 }
             }
-            (true, false) => self.bridge.approved.clear(),
+            (true, false) => {
+                self.bridge.approved.clear();
+                self.forget_lost_apps();
+            }
             _ => {}
         }
         if rules.build && !old.build {
             self.bridge.runs.forget_refusals();
-            self.trust_own_project(ctx);
         }
         if rules.upload != old.upload {
             if !rules.upload {

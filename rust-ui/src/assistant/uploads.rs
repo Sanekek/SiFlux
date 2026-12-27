@@ -344,7 +344,7 @@ impl App {
                     let (base, board, _) = self.agent.build.as_ref().ok_or("The request for an upload expired")?;
                     *base == self.project && *board == self.board()
                 }
-                Asker::App(connection) => self.app_asks_upload(connection),
+                Asker::App(connection) => self.bridge.allowed(connection) && self.app_asks_upload(connection),
             };
         if !current {
             if asker == Asker::Chat {
@@ -372,7 +372,7 @@ impl App {
             self.agent.status.clear();
             self.agent.uploads.unplugged = false;
         } else {
-            self.bridge.runs.asks = None;
+            (self.bridge.runs.asks, self.bridge.wary) = (None, false);
         }
         // An older session must not pass for what the new program prints.
         self.monitor.disconnect_physical();
@@ -421,6 +421,7 @@ impl App {
 
     /// Ends what belongs to apps that are gone or may not use the project any more.
     pub(super) fn forget_lost_apps(&mut self) {
+        self.end_lost_runs();
         let lost = |asker: Asker| matches!(asker, Asker::App(connection) if !self.bridge.allowed(connection));
         self.agent.uploads.allowed.retain(|allowed| !lost(allowed.asker));
         if let Some(asker) = self.agent.uploads.asker().filter(|asker| lost(*asker)) {

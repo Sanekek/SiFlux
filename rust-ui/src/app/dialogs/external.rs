@@ -33,7 +33,8 @@ const EDIT: &str = "Ask: you allow each app, until it disconnects or you open an
     Allow: every program of your user account that connects can read and change the open project. You can undo \
     each change.";
 const BUILD: &str = "Ask: before the first build of a project that you don’t trust yet.\n\
-    Allow: projects that you made here build without a question. One from elsewhere still asks once.";
+    Allow: a new project that you make here builds without a question. One that you open still asks once, if you \
+    don’t trust it yet.";
 const UPLOAD: &str = "Ask: you allow each app, until you unplug the board.\n\
     Allow: apps replace the program on the board that you chose in the toolbar, after the simulation and the \
     circuit check. SiFlux asks again after an upload failed or was stopped, and if it can’t check the whole \
@@ -173,14 +174,14 @@ impl App {
             let text = if self.confirm_hardware {
                 "Preferences still make you confirm each upload."
             } else {
-                "Uploads start by themselves. Wrong wiring can break parts."
+                "Uploads need no click. Wrong wiring can break parts."
             };
             let at = note.left_center() + vec2(14., 0.);
             theme::text(ui.painter(), at, Align2::LEFT_CENTER, text, 12., AMBER);
         }
         ui.add_space(10.);
         if rules != self.bridge.rules {
-            let saved = self.set_app_rules(&ui.ctx().clone(), rules);
+            let saved = self.set_app_rules(rules);
             state.error = saved.err().map(|e| e.to_string()).unwrap_or_default();
         }
     }

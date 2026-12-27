@@ -139,6 +139,10 @@ impl App {
     pub(crate) fn foreign(&self) -> bool {
         !self.trusts() && (self.saved || self.vouch.revision != self.libraries.revision)
     }
+    /// Whether this project was made here since SiFlux started, and nothing in it is from elsewhere.
+    pub(crate) fn made_here(&self) -> bool {
+        self.own && self.vouch.revision == self.libraries.revision
+    }
     /// Remember trust for the project as it is now, if the user gave it.
     pub(crate) fn keep_trust(&mut self) {
         if self.trusts() {
@@ -237,6 +241,7 @@ impl App {
     }
     /// Open the last project again, with what the user had not saved.
     pub(super) fn resume(&mut self, session: Option<Session>, draft: Option<Project>) -> Result<()> {
+        self.own &= draft.is_none() && session.is_none();
         let Some(draft) = draft else {
             let Some(session) = session else { return Ok(()) };
             let project = self.book.open(&session.project);

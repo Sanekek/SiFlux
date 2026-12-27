@@ -747,6 +747,8 @@ impl App {
     }
 
     pub fn cancel_run(&mut self) {
+        // At once, since the app can be gone before the run has ended.
+        self.bridge.wary |= self.bridge.runs.uploading() && self.bridge.runs(self.monitor.number());
         self.monitor.cancel();
         if self.agent.run.take().is_some() {
             self.agent.status = "Stopped".into();

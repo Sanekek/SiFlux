@@ -15,6 +15,8 @@ use eframe::egui::*;
 pub struct Switch {
     pub project: Project,
     pub saved: bool,
+    /// See [`App::own`].
+    pub own: bool,
     /// A new sketch or circuit, which also clears the chats of unsaved projects.
     pub blank: bool,
 }

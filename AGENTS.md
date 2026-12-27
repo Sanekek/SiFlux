@@ -102,6 +102,9 @@ These protect users and their hardware. Keep them.
 - Once the user trusts a project, they can also build and simulate it. Their own
   edits keep that trust. Changes from other programs, new libraries and another board
   ask again.
+- The user can let external apps build what was made in SiFlux since it started without
+  that question. This is off by default. A project that was opened, or that another program
+  changed, still needs the user's trust.
 - They see the results: compiler messages, serial output and circuit values.
   Passwords, keys and host paths are hidden first.
 - The user sees each build and run, and can stop it at any time. The chat stops by

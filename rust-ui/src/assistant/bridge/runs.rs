@@ -30,6 +30,7 @@ const BUSY: &str = "SiFlux is busy with a run or an upload. Try again shortly.";
 const CHANGED: &str = "The project changed since get_project. Read it again.";
 const REPLACED: &str = "Another run took the place of this one. Start it again.";
 const NO_RESULT: &str = "The run left no result. Ask the user to look at Output in SiFlux.";
+const ENDED: &str = "The user ended the access of this app in SiFlux.";
 const SKIPPED: &str = "The user did not allow this upload. Do not ask for it again unless they tell you to.";
 
 /// What an app wants to run.
@@ -247,10 +248,9 @@ impl App {
             self.bridge.runs.undecided = Some((wish, Some(call)));
             if trusted {
                 self.run_for_app(ctx);
-            } else {
-                self.trust_own_project(ctx);
             }
         }
+        self.trust_own_project(ctx);
     }
 
     /// Hands over the result of a run that has ended.
@@ -300,6 +300,11 @@ impl App {
             return self.fail_app(CHANGED);
         }
         if self.bridge.runs.asks.is_some() {
+            if self.apps_upload_freely() {
+                // The user turned the question off, or chose the board that was missing.
+                self.bridge.runs.asks = None;
+                self.advance_app_upload(ctx);
+            }
             return;
         }
         let mut report = match self.app_report() {
@@ -349,7 +354,6 @@ impl App {
     /// The user allows the upload that an app asks for, and with `keep` its next ones too.
     pub(crate) fn allow_app_upload(&mut self, ctx: &Context, keep: bool) {
         let Some((connection, _)) = self.bridge.runs.upload_asks() else { return };
-        self.bridge.wary = false;
         if !self.ready_to_upload() {
             // Another run took the place of the program.
             (self.bridge.runs.asks, self.bridge.runs.answer) = (None, Some(keep));
@@ -373,6 +377,26 @@ impl App {
         } else {
             // The run that is on is one of the user.
             self.fail_app(STOPPED);
+        }
+    }
+
+    /// Ends the runs of connected apps that may not use the project any more.
+    pub(in crate::assistant) fn end_lost_runs(&mut self) {
+        let bridge = &mut self.bridge;
+        let lost: Vec<u64> =
+            bridge.clients.iter().map(|(id, _)| *id).filter(|id| !bridge.approved.contains(id)).collect();
+        for call in bridge.runs.asked.extract_if(.., |call| lost.contains(&call.connection)) {
+            call.fail(ENDED);
+        }
+        if let Some((_, Some(call))) = bridge.runs.undecided.take_if(|(wish, _)| lost.contains(&wish.connection)) {
+            call.fail(ENDED);
+        }
+        if bridge.runs.on.as_ref().is_some_and(|(wish, _)| lost.contains(&wish.connection)) {
+            let runs = self.monitor.busy() && self.bridge.runs(self.monitor.number());
+            self.fail_app(ENDED);
+            if runs {
+                self.monitor.cancel();
+            }
         }
     }
 
@@ -471,10 +495,14 @@ impl App {
     }
 
     /// Trusts a project that was made here for the app that waits, if the user allowed that for all apps.
-    pub(super) fn trust_own_project(&mut self, ctx: &Context) {
-        let waits = self.bridge.runs.undecided.is_some() && !self.bridge.runs.window;
-        if waits && self.bridge.rules.build && !self.foreign() {
+    fn trust_own_project(&mut self, ctx: &Context) {
+        let waits = self.bridge.runs.undecided.is_some() && self.dialog.is_none();
+        if waits && self.bridge.rules.build && self.made_here() {
             self.trust_app_run(ctx);
+            // Without an end here it would try again in the next frame.
+            if let Some((_, Some(call))) = self.bridge.runs.undecided.take_if(|_| self.dialog.is_none()) {
+                call.fail("SiFlux could not save that the user trusts this project. Ask them to look there.");
+            }
         }
     }
 

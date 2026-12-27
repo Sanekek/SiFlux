@@ -41,7 +41,7 @@ here.
 | Providers | Official clients or the user's API key | Provider terms. See [assistant](assistant.md#provider-terms) |
 | API keys | The password store of the system, never a file. On Linux a small client of our own for its bus | A key beside the encrypted file protects nothing. Crates for that bus bring an async runtime or need a C library |
 | HTTP | In-house blocking client over rustls with ring | Vendor SDKs need async and a newer Rust |
-| MCP bridge | Off by default, Unix socket, approval per connection | The project denies listeners otherwise |
+| MCP bridge | Off by default, Unix socket, approval per connection unless the user turns that off | The project denies listeners otherwise |
 | Libraries | Read-only originals keyed by digest, copied on edit | Editing one project never changes another |
 | ZIP and OpenPGP | Small strict readers instead of crates | One fixed format each, less code to audit |
 | Catalog | Explicit downloads from one signed host | Fails closed if Arduino changes its key |

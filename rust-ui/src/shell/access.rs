@@ -54,10 +54,13 @@ impl App {
         }
         if let Some((connection, client)) = self.bridge.asks() {
             let client = client.to_owned();
-            let hint = "It can read and change this project, and build and simulate it once you trust it. You can \
-                undo each change. This ends when it disconnects or you open another project.";
-            let hints = [hint, "It can ask again after it reconnects"];
-            let buttons = [("Allow", 73., hints[0]), ("Don’t allow", 102., hints[1])];
+            let uploads = if self.app_uploads_allowed() { " It can also upload to your board." } else { "" };
+            let hint = format!(
+                "It can read and change this project, and build and simulate it once you trust it.{uploads} You can \
+                 undo each change. This ends when it disconnects or you open another project."
+            );
+            let buttons =
+                [("Allow", 73., hint.as_str()), ("Don’t allow", 102., "It can ask again after it reconnects")];
             if let Some(button) = self.app_bar(ctx, connection, &client, [NEEDS, ""], &buttons, true) {
                 self.decide_bridge(connection, button == 0);
             }
@@ -83,12 +86,15 @@ impl App {
     fn ask_app_upload(&mut self, ctx: &Context, connection: u64, client: &str) {
         let about = format!(" wants to upload to {}.", self.board().name);
         let complete = self.proven_fully();
-        let [allow, once] = self.upload_hints(client);
+        let [allow, mut once] = self.upload_hints(client);
         let skip = ("Skip", 73., "Nothing is uploaded");
         // As in the chat, the user then decides about each upload. If they allowed all uploads of apps, one
         // click goes back to that.
         let all = self.app_uploads_allowed();
         let each = self.confirm_hardware || !complete || all;
+        if all {
+            once = once.replace(" this time only.", ". Later uploads of apps start without a question again.");
+        }
         let note = match each {
             true if !complete => " Not every state of the circuit could be checked.",
             true if all && self.bridge.wary => " The last upload failed or was stopped.",

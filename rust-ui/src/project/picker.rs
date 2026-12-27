@@ -485,7 +485,9 @@ fn ago(time: SystemTime, now: SystemTime) -> String {
             (0, _) => "Just now".into(),
             (_, 0) => format!("{minutes}m ago"),
             (_, hours @ ..24) => format!("{hours}h ago"),
-            (_, ..48) if day(time) == day(now - DAY) => "Yesterday".into(),
+            (_, ..48) if day(time).is_some() && day(time) == now.checked_sub(DAY).and_then(day) => {
+                "Yesterday".into()
+            }
             // Less than two days can still be the day before yesterday.
             (_, hours) => format!("{}d ago", (hours / 24).max(2)),
         };

@@ -16,7 +16,7 @@ wiring, and you can undo each change.
 - **Inspect** pins live, measure signals in a logic analyzer and solve analog
   circuits.
 - **Plot** what a sketch prints, then zoom, measure and copy it as CSV.
-- **Upload and monitor** over USB, with explicit approval each time.
+- **Upload and monitor** over USB. Assistants only reach a board that you allow.
 - **Add libraries** per project from a folder, a `.zip` or Arduino's catalog.
 - **Get help** from Codex, Claude Code, Antigravity, OpenCode, a local model or
   your own API key, or connect an MCP client.

@@ -366,7 +366,7 @@ struct Edit {
 // so duplicate fields cannot silently override a denial or a reviewed change.
 pub fn project(input: &[u8]) -> crate::Result<Value> {
     let (scope, reply): (Scope, ProjectReply) = serde_json::from_slice(input)?;
-    if !matches!(reply.action.as_str(), "none" | "build" | "check" | "sample")
+    if !matches!(reply.action.as_str(), "none" | "build" | "check" | "upload" | "sample")
         || !scope.actions.contains(&reply.action)
         || (reply.contact != 0 && (reply.action != "sample" || !(2..=13).contains(&reply.contact)))
     {

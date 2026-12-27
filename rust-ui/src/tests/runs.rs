@@ -4,7 +4,7 @@ use crate::assistant::{SIFLUX, bridge::Call};
 use std::sync::mpsc::Receiver;
 
 /// A project that the user trusts. The compiler seems to be there, but every build fails.
-fn trusted() -> (Fixture, App, Context) {
+pub(super) fn trusted() -> (Fixture, App, Context) {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
     app.book.trust(&app.project, app.board()).unwrap();
@@ -20,7 +20,7 @@ fn change(app: &App, text: &str, action: &str) -> Value {
 }
 
 /// Waits for the reply or the build that is on.
-fn settle(app: &mut App, ctx: &Context) {
+pub(super) fn settle(app: &mut App, ctx: &Context) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while app.agent.busy() || app.monitor.busy() {
         assert!(Instant::now() < deadline);
@@ -37,11 +37,11 @@ fn settle(app: &mut App, ctx: &Context) {
     }
 }
 
-fn roles(app: &App) -> Vec<&str> {
+pub(super) fn roles(app: &App) -> Vec<&str> {
     app.agent.messages.iter().map(|(role, _)| role.as_str()).collect()
 }
 
-fn shown(app: &mut App, ctx: &Context) -> String {
+pub(super) fn shown(app: &mut App, ctx: &Context) -> String {
     frame(app, ctx, vec![]);
     labels(frame(app, ctx, vec![]))
 }
@@ -211,7 +211,7 @@ fn a_result_of_another_run_is_not_handed_over() {
     let reply = call(&mut app, 1, "run_project", json!({"revision":revised,"action":"build"}));
     app.poll_bridge(&ctx);
     app.monitor.pretend_result(&app.project, app.board(), json!({"board":"uno"}));
-    app.agent.build = Some((app.project.clone(), app.board(), false));
+    app.agent.build = Some((app.project.clone(), app.board(), Action::Build));
     app.collect_app_run();
     app.run_for_chat(&ctx).unwrap();
     app.poll_bridge(&ctx);

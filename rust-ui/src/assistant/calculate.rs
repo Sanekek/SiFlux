@@ -98,6 +98,13 @@ pub fn report(graph: &Value, cases: &[Case]) -> Result<Value> {
         "states_tried":check.states,"every_state":check.complete}}))
 }
 
+/// Every maximum that the circuit exceeds in one of its states.
+pub fn limits(graph: &Value) -> Result<Vec<String>> {
+    let check = Bench::new(&serde_json::to_vec(graph)?)?.check(&BTreeMap::new())?;
+    let worst = check.findings.into_iter().filter(|finding| finding.severity == Severity::Error);
+    Ok(worst.take(FINDINGS).map(|finding| finding.text).collect())
+}
+
 /// The circuit at one moment, with the pins as a simulation left them.
 pub fn moment(graph: &Value, case: &Case) -> Result<Value> {
     let parts = serde_json::from_value(graph["parts"].clone())?;

@@ -16,7 +16,7 @@ fn chat_offsets_prompts_and_preserves_position_when_expanding_changes() {
     assert!(!labels(initial.clone()).lines().any(|line| line == "You"));
     assert!(rect(initial.clone(), "My request").left() > rect(initial, "My reply").left());
     app.agent.messages[1].1 = "Long reply\n".repeat(60);
-    app.agent.build = Some((app.project.clone(), app.board(), false));
+    app.agent.build = Some((app.project.clone(), app.board(), Action::Build));
     frame(&mut app, &ctx, vec![]);
     let before = rect(frame(&mut app, &ctx, vec![]), "Changes");
     click(&mut app, &ctx, before.center());
@@ -803,10 +803,13 @@ fn agent_edits_are_undoable_and_build_authority_expires() {
     app.select_board(named("nano")).unwrap();
     assert!(app.start_agent_build(&Context::default()).is_err());
     assert!(!app.monitor.busy());
-    for denied in ["delete", "upload", "install"] {
+    for denied in ["delete", "erase", "install"] {
         reply["action"] = json!(denied);
         assert!(app.receive_agent(&reply.to_string()).is_err());
     }
+    // An upload only waits for the user, and external apps cannot even ask for one.
+    reply["action"] = json!("upload");
+    assert!(app.project.response(&reply.to_string(), false, false).is_err());
 }
 
 #[test]

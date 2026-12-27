@@ -23,10 +23,13 @@ mod session;
 mod shell;
 #[cfg(not(target_os = "linux"))]
 mod unavailable;
+#[cfg(target_os = "linux")]
+mod uploads;
 mod wiring;
 
 use crate::{
     App, Book, Dialog, Project,
+    assistant::runs::Action,
     device::{board_picker, upload},
     run::Monitor,
     setup, theme,

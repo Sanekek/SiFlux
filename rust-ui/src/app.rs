@@ -400,6 +400,8 @@ impl App {
         self.reset_monitor(self.wiring);
         self.panes.reset_draft();
         self.agent.reset();
+        // What the user allowed was about the project before.
+        self.agent.uploads = Default::default();
         self.chats.project_opened(&self.project, saved);
         self.draft_due = None;
         self.notice = "Ready".into();

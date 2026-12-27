@@ -237,7 +237,7 @@ fn a_board_without_a_simulator_builds_and_says_why_it_cannot_run() {
         let mut reply = answer();
         reply["action"] = json!("check");
         app.receive_agent(&reply.to_string()).unwrap();
-        assert!(matches!(app.agent.build, Some((_, board, false)) if board.id == "nodemcu"));
+        assert!(matches!(app.agent.build, Some((_, board, Action::Build)) if board.id == "nodemcu"));
         app.agent.build = None;
     }
 

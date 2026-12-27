@@ -109,13 +109,24 @@ These protect users and their hardware. Keep them.
   set a limit on tries.
 - On Linux, these builds can read only the project, its libraries and the tools. Where
   a system can't limit that, the trust window says so.
-- They get no shell, files outside the project, network listeners or devices.
+- They get no shell, files outside the project or network listeners. External apps get
+  no access to boards.
 - Provider sign-in stays in the official clients. Never read credentials.
-- Never open, reset or flash a port without a fresh, single-use approval from
-  the person at the desktop. On doubt or disconnect stop. Never retry. One
-  exception: an upload approval for a board with built-in USB covers its restart.
-  The upload may go on once, only with the expected device on the same USB port
+- Never open, reset or flash a port without approval from the person at the desktop.
+  An approval counts once, unless they allow more. On doubt or disconnect stop. Never
+  retry. One exception: an upload approval for a board with built-in USB covers its
+  restart. The upload may go on once, only with the expected device on the same USB port
   within 5 seconds.
+- They can allow the assistant in the chat to upload the open project to one board.
+  This is off by default, and only they can turn it on. It ends when the board
+  disconnects or looks different, an upload fails, another project or board type is
+  chosen, or SiFlux closes.
+- The assistant can then upload only what was just built from the project. If the board
+  has a simulator, the program must have run there without an error. The circuit check
+  must show no exceeded limit.
+- After an upload it can read what the board prints. It never sends anything to the
+  board, picks a port or erases the chip.
+- The user sees each upload and can turn this off at any time.
 - Keep secrets and host paths out of exports and of all messages that SiFlux writes.
   Hide passwords and keys in what users send to assistants, unless they turned that
   off, but block nothing.

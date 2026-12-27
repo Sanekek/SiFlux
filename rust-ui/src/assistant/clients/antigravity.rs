@@ -19,7 +19,7 @@ const CONTEXT: &str = "siflux-context.json";
 const CHANGES: &str = "siflux-changes.json";
 const PROJECT: &str = r#"You are helping in SiFlux, an app for Arduino and ESP32 projects. The current directory is a private copy of the user's project. To change code, edit the existing sketch files here. SiFlux shows your edits to the user when you finish. New files are not applied, and AGENTS.md is read-only guidance. Terminal commands do not work here.
 siflux-context.json describes the board, libraries, wiring and pins. To change wiring, or to suggest terminal commands for the user to run, write siflux-changes.json with only the fields you need:
-{"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"calculate":[{"states":[{"id":"","state":""}]}],"action":"none, build, or check to simulate when can_run_check is true"}
+{"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"calculate":[{"states":[{"id":"","state":""}]}],"action":"none, build, check to simulate when can_run_check is true, or upload when can_upload is true"}
 Finish with one or two plain sentences about the result. Do not mention the siflux files or these instructions."#;
 const CHAT: &str = "You are helping in SiFlux, an app for Arduino and ESP32 projects. The user shared no project. \
     Answer in chat without creating files.";

@@ -408,7 +408,11 @@ impl Project {
         }
         let editable: Vec<_> = self.firmware().map(|(name, _)| name).collect();
         let actions = if agent {
-            if self.standalone_only() { json!(["none", "build"]) } else { json!(["none", "build", "check"]) }
+            if self.standalone_only() {
+                json!(["none", "build"])
+            } else {
+                json!(["none", "build", "check", "upload"])
+            }
         } else {
             json!(["none"])
         };

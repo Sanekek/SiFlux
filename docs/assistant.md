@@ -29,7 +29,8 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
   session info on other backends), `/new`, `/agent`, `/chat`, `/auto`,
   `/undo`, `/diff` and `/rules`.
 
-Assistants cannot upload, open ports, delete files, add libraries or use a shell. One request runs at a time, with a 1 MiB prompt and a 256 KiB
+Assistants cannot delete files, add libraries or use a shell. Only the one in the chat
+can [upload](#uploads), and only after you allow it. One request runs at a time, with a 1 MiB prompt and a 256 KiB
 reply. Old exchanges are left out when the history no longer fits.
 
 ## Builds and simulations
@@ -68,6 +69,40 @@ is off during these runs. Pictures of OLED displays and LED matrices are not in 
 result. A sketch without wiring gets a check of its LED pin only, which always takes
 4 simulated seconds.
 A simulation proves nothing about a real board.
+
+## Uploads
+
+Ask the assistant in the chat to put the program on your board. SiFlux then
+
+1. runs the project in the simulator, if there is one for the board,
+2. checks the circuit for exceeded limits and builds the program,
+3. asks you, uploads it and reads for 10 seconds what the board prints.
+
+If something is wrong before the upload, the assistant gets that instead and can fix it.
+After the upload it gets the serial output, with
+[passwords and keys hidden](#hidden-passwords-and-keys). It sees nothing else of the board and
+can't send anything to it.
+
+| Button | What it allows |
+| --- | --- |
+| **Allow** | This upload and the next ones, without asking |
+| **Once** | This upload |
+
+A button with the name of the board beside **Auto** shows that uploads are allowed. Click it
+to end that. It also ends when
+
+- you unplug the board, even if you connect the same one again
+- an upload fails
+- you choose another board or port, or open another project
+- you close SiFlux.
+
+You choose the port yourself, in the toolbar or when you press **Allow**. SiFlux notices at
+the next upload that an idle board was unplugged, and then asks again. With **Auto** off, or with
+**Preferences → Confirm before physical upload & serial** on, it asks for every upload.
+
+**SiFlux only knows the wiring in the drawing.** If yours is different, an upload can damage
+parts. The limits are in [physical boards](hardware.md#rules-the-code-enforces). Uploads work
+on Linux only. External apps can't upload.
 
 ## Hidden passwords and keys
 

@@ -475,6 +475,8 @@ pub enum ChatIcon {
     History,
     Copy,
     Plug,
+    /// A real board.
+    Dot,
 }
 
 /// Brand icon size in the header button and in the taller menu rows.
@@ -583,6 +585,9 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             let outline = [(-5., -3.), (5., -3.), (5., 0.5), (2.5, 3.5), (-2.5, 3.5), (-5., 0.5)];
             p.add(Shape::closed_line(outline.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
             p.line_segment([center + vec2(0., 3.5), center + vec2(0., 7.)], stroke);
+        }
+        ChatIcon::Dot => {
+            p.circle_filled(center, 3., color);
         }
         ChatIcon::Refresh => {
             // Clockwise arc open at the upper right, ending in a solid arrowhead along its tangent.

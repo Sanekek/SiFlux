@@ -115,6 +115,8 @@ impl App {
             if self.agent.verifying() {
                 self.cancel_run();
             }
+            self.stop_chat_upload();
+            self.agent.uploads.revoke();
             self.agent.reset();
             self.agent.usage.reset();
             self.panes.reset_draft();

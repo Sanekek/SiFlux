@@ -1,7 +1,8 @@
 # Physical boards
 
-Only a person at the desktop can upload or open a port. Assistants, MCP clients
-and the CLI cannot. Linux only.
+Only a person at the desktop can upload or open a port, or allow the assistant in the
+chat to [upload](assistant.md#uploads) to one board. External apps and the CLI cannot. Linux
+only.
 
 ## Rules the code enforces
 
@@ -21,6 +22,13 @@ and the CLI cannot. Linux only.
   The same approval lets the upload go on once, only with the expected device on the
   same USB port within 5 seconds. The review and the status line say so. Its port stays
   chosen if the board comes back there within 5 seconds after the upload.
+- What you allow the assistant belongs to one USB connection of one board and to the open
+  project. It is never saved. Each upload still gets its own review and an approval
+  that is used once, and goes ahead only if the board is still on that connection. After
+  the restart of a board with built-in USB, the new connection counts.
+- The assistant's upload needs a build of the project as it is now, a simulation without
+  an error where there is a simulator, and a circuit without an exceeded limit. It then
+  opens the port to read only.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
 **Preferences → Confirm before physical upload & serial** shows the target and

@@ -8,7 +8,7 @@
 | ESP32 simulation | All 15 boards. S2 is a prototype | |
 | ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | No simulator is planned |
 | [Added boards](setup.md#more-boards) | Builds, code helper, saved programs and [uploads to many AVR boards](hardware.md#added-boards). Builds tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads to other boards. No program has run on a real board. Tried on Linux only |
-| Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects |
+| Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects, an [upload](assistant.md#uploads) to a real board |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One each of Uno, Nano, Mega 2560, NodeMCU, classic ESP32 and ESP32-S3. See [bench status](hardware.md#bench-status) | Leonardo, Micro, small ESP32 boards, D1 mini, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |

@@ -298,6 +298,38 @@ impl Physical {
         })
     }
 
+    /// A session on a port that received this. `ended` says that the board was unplugged.
+    #[cfg(test)]
+    pub(crate) fn received(bytes: &[u8], ended: bool) -> Self {
+        let mut shared = Shared::new(Status::Connected, 115200);
+        shared.push(bytes);
+        if ended {
+            shared.end("USB connection lost".into(), true);
+        }
+        Self::pretend(shared)
+    }
+
+    #[cfg(test)]
+    fn pretend(shared: Shared) -> Self {
+        Self {
+            tty: "ttyUSB0".into(),
+            location: "3-1".into(),
+            baud: 115200,
+            allow_tx: false,
+            stop: Default::default(),
+            desired_baud: Default::default(),
+            tx: None,
+            shared: Arc::new(Mutex::new(shared)),
+            handle: None,
+            status: Status::Opening,
+            tx_pending: false,
+            tx_error: None,
+            rx_burst: false,
+            data: (0, vec![]),
+            lines: vec![],
+        }
+    }
+
     pub(crate) fn send(&mut self, bytes: &[u8]) -> bool {
         if !self.allow_tx
             || !self.is_active()
@@ -390,6 +422,8 @@ impl Physical {
 
 pub(crate) struct QuickConnect {
     pub(crate) tty: String,
+    /// Only reads, for the assistant in the chat.
+    chat: bool,
     hint: Option<&'static str>,
     handle: JoinHandle<std::result::Result<Review, String>>,
 }
@@ -405,6 +439,9 @@ impl App {
             return;
         }
         self.notice = format!("The board on /dev/{tty} was disconnected.");
+        if self.selected_port.as_ref().is_some_and(|port| port.tty == *tty) {
+            self.agent.uploads.board_left();
+        }
         if self.selected_port.as_ref().is_some_and(|port| port.tty == *tty && port.connection.is_some()) {
             self.selected_port = None;
             self.notice += " Connect it and choose its port again.";
@@ -416,13 +453,13 @@ impl App {
         if !self.confirm_hardware
             && let Some(port) = self.selected_port.clone()
         {
-            self.start_quick_serial(ctx, port, baud);
+            self.start_quick_serial(ctx, port, baud, false);
             return;
         }
         self.dialog = Some(Dialog::SerialConnect(Box::new(Flow::new(ctx, baud, self.selected_port.clone()))));
     }
 
-    fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32) {
+    pub(crate) fn start_quick_serial(&mut self, ctx: &Context, port: Port, baud: u32, chat: bool) {
         let tty = port.tty.clone();
         let hint = serial_hint(self.board(), &port);
         let wake = ctx.clone();
@@ -433,10 +470,11 @@ impl App {
         }) {
             Ok(handle) => {
                 self.notice = format!("Connecting to /dev/{tty}…");
-                self.serial_connect = Some(QuickConnect { tty, hint, handle });
+                self.serial_connect = Some(QuickConnect { tty, chat, hint, handle });
             }
             Err(error) => {
                 self.notice = format!("Could not connect. {error}");
+                self.chat_serial_failed(error.to_string());
             }
         }
     }
@@ -450,7 +488,14 @@ impl App {
             self.serial_connect = Some(pending);
             return;
         }
-        match pending.handle.join().unwrap_or_else(|_| Err("Device check failed.".into())) {
+        let checked = pending.handle.join().unwrap_or_else(|_| Err("Device check failed.".into()));
+        if pending.chat {
+            if self.chat_reads() {
+                self.read_for_chat(ctx, checked);
+            }
+            return;
+        }
+        match checked {
             Ok(review) => {
                 self.monitor.disconnect_physical();
                 match Physical::start(review, true, ctx.clone()) {
@@ -471,6 +516,18 @@ impl App {
             Err(error) => {
                 self.notice = format!("Could not connect. {error}");
             }
+        }
+    }
+}
+
+impl App {
+    /// Opens the port without a way to send anything, and shows no panel.
+    fn read_for_chat(&mut self, ctx: &Context, checked: std::result::Result<Review, String>) {
+        let session =
+            checked.and_then(|review| Physical::start(review, false, ctx.clone()).map_err(|e| e.to_string()));
+        match session {
+            Ok(session) => self.monitor.set_physical(session),
+            Err(error) => self.chat_serial_failed(error),
         }
     }
 }
@@ -561,7 +618,7 @@ impl Flow {
                         app.on_board = true;
                         let chosen = *baud;
                         if !app.confirm_hardware {
-                            app.start_quick_serial(ui.ctx(), port, chosen);
+                            app.start_quick_serial(ui.ctx(), port, chosen, false);
                             return false;
                         }
                         let wake = ui.ctx().clone();
@@ -769,23 +826,7 @@ mod tests {
             shared.end("Port busy".into(), unplugged);
             app.selected_port = Some(port.clone());
             app.notice = "Connected to /dev/ttyUSB0".into();
-            app.monitor.physical = Some(Physical {
-                tty: "ttyUSB0".into(),
-                location: "3-1".into(),
-                baud: 115200,
-                allow_tx: false,
-                stop: Default::default(),
-                desired_baud: Default::default(),
-                tx: None,
-                shared: Arc::new(Mutex::new(shared)),
-                handle: None,
-                status: Status::Connected,
-                tx_pending: false,
-                tx_error: None,
-                rx_burst: false,
-                data: (0, vec![]),
-                lines: vec![],
-            });
+            app.monitor.physical = Some(Physical::pretend(shared));
             app.poll_serial_end();
             assert_eq!(app.selected_port.is_some(), kept, "{notice}");
             assert!(app.notice.ends_with(notice), "{}", app.notice);

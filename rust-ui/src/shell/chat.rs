@@ -6,7 +6,7 @@ use crate::{
         SIFLUX,
         keys::State,
         provider::{LEVELS, Provider},
-        runs::{NEXT_MESSAGE, reach},
+        runs::{Action, NEXT_MESSAGE, reach},
     },
     project::{Edit, store::chats::Build},
 };
@@ -62,6 +62,9 @@ pub(super) const FUN_STARTERS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The widest that the name of the allowed board gets.
+const BOARD_WIDTH: f32 = 110.;
+
 /// Says which mode the messages below use, where the user changed it.
 fn mode_line(ui: &mut Ui, chat_only: bool) {
     let label = if chat_only {
@@ -74,8 +77,8 @@ fn mode_line(ui: &mut Ui, chat_only: bool) {
     ui.add(Label::new(RichText::new(label).size(12.).color(MUTED)).wrap());
 }
 
-/// What happens right now, for how long, and what about.
-fn activity_box(ui: &mut Ui, stage: &str, time: Duration, scope: &str, updates: &[String]) {
+/// What happens right now, for how long, and what about, with a bar if the percentage is known.
+fn activity_box(ui: &mut Ui, stage: &str, time: Duration, scope: &str, updates: &[String], percent: Option<u8>) {
     ui.add_space(8.);
     let frame = Frame::new()
         .inner_margin(Margin { left: 11, right: 8, top: 6, bottom: 6 })
@@ -90,6 +93,15 @@ fn activity_box(ui: &mut Ui, stage: &str, time: Duration, scope: &str, updates: 
             });
             ui.add_space(2.);
             ui.add(Label::new(RichText::new(scope).size(11.5).color(MUTED)).wrap());
+            if let Some(percent) = percent {
+                ui.add_space(4.);
+                let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
+                let mut done = track;
+                done.set_width(track.width() * f32::from(percent.min(100)) / 100.);
+                ui.painter().rect_filled(track, 1., rgb(0x2b3335));
+                ui.painter().rect_filled(done, 1., TEAL);
+                ui.add_space(2.);
+            }
             for update in updates {
                 ui.add_space(2.);
                 crate::markdown::show(ui, update, 12.);
@@ -546,13 +558,15 @@ impl App {
             }
         }
         if let Some(activity) = self.agent.activity() {
-            activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates);
+            activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates, None);
         } else if self.agent.verifying() {
             let stage = if self.monitor.sample.ready { "Simulating" } else { "Building" };
             let auto = &self.agent.auto;
             let limit = auto.limit.map(|limit| format!(" of {limit}")).unwrap_or_default();
             let scope = format!("Try {}{limit}", auto.used);
-            activity_box(ui, stage, self.monitor.build_elapsed().unwrap_or_default(), &scope, &[]);
+            activity_box(ui, stage, self.monitor.build_elapsed().unwrap_or_default(), &scope, &[], None);
+        } else if let Some((stage, time, scope, percent)) = self.upload_activity() {
+            activity_box(ui, stage, time, &scope, &[], percent);
         }
         if !self.agent.status.is_empty() {
             ui.add_space(8.);
@@ -632,14 +646,21 @@ impl App {
     }
     /// The build or simulation that the assistant asks for, while it can't start by itself.
     fn build_card(&mut self, ui: &mut Ui) {
-        let Some((base, board, simulate)) = &self.agent.build else { return };
+        let Some((base, board, wish)) = &self.agent.build else { return };
         if *base != self.project || *board != self.board() {
             // The next reply asks again if it still matters.
             self.agent.build = None;
             return;
         }
-        let what = if *simulate { "simulate" } else { "build" };
         let trusted = self.trusts();
+        // The assistant may go on by itself with a new try, but the user decides about the board.
+        let more = self.agent.auto.on && !self.agent.auto.may_go_on();
+        if *wish == Action::Upload && trusted && !more && self.ready_to_upload() {
+            self.upload_card(ui);
+            return;
+        }
+        let simulate = self.simulates(*wish);
+        let what = if simulate { "simulate" } else { "build" };
         let auto = &self.agent.auto;
         let (title, note, label) = if !trusted {
             let note = if auto.on {
@@ -654,7 +675,7 @@ impl App {
             let tries = if auto.used == 1 { "1 try".into() } else { format!("{} tries", auto.used) };
             (format!("{tries} used"), "The assistant wants to go on.", "Go on".into())
         } else {
-            let label = if *simulate { "Simulate" } else { "Build" };
+            let label = if simulate { "Simulate" } else { "Build" };
             (format!("Ready to {what}"), "", label.into())
         };
         let mut start = None;
@@ -696,6 +717,67 @@ impl App {
             }
             Some(false) => self.agent.build = None,
             None => {}
+        }
+    }
+
+    /// Asks before the assistant puts a program on the board.
+    fn upload_card(&mut self, ui: &mut Ui) {
+        let name = self.board().name;
+        let gone = self.agent.uploads.unplugged;
+        // With this preference the user sees the details each time, and without Auto they start each upload.
+        let each = self.confirm_hardware || !self.agent.auto.on;
+        let (title, note) = match (gone, each) {
+            (true, _) => (format!("{name} was unplugged"), ""),
+            (false, true) => (format!("Upload to {name}?"), ""),
+            (false, false) => (format!("Upload to {name}?"), "Allow lasts until you unplug it."),
+        };
+        let place = self.selected_port.as_ref().map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
+        let risk = "SiFlux only knows the wiring in the drawing. If yours is different, parts can break.";
+        let allow = format!(
+            "The assistant can upload this project to {name}{place} by itself. This ends when you unplug it, an upload fails, you change the board or open another project.\n\n{risk}"
+        );
+        let once = format!("Replaces the program on {name}{place} this time only.\n\n{risk}");
+        let buttons: &[_] = match (gone, each) {
+            (_, true) => &[("Upload", ChatBtnStyle::Primary, &once, false)],
+            (true, false) => &[("Allow again", ChatBtnStyle::Primary, &allow, true)],
+            (false, false) => {
+                &[("Allow", ChatBtnStyle::Primary, &allow, true), ("Once", ChatBtnStyle::Default, &once, false)]
+            }
+        };
+        let free = !self.monitor.busy() && !self.upload_busy() && self.dialog.is_none();
+        let mut keep = None;
+        let mut skip = false;
+        ui.add_space(8.);
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 9))
+            .corner_radius(3)
+            .fill(PANEL)
+            .stroke(Stroke::new(1_f32, rgb(0x46577d)))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(RichText::new(title).color(INK)).wrap());
+                if !note.is_empty() {
+                    ui.add_space(3.);
+                    ui.add(Label::new(RichText::new(note).size(12.).color(MUTED)).wrap());
+                }
+                ui.add_space(7.);
+                ui.horizontal(|ui| {
+                    for &(label, style, tip, keeps) in buttons {
+                        let button = chat_button(ui, label, style, free, 28., None, false, None);
+                        if button.on_hover_text(tip).clicked() {
+                            keep = Some(keeps);
+                        }
+                    }
+                    skip = chat_button(ui, "Skip", ChatBtnStyle::Quiet, true, 28., None, false, None).clicked();
+                });
+            });
+        if let Some(keep) = keep {
+            if let Err(e) = self.allow_upload(ui.ctx(), keep) {
+                self.agent.status = e.to_string();
+            }
+        } else if skip {
+            self.agent.build = None;
+            self.agent.uploads.unplugged = false;
         }
     }
 
@@ -1138,7 +1220,7 @@ impl App {
         }
 
         let mut controls = pane(ui, footer_rect, "chat-controls");
-        let busy = self.agent.busy() || self.agent.verifying();
+        let busy = !self.agent.ready();
         let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
@@ -1212,7 +1294,17 @@ impl App {
             } else {
                 55.
             };
-            let send_w = 27.;
+            // The board that the assistant may upload to.
+            let allowed = (!chat && self.agent.uploads.allowed()).then(|| self.board().name);
+            let allowed = allowed.map(|name| name.strip_prefix("Arduino ").unwrap_or(name));
+            let board_w = allowed.map_or(0., |name| {
+                if compact_auto {
+                    return 27.;
+                }
+                let width = ui.painter().layout_no_wrap(name.to_owned(), FontId::monospace(11.5), INK).size().x;
+                (width + 27.).min(BOARD_WIDTH) + 3.
+            });
+            let send_w = 27. + board_w;
             let model_max_w = (ui.available_width() - auto_w - send_w - 4.).max(64.);
 
             if models.is_empty() {
@@ -1438,6 +1530,8 @@ impl App {
                     if busy {
                         if self.agent.verifying() {
                             self.cancel_run();
+                        } else if self.agent.uploads.busy() {
+                            self.stop_chat_upload();
                         } else {
                             self.agent.cancel();
                         }
@@ -1473,6 +1567,24 @@ impl App {
                     });
                     if auto_btn.on_hover_text(hint).clicked() {
                         self.agent.auto.on = !self.agent.auto.on;
+                    }
+                    if let Some(name) = allowed {
+                        let button = chat_footer_button_id(
+                            ui,
+                            Id::new(("chat", "board")),
+                            if compact_auto { "" } else { name },
+                            ChatBtnStyle::Primary,
+                            true,
+                            24.,
+                            Some(ChatIcon::Dot),
+                            false,
+                            Some(BOARD_WIDTH),
+                        );
+                        button.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, true, name));
+                        let hint = format!("The assistant may upload to {}. Click to end this.", self.board().name);
+                        if button.on_hover_text(hint).clicked() {
+                            self.agent.uploads.revoke();
+                        }
                     }
                 }
             });

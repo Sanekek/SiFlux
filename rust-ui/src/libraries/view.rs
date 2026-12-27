@@ -299,7 +299,7 @@ impl App {
                         }
                         let res = if count == 0 {
                             res.on_hover_text(
-                                "Add libraries to this project with +. Other projects are unaffected.",
+                                "No libraries in this project",
                             )
                         } else {
                             res

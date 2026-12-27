@@ -208,8 +208,6 @@ impl Canvas {
         let step = Step { graph: g.clone(), open: self.open() };
         let open = step.open.clone().or_else(|| mark.then(|| (self.info["graph"].clone(), false)));
         self.apply(g, next, false)?;
-        self.foreign = true;
-        self.mixed = true;
         self.keep_whole = self.whole;
         self.remember(step, g);
         self.set_open(open);

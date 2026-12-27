@@ -1,6 +1,8 @@
 //! Everything that differs between operating systems: private folders, links, locks, atomic
 //! renames and child processes. Other modules call this one instead of the system.
 //! Features that only work on Linux so far call [`linux_only`], so users read why.
+#[cfg(target_os = "linux")]
+pub mod limit;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(unix, path = "platform/unix.rs")]
 mod system;
@@ -14,7 +16,7 @@ use std::{
 pub use system::{create_dir, create_file, local_time, make_program, open_file, open_own_file, read_at};
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
-pub use tool::Tool;
+pub use tool::{Reach, Tool, limits_files, limits_sockets};
 
 /// Refuses a feature that has no Windows or macOS version yet.
 pub fn linux_only(what: &str) -> Result<(), String> {

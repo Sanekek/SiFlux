@@ -176,12 +176,22 @@ that you used last.
 
 ## Building
 
-Builds and simulations run local tools **without a sandbox**. The trust prompt
-shows the exact snapshot. **Build once** or **Run once** approves one request.
-**Trust and build** or **Trust and run** remembers this version and board. What
-you type yourself keeps the trust. Edits from an assistant, other programs or
-libraries, and another board, ask again. Only firmware enters the build, never
-`AGENTS.md`.
+A build runs compilers and scripts on your computer, so SiFlux asks first. The
+window shows what it would build. **Build once** or **Run once** approves one
+request. **Trust and build** or **Trust and run** lasts: what you change
+yourself and what an [assistant](assistant.md#builds-and-simulations) changes keeps
+the trust, and assistants can then build and simulate without a click. Changes
+from other programs, new libraries and another board ask again. Only firmware
+enters the build, never `AGENTS.md`.
+
+On Linux (6.2 or newer, with Landlock) a build can read only the project, its
+libraries, the tools and system folders such as `/usr`, and it has no network. It
+can still see whether another file exists and how large it is. Before version 9 of
+Landlock it could also ask programs that run, such as the desktop's message bus. On
+other systems nothing limits what a build reads. The window says which it is.
+
+Undoing an assistant's change asks for trust again if it brings back code that
+came from elsewhere and that you had not trusted yet.
 
 **Tools → Run history** keeps 64 attempts and drops the oldest unless you tick
 **Keep**.

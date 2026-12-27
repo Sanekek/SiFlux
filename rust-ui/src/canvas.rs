@@ -17,7 +17,7 @@ use control::Level;
 pub(crate) use control::start_position;
 mod geometry;
 mod library;
-mod live;
+pub(crate) mod live;
 mod marks;
 mod neat;
 use live::Live;
@@ -135,10 +135,6 @@ pub struct Canvas {
     /// Pointing at something shows only what it is connected to.
     pub highlight: bool,
     pub changed: bool,
-    /// Not only the user made this change, so it needs another look before a build.
-    pub foreign: bool,
-    /// Undo and Redo can bring back what an assistant drew.
-    mixed: bool,
     zoom: f32,
     pan: Vec2,
     selected: Selection,
@@ -628,7 +624,6 @@ impl Canvas {
                     match self.apply(g, &old.graph, false) {
                         Ok(()) => {
                             self.set_open(old.open);
-                            self.foreign |= self.mixed;
                             self.redo.push(current);
                             self.keep_whole = self.whole;
                         }
@@ -645,7 +640,6 @@ impl Canvas {
                     match self.apply(g, &next.graph, false) {
                         Ok(()) => {
                             self.set_open(next.open);
-                            self.foreign |= self.mixed;
                             self.undo.push_back(current);
                             self.keep_whole = self.whole;
                         }

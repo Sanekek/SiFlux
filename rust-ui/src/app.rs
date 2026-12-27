@@ -133,7 +133,8 @@ pub struct App {
     pub save_chats: bool,
     pub confirm_hardware: bool,
     pub restart: bool,
-    pub undo_review: Option<(Project, Project)>,
+    /// The project before and after the last change by an assistant, and whether the first was [foreign](App::foreign).
+    pub undo_review: Option<(Project, Project, bool)>,
     pub undo: Option<undo::Undo>,
     pub palette: Option<shell::palette::Palette>,
     pub last_wiring: Option<Box<canvas::Review>>,
@@ -261,9 +262,8 @@ impl App {
         self.draft_due = Some(Instant::now() + Duration::from_millis(700));
     }
     pub fn update_draft(&mut self, ctx: &Context) {
-        let foreign = std::mem::take(&mut self.canvas.foreign);
         if std::mem::take(&mut self.canvas.changed) {
-            if foreign { self.edited() } else { self.edited_here() }
+            self.edited_here();
         }
         let Some(due) = self.draft_due else { return };
         let now = Instant::now();
@@ -290,17 +290,20 @@ impl App {
     }
     /// The board is not a part of the edit, so another one does not stand in the way.
     pub(crate) fn can_undo_edit(&self) -> bool {
-        self.undo_review.as_ref().is_some_and(|(_, after)| after.same_work(&self.project))
+        self.undo_review.as_ref().is_some_and(|(_, after, _)| after.same_work(&self.project))
     }
     pub(crate) fn undo_edit(&mut self) {
-        if let Some((old, _)) = self.undo_review.take() {
+        if let Some((old, _, foreign)) = self.undo_review.take() {
             let result = self.take_over(Project { board: self.project.board, ..old }, false);
             self.report(result);
+            if foreign {
+                self.edited();
+            }
         }
     }
     /// Applies what an assistant changed. The user can keep or undo it afterwards.
     pub(crate) fn accept(&mut self, next: Project, edit: &Edit) -> Result<()> {
-        let old = self.project.clone();
+        let (old, foreign) = (self.project.clone(), self.foreign());
         let wiring = match (&old.graph, &next.graph) {
             (Some(before), Some(after)) if before != after => {
                 Some(canvas::Review::new(&old, &next, edit.diff.clone())?)
@@ -308,14 +311,15 @@ impl App {
             _ => None,
         };
         self.take_over(next, true)?;
-        self.review_edits(&old);
+        self.review_edits(&old, foreign);
         if let Some(review) = wiring {
             self.last_wiring = Some(Box::new(review));
         }
-        self.undo_review = Some((old, self.project.clone()));
+        self.undo_review = Some((old, self.project.clone(), foreign));
         Ok(())
     }
-    /// Continues with another version of this project. Tabs, view and the steps to undo stay.
+    /// Continues with another version of this project, from an assistant. Tabs, view, the steps to undo
+    /// and the trust of the user stay.
     fn take_over(&mut self, next: Project, mark: bool) -> Result<()> {
         match (&self.project.graph, &next.graph) {
             (Some(now), Some(new)) if now != new => {
@@ -323,12 +327,12 @@ impl App {
                 self.canvas.take_over(&mut graph, new, mark)?;
                 self.last_wiring = None;
             }
-            (now, new) if now != new => return self.install(next),
+            (now, new) if now != new => return self.with_trust(|app| app.install(next)),
             _ => {}
         }
         self.debugger.project_changed(&self.project, &next);
         self.project = next;
-        self.edited();
+        self.edited_here();
         self.undo_review = None;
         self.undo = None;
         Ok(())
@@ -380,6 +384,7 @@ impl App {
         self.install(p)?;
         self.first_panel();
         self.bridge.approved.clear();
+        self.bridge.runs.forget();
         // A download belongs to the project it was started in.
         self.catalog.cancel();
         self.last_wiring = None;
@@ -572,6 +577,15 @@ impl App {
     }
     pub fn start_build(&mut self, ctx: &Context, snapshot: Snapshot) {
         let after = snapshot.after;
+        // These have a time limit and report to an assistant.
+        match after {
+            After::Chat => {
+                let result = self.run_for_chat(ctx);
+                return self.report(result);
+            }
+            After::ExternalApp => return self.run_for_app(ctx),
+            After::Nothing | After::Save | After::Upload => {}
+        }
         let result = self.monitor.start(snapshot, ctx.clone());
         if after != After::Nothing && result.is_ok() {
             self.monitor.show = true;

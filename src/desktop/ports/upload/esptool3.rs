@@ -1,6 +1,6 @@
 //! esptool 3.0, which Arduino-ESP8266 brings along as a Python program. Uploads run a private copy of it.
 use super::stage::Stage;
-use crate::{Result, boards::Family, live::packages, process};
+use crate::{Result, boards::Family, live::packages, platform::Reach, process};
 use std::{path::Path, time::Instant};
 
 const TOOLS: &str = "esp8266/data/packages/esp8266/hardware/esp8266/3.1.2/tools";
@@ -45,7 +45,7 @@ pub(super) fn stage(control: &process::Control, root: &Path, work: &Stage, deadl
 /// Fails unless the Python of this computer can run the tool. The upload itself would only find out after it
 /// restarted the board.
 fn check(control: &process::Control, root: &Path, work: &Path, deadline: Instant) -> Result<()> {
-    let logs = process::run(control, root, work, &work.join("esptool"), &["version"], deadline);
+    let logs = process::run(control, root, work, &work.join("esptool"), Reach::Everything, &["version"], deadline);
     control.check(deadline)?;
     if logs.is_ok_and(|logs| logs[0].bytes.starts_with(b"esptool.py v3.0")) {
         return Ok(());

@@ -1,6 +1,6 @@
 use crate::{
     Result, Trace,
-    platform::{self, Dir, check_unlinked, create_dir},
+    platform::{self, Dir, Reach, check_unlinked, create_dir},
     process,
 };
 mod added;
@@ -359,6 +359,10 @@ fn run_compiler(
     // If this fails, the build makes its own core.
     let _ = core.give(&work);
     let data_root = &data_root(root, board);
+    let cli = tool(root, "arduino-cli");
+    // The folder also has earlier builds of other projects, which are none of its business.
+    let data = data_root.join("data");
+    let reach = Reach::Only { read: &[&cli], write: &[&data] };
     let build_start = Instant::now();
     let logs = if control.diagnostics.is_some() {
         set_build_progress(control, 5, "Preparing build…");
@@ -400,7 +404,8 @@ fn run_compiler(
             control,
             data_root,
             &work,
-            &tool(root, "arduino-cli"),
+            &cli,
+            reach,
             &args,
             deadline,
             process::PAUSE,
@@ -409,7 +414,7 @@ fn run_compiler(
             || Ok(()),
         )?
     } else {
-        process::run(control, data_root, &work, &tool(root, "arduino-cli"), &args, deadline)?
+        process::run(control, data_root, &work, &cli, reach, &args, deadline)?
     };
     let ms = build_start.elapsed().as_millis();
     // The program is ready. If this fails, only the next build is slower.
@@ -470,6 +475,7 @@ fn compile(
         root,
         &work,
         &tool(root, OBJCOPY),
+        Reach::Only { read: &[&root.join("data")], write: &[] },
         &["-I", "ihex", "-O", "binary", "blink.hex", "flash.bin"],
         deadline,
     )?;

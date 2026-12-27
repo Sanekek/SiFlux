@@ -1,6 +1,6 @@
 //! Transient simulation controls. Selection here never edits the saved graph.
 use super::*;
-use embedded_lab::desktop::{Signal, display::Picture};
+use embedded_lab::desktop::{Reading, Signal, display::Picture};
 
 mod inspector;
 pub(crate) use inspector::Inspector;
@@ -197,15 +197,7 @@ impl Item {
     /// What a servo or distance sensor made of the pulses on its pin.
     fn pulses(&self, contacts: &Contacts) -> String {
         let reading = contacts.readings.get(&self.id).copied().unwrap_or_default();
-        let servo = self.level.is_none();
-        match reading.signal {
-            Signal::None if servo => "No pulses yet".into(),
-            Signal::None => "Not triggered yet".into(),
-            Signal::Good(us) if servo => format!("{:.0}° · {us:.0} µs", reading.degrees),
-            Signal::Good(_) => "Triggered".into(),
-            Signal::Bad(us) if servo => format!("Not a servo signal · {us:.0} µs"),
-            Signal::Bad(us) => format!("Trigger of {us:.0} µs is too short"),
-        }
+        pulse_text(reading, self.level.is_none())
     }
 
     fn tone(&self, contacts: &Contacts) -> Color32 {
@@ -397,6 +389,18 @@ impl Canvas {
                 }
             }
         }
+    }
+}
+
+/// What a servo or a distance sensor made of its pulses.
+pub fn pulse_text(reading: Reading, servo: bool) -> String {
+    match reading.signal {
+        Signal::None if servo => "No pulses yet".into(),
+        Signal::None => "Not triggered yet".into(),
+        Signal::Good(us) if servo => format!("{:.0}° · {us:.0} µs", reading.degrees),
+        Signal::Good(_) => "Triggered".into(),
+        Signal::Bad(us) if servo => format!("Not a servo signal · {us:.0} µs"),
+        Signal::Bad(us) => format!("Trigger of {us:.0} µs is too short"),
     }
 }
 

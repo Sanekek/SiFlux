@@ -1,5 +1,5 @@
 //! What goes on around typing: changes that other programs make to a saved project, the project that was
-//! open last, and trust that lasts while only the user edits.
+//! open last, and trust that lasts while only the user and their assistants edit.
 use super::dialogs::{Dialog, Then};
 use crate::{
     App, Result,
@@ -22,7 +22,7 @@ pub struct Session {
     wiring: bool,
 }
 
-/// A project as it was before the user's own edits, up to a revision of `App::libraries`.
+/// A project as it was before the edits of the user and their assistants, up to a revision of `App::libraries`.
 pub struct Vouch {
     base: Project,
     revision: u64,
@@ -113,22 +113,31 @@ pub fn list(names: &[String]) -> String {
 }
 
 impl App {
-    /// An edit that the user made here. The trust they gave the project before it stays.
+    /// An edit that the user or an assistant made here. The trust that the project had before it stays.
     pub(crate) fn edited_here(&mut self) {
+        self.with_trust(App::edited);
+    }
+    /// Does something that keeps the trust in the project.
+    pub(crate) fn with_trust<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> T {
         let unbroken = self.vouch.revision == self.libraries.revision;
-        self.edited();
+        let result = edit(self);
         if unbroken {
             self.vouch.revision = self.libraries.revision;
         }
+        result
     }
     /// From here on, only edits from elsewhere need another look.
     pub(crate) fn vouch(&mut self) {
         self.vouch = Vouch::new(self.project.clone(), self.libraries.revision);
     }
-    /// Whether the user trusts this project on this board, as it is or as it was before their own edits.
+    /// Whether the user trusts this project on this board, as it is or as it was before edits here.
     pub(crate) fn trusts(&self) -> bool {
         self.book.trusted(&self.project, self.board())
             || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, self.board())
+    }
+    /// Whether something in this project is from elsewhere and the user never said that they trust it.
+    pub(crate) fn foreign(&self) -> bool {
+        !self.trusts() && (self.saved || self.vouch.revision != self.libraries.revision)
     }
     /// Remember trust for the project as it is now, if the user gave it.
     pub(crate) fn keep_trust(&mut self) {

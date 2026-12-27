@@ -227,6 +227,7 @@ fn attempt(
             root,
             &stage.0,
             &stage.0.join("avrdude"),
+            crate::platform::Reach::Everything,
             &args,
             deadline,
             if urboot { URBOOT_PAUSE } else { process::PAUSE },

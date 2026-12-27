@@ -17,6 +17,8 @@ pub const GUIDANCE: &str = "SiFlux hides passwords and keys. Each one is a numbe
 const STARS: &str = "********";
 /// WiFi passwords have at least 8 characters.
 const SHORTEST: usize = 8;
+/// A shorter piece of a value at the edge of what a sketch printed says nothing.
+const PIECE: usize = 4;
 
 /// How keys of well-known services start, and how much has to follow at least.
 const KEYS: &[(&str, usize)] = &[
@@ -61,6 +63,8 @@ pub struct Cover<'a> {
     own: Vec<&'a str>,
     /// The user wants to send everything as it is.
     open: bool,
+    /// The text is what a program printed, so a known value is there for no other reason.
+    printed: bool,
     /// Which values are hidden, and where.
     found: BTreeSet<usize>,
     places: Vec<String>,
@@ -478,7 +482,7 @@ fn starred(text: &str) -> usize {
 
 impl Hidden {
     pub fn cover<'a>(&'a mut self, own: Vec<&'a str>, open: bool) -> Cover<'a> {
-        Cover { hidden: self, own, open, found: BTreeSet::new(), places: vec![] }
+        Cover { hidden: self, own, open, printed: false, found: BTreeSet::new(), places: vec![] }
     }
 
     fn number(&mut self, value: &str, kind: Kind) -> usize {
@@ -595,10 +599,11 @@ impl Cover<'_> {
         found.extend(stars);
         // A password also counts where nothing names it, for example in a question about it. A word
         // could be there for another reason.
-        for (value, kind) in &self.hidden.0 {
-            if *kind != Kind::Stars && value.bytes().any(|c| !c.is_ascii_alphabetic() && c != b'_') {
-                let places = text.match_indices(value.as_str()).map(|(at, _)| at..at + value.len());
-                found.extend(places.filter(|range| alone(text, range)).map(|range| (range, *kind)));
+        for (value, kind) in self.values_to_hide() {
+            if self.printed || value.bytes().any(|c| !c.is_ascii_alphabetic() && c != b'_') {
+                let places = text.match_indices(value).map(|(at, _)| at..at + value.len());
+                let counts = |range: &Range<usize>| self.printed || alone(text, range);
+                found.extend(places.filter(counts).map(|range| (range, kind)));
             }
         }
         found.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
@@ -610,6 +615,37 @@ impl Cover<'_> {
             }
         });
         found
+    }
+
+    fn values_to_hide(&self) -> impl Iterator<Item = (&str, Kind)> {
+        let values = self.hidden.0.iter().filter(|(_, kind)| *kind != Kind::Stars);
+        values.map(|(value, kind)| (value.as_str(), *kind))
+    }
+
+    /// Covers every text of what a build or a sketch printed.
+    pub fn printed(&mut self, place: &str, value: &mut Value) {
+        self.printed = true;
+        self.values(place, value);
+        self.printed = false;
+    }
+
+    /// Takes away pieces of values at both ends of a text, which can start and end in the middle of one.
+    pub fn trim(&self, text: &mut String) {
+        if self.open {
+            return;
+        }
+        let longest = |fits: &dyn Fn(&str, usize) -> bool| {
+            let values = self.values_to_hide();
+            values.filter_map(|(v, _)| (PIECE..v.len()).rev().find(|size| fits(v, *size))).max()
+        };
+        let end = longest(&|v, size| v.get(..size).is_some_and(|piece| text.ends_with(piece)));
+        if let Some(size) = end {
+            text.replace_range(text.len() - size.., "…");
+        }
+        let start = longest(&|v, size| v.get(v.len() - size..).is_some_and(|piece| text.starts_with(piece)));
+        if let Some(size) = start {
+            text.replace_range(..size, "…");
+        }
     }
 
     /// Gets to know the values of a text before others are covered that have them, too.
@@ -649,14 +685,15 @@ impl Cover<'_> {
                 *text = self.text(name, text);
             }
         }
-        self.all("the wiring", &mut project["graph"]);
+        self.values("the wiring", &mut project["graph"]);
     }
 
-    fn all(&mut self, place: &str, value: &mut Value) {
+    /// Covers every text in a value.
+    pub fn values(&mut self, place: &str, value: &mut Value) {
         match value {
             Value::String(text) => *text = self.text(place, text),
-            Value::Array(list) => list.iter_mut().for_each(|value| self.all(place, value)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.all(place, value)),
+            Value::Array(list) => list.iter_mut().for_each(|value| self.values(place, value)),
+            Value::Object(fields) => fields.values_mut().for_each(|value| self.values(place, value)),
             _ => {}
         }
     }

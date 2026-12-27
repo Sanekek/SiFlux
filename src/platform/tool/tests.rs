@@ -45,6 +45,15 @@ fn helper() {
         "wait" => drop(leaf().wait()),
         "leave" => drop(leaf()),
         "fail" => std::process::exit(7),
+        // Reads what it is asked for, one file per line, and asks a program outside.
+        #[cfg(target_os = "linux")]
+        "read" => {
+            for path in fs::read_to_string("paths").unwrap().lines() {
+                println!("{path}={}", fs::read_to_string(path).is_ok());
+            }
+            println!("socket={}", std::os::unix::net::UnixStream::connect("socket").is_ok());
+            fs::write("written", []).unwrap();
+        }
         "echo" => drop(io::copy(&mut io::stdin(), &mut io::stdout())),
         "client" => {
             let _tool = start(Path::new("tool")).unwrap();
@@ -107,7 +116,7 @@ fn stop(tool: &mut Tool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn start(home: &Path) -> io::Result<Tool> {
-    Tool::start(&std::env::current_exe()?, home, arguments)
+    Tool::start(&std::env::current_exe()?, home, Reach::Everything, arguments)
 }
 
 #[cfg(windows)]
@@ -154,7 +163,40 @@ fn a_tool_ends_with_everything_it_started() {
 #[test]
 #[ignore = "host: unprivileged namespaces"]
 fn a_tool_in_a_namespace_ends_with_everything_it_started() {
-    ends_with_everything_it_started(|home| Tool::start(&std::env::current_exe()?, home, arguments), Tool::stop);
+    ends_with_everything_it_started(
+        |home| Tool::start(&std::env::current_exe()?, home, Reach::Everything, arguments),
+        Tool::stop,
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "simulator avr: needs the namespaces that builds need, and Landlock"]
+fn a_limited_tool_reads_only_what_it_is_given() {
+    let [folder, given, other] = ["read", "given", "other"].map(Folder::new);
+    let program = std::env::current_exe().unwrap();
+    let environment = format!("/proc/{}/environ", std::process::id());
+    let cases = [
+        (folder.0.join("part"), true),
+        (given.0.join("part"), true),
+        (other.0.join("part"), false),
+        ("/etc/hostname".into(), false),
+        ("/etc/passwd".into(), false),
+        (environment.into(), false),
+    ];
+    let paths: Vec<_> = cases.iter().map(|(path, _)| path.to_str().unwrap()).collect();
+    fs::write(folder.0.join("paths"), paths.join("\n")).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(folder.0.join("socket")).unwrap();
+    let reach = Reach::Only { read: &[&given.0, &program], write: &[] };
+    let logs = run(&Control::default(), &folder.0, &folder.0, &program, reach, &HELPER, Instant::now() + SOON);
+    let output = String::from_utf8(logs.unwrap()[0].bytes.clone()).unwrap();
+    for (path, readable) in cases {
+        // A system without the limit reads everything, and the desktop says so.
+        let expected = readable || !limits_files() && path.exists();
+        assert!(output.contains(&format!("{}={expected}", path.display())), "{output}");
+    }
+    assert!(output.contains(&format!("socket={}", !limits_sockets())), "{output}");
+    assert!(folder.0.join("written").exists());
 }
 
 #[test]
@@ -177,7 +219,7 @@ fn a_tool_ends_when_siflux_dies() {
 fn logs_deadlines_and_cancellation() {
     let test = std::env::current_exe().unwrap();
     let invoke = |folder: &Folder, control: &Control, time| {
-        run(control, &folder.0, &folder.0, &test, &HELPER, Instant::now() + time)
+        run(control, &folder.0, &folder.0, &test, Reach::Everything, &HELPER, Instant::now() + time)
     };
     for log in invoke(&Folder::new("flood"), &Control::default(), SOON).unwrap() {
         assert!(log.bytes.len() == 1 << 20 && log.discarded_bytes >= 137);
@@ -209,7 +251,7 @@ fn a_tool_can_read_what_it_is_given() {
         guard::start(cmd).unwrap()
     };
     #[cfg(windows)]
-    let mut tool = Tool::start(&std::env::current_exe().unwrap(), &folder.0, |cmd| {
+    let mut tool = Tool::start(&std::env::current_exe().unwrap(), &folder.0, Reach::Everything, |cmd| {
         cmd.args(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped());
     })
     .unwrap();

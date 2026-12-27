@@ -127,7 +127,7 @@ fn placement_circuits() {
                     let mut agent = Agent::default();
                     agent.provider = provider;
                     agent.set_calculates(false);
-                    let prompt = agent.prompt(&project, named("uno"), &text).unwrap();
+                    let prompt = agent.prompt(&project, named("uno"), &text, None, false).unwrap();
                     let choice = Choice { effort: None, name: model.clone(), key: None, session: Arc::default() };
                     let start = Instant::now();
                     let reply = provider.request(&prompt, &choice, false, &AtomicBool::default(), &|_| {});

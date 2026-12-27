@@ -3,11 +3,14 @@ use super::*;
 use crate::{
     app::dialogs::ApiKey,
     assistant::{
+        SIFLUX,
         keys::State,
         provider::{LEVELS, Provider},
+        runs::{NEXT_MESSAGE, reach},
     },
     project::{Edit, store::chats::Build},
 };
+use std::time::Duration;
 
 pub(super) fn agent_icon(p: &Painter, center: Pos2) {
     let mint = rgb(0x83dfc4);
@@ -71,6 +74,32 @@ fn mode_line(ui: &mut Ui, chat_only: bool) {
     ui.add(Label::new(RichText::new(label).size(12.).color(MUTED)).wrap());
 }
 
+/// What happens right now, for how long, and what about.
+fn activity_box(ui: &mut Ui, stage: &str, time: Duration, scope: &str, updates: &[String]) {
+    ui.add_space(8.);
+    let frame = Frame::new()
+        .inner_margin(Margin { left: 11, right: 8, top: 6, bottom: 6 })
+        .corner_radius(2)
+        .fill(rgb(0x151b1c))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.add(Spinner::new().size(12.).color(TEAL));
+                ui.label(RichText::new(stage).size(12.).color(TEAL));
+                ui.label(RichText::new(format!("· {}s", time.as_secs())).size(11.5).color(MUTED));
+            });
+            ui.add_space(2.);
+            ui.add(Label::new(RichText::new(scope).size(11.5).color(MUTED)).wrap());
+            for update in updates {
+                ui.add_space(2.);
+                crate::markdown::show(ui, update, 12.);
+            }
+        });
+    let rect = frame.response.rect;
+    let bar = Rect::from_min_max(rect.min, pos2(rect.left() + 2., rect.bottom()));
+    ui.painter().rect_filled(bar, 1., TEAL);
+}
+
 fn build_line(ui: &mut Ui, build: &Build) {
     let (label, detail, color) = match build {
         Build::Waiting => ("Not built yet", "", MUTED),
@@ -93,7 +122,7 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "new", summary: "Start a new chat" },
     SlashCommand { name: "agent", summary: "Switch to Agent mode" },
     SlashCommand { name: "chat", summary: "Switch to Chat-only mode" },
-    SlashCommand { name: "auto", summary: "Toggle Auto mode" },
+    SlashCommand { name: "auto", summary: "Build and simulate by itself, or not" },
     SlashCommand { name: "undo", summary: "Undo last assistant edit" },
     SlashCommand { name: "diff", summary: "Toggle changes diff" },
     SlashCommand { name: "rules", summary: "Open AGENTS.md" },
@@ -258,9 +287,9 @@ impl App {
                     self.agent.status = "Switch to Agent mode to use Auto.".into();
                 } else {
                     match arg.as_str() {
-                        "" => self.agent.turbo = !self.agent.turbo,
-                        "on" => self.agent.turbo = true,
-                        "off" => self.agent.turbo = false,
+                        "" => self.agent.auto.on = !self.agent.auto.on,
+                        "on" => self.agent.auto.on = true,
+                        "off" => self.agent.auto.on = false,
                         _ => self.agent.status = "Use /auto, /auto on, or /auto off.".into(),
                     }
                 }
@@ -482,6 +511,12 @@ impl App {
                     mode_line(ui, chat_only);
                 }
             }
+            if role == SIFLUX {
+                ui.add_space(8.);
+                ui.add(Label::new(RichText::new(body).size(12.).color(MUTED)).wrap())
+                    .on_hover_text("SiFlux sent this result to the assistant");
+                continue;
+            }
             chat_message(ui, role, body);
             if let Some(Some(note)) = self.agent.notes.get(&index) {
                 ui.add_space(4.);
@@ -511,41 +546,21 @@ impl App {
             }
         }
         if let Some(activity) = self.agent.activity() {
-            ui.add_space(8.);
-            let frame = Frame::new()
-                .inner_margin(Margin { left: 11, right: 8, top: 6, bottom: 6 })
-                .corner_radius(2)
-                .fill(rgb(0x151b1c))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(Spinner::new().size(12.).color(TEAL));
-                        ui.label(RichText::new(activity.stage).size(12.).color(TEAL));
-                        ui.label(
-                            RichText::new(format!("· {}s", activity.started.elapsed().as_secs()))
-                                .size(11.5)
-                                .color(MUTED),
-                        );
-                    });
-                    ui.add_space(2.);
-                    ui.add(Label::new(RichText::new(activity.scope).size(11.5).color(MUTED)).wrap());
-                    for update in activity.updates {
-                        ui.add_space(2.);
-                        crate::markdown::show(ui, &update, 12.);
-                    }
-                });
-            let bar = Rect::from_min_max(
-                frame.response.rect.min,
-                pos2(frame.response.rect.left() + 2., frame.response.rect.bottom()),
-            );
-            ui.painter().rect_filled(bar, 1., TEAL);
+            activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates);
+        } else if self.agent.verifying() {
+            let stage = if self.monitor.sample.ready { "Simulating" } else { "Building" };
+            let auto = &self.agent.auto;
+            let limit = auto.limit.map(|limit| format!(" of {limit}")).unwrap_or_default();
+            let scope = format!("Try {}{limit}", auto.used);
+            activity_box(ui, stage, self.monitor.build_elapsed().unwrap_or_default(), &scope, &[]);
         }
         if !self.agent.status.is_empty() {
             ui.add_space(8.);
             let status = self.agent.status.as_str();
             let quiet = matches!(status, "Undone" | "Stopped" | "waiting" | "No reply was saved")
+                || status.ends_with(NEXT_MESSAGE)
                 || status.starts_with("Started with")
-                || status.starts_with("Applied");
+                || status.ends_with("unsaved");
             let (fill, stroke, text_color) = if quiet {
                 (PANEL, SEP, MUTED)
             } else {
@@ -606,97 +621,7 @@ impl App {
             self.panes.changes_open = (self.panes.changes_open != Some(index)).then_some(index);
             ui.ctx().request_repaint();
         }
-        let mut trust_action: Option<bool> = None;
-        if let Some((base, board, simulate)) = &self.agent.build {
-            if *base != self.project || *board != self.board() {
-                self.agent.build = None;
-                self.agent.status = "Snapshot changed. Build request expired.".into();
-            } else {
-                let label = if *simulate { "Trust & simulate" } else { "Trust & build" };
-                let title = format!("{} · {}", base.name, self.board_name());
-                let auto = self.agent.turbo;
-                let monitor_busy = self.monitor.busy();
-                ui.add_space(8.);
-                Frame::new()
-                    .inner_margin(Margin::ZERO)
-                    .corner_radius(3)
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1_f32, rgb(0x46577d)))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        Frame::new().inner_margin(Margin::symmetric(8, 6)).fill(rgb(0x1d2230)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.colored_label(SIM, RichText::new(title).strong());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    Frame::new()
-                                        .inner_margin(Margin::symmetric(5, 1))
-                                        .corner_radius(2)
-                                        .fill(rgb(0x28231c))
-                                        .stroke(Stroke::new(1_f32, rgb(0x5c4d39)))
-                                        .show(ui, |ui| {
-                                            ui.label(RichText::new("No sandbox").size(10.5).color(AMBER));
-                                        });
-                                });
-                            });
-                        });
-                        Frame::new().inner_margin(Margin::symmetric(8, 7)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(
-                                Label::new(
-                                    RichText::new("Review all files. Only run trusted code and tools.")
-                                        .size(12.)
-                                        .color(MUTED),
-                                )
-                                .wrap(),
-                            );
-                            if auto {
-                                ui.add_space(3.);
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(
-                                            "Auto sends the project and first compiler error location for one repair if compilation fails.",
-                                        )
-                                        .size(11.5)
-                                        .color(AMBER),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                            ui.add_space(4.);
-                            ui.collapsing("Snapshot", |ui| {
-                                for (name, source) in base.firmware() {
-                                    ui.colored_label(TEAL, name);
-                                    ui.add(Label::new(RichText::new(source).monospace()).wrap());
-                                }
-                                if *simulate && let Some(graph) = &base.graph {
-                                    ui.add(Label::new(format!("{graph:#}")).wrap());
-                                }
-                            });
-                            ui.add_space(6.);
-                            ui.horizontal(|ui| {
-                                if chat_button(ui, label, ChatBtnStyle::Primary, !monitor_busy, 28., None, false, None)
-                                    .clicked()
-                                {
-                                    trust_action = Some(true);
-                                }
-                                if chat_button(ui, "Skip", ChatBtnStyle::Quiet, true, 28., None, false, None).clicked() {
-                                    trust_action = Some(false);
-                                }
-                            });
-                        });
-                    });
-            }
-        }
-        match trust_action {
-            Some(true) => {
-                if let Err(e) = self.trust_agent_build(ui.ctx().clone()) {
-                    self.agent.status = e.to_string();
-                }
-            }
-            Some(false) => self.agent.build = None,
-            None => {}
-        }
+        self.build_card(ui);
         if mode.is_some_and(|before| before != self.agent.chat_only) {
             mode_line(ui, self.agent.chat_only);
         }
@@ -705,6 +630,75 @@ impl App {
         }
         focus_prompt
     }
+    /// The build or simulation that the assistant asks for, while it can't start by itself.
+    fn build_card(&mut self, ui: &mut Ui) {
+        let Some((base, board, simulate)) = &self.agent.build else { return };
+        if *base != self.project || *board != self.board() {
+            // The next reply asks again if it still matters.
+            self.agent.build = None;
+            return;
+        }
+        let what = if *simulate { "simulate" } else { "build" };
+        let trusted = self.trusts();
+        let auto = &self.agent.auto;
+        let (title, note, label) = if !trusted {
+            let note = if auto.on {
+                "The assistant can then build and simulate it by itself, see the results and fix what is wrong."
+            } else {
+                "Building runs code of this project on your computer."
+            };
+            (format!("Trust {} on {}?", base.name, self.board_name()), note, format!("Trust and {what}"))
+        } else if auto.on && auto.stuck() {
+            ("The assistant is stuck".into(), "It got the same result 3 times.", "Go on".into())
+        } else if auto.on && !auto.may_go_on() {
+            let tries = if auto.used == 1 { "1 try".into() } else { format!("{} tries", auto.used) };
+            (format!("{tries} used"), "The assistant wants to go on.", "Go on".into())
+        } else {
+            let label = if *simulate { "Simulate" } else { "Build" };
+            (format!("Ready to {what}"), "", label.into())
+        };
+        let mut start = None;
+        ui.add_space(8.);
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 9))
+            .corner_radius(3)
+            .fill(PANEL)
+            .stroke(Stroke::new(1_f32, rgb(0x46577d)))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(RichText::new(title).color(INK)).wrap());
+                if !note.is_empty() {
+                    ui.add_space(3.);
+                    ui.add(Label::new(RichText::new(note).size(12.).color(MUTED)).wrap());
+                }
+                if !trusted {
+                    let (reach, unlimited) = reach();
+                    ui.add_space(3.);
+                    let color = if unlimited { AMBER } else { MUTED };
+                    ui.add(Label::new(RichText::new(reach).size(12.).color(color)).wrap());
+                }
+                ui.add_space(7.);
+                ui.horizontal(|ui| {
+                    let free = !self.monitor.busy();
+                    if chat_button(ui, &label, ChatBtnStyle::Primary, free, 28., None, false, None).clicked() {
+                        start = Some(true);
+                    }
+                    if chat_button(ui, "Skip", ChatBtnStyle::Quiet, true, 28., None, false, None).clicked() {
+                        start = Some(false);
+                    }
+                });
+            });
+        match start {
+            Some(true) => {
+                if let Err(e) = self.start_agent_build(ui.ctx()) {
+                    self.agent.status = e.to_string();
+                }
+            }
+            Some(false) => self.agent.build = None,
+            None => {}
+        }
+    }
+
     pub(super) fn chat(&mut self, ui: &mut Ui) {
         let panel = ui.max_rect();
         ui.set_min_size(panel.size());
@@ -1100,7 +1094,7 @@ impl App {
                             }
                             let badge = match cmd.name {
                                 "auto" if !self.agent.chat_only => {
-                                    Some(if self.agent.turbo { ("ON", AMBER) } else { ("OFF", rgb(0x6d7280)) })
+                                    Some(if self.agent.auto.on { ("ON", AMBER) } else { ("OFF", rgb(0x6d7280)) })
                                 }
                                 "agent" if !self.agent.chat_only => Some(("Active", SIM)),
                                 "chat" if self.agent.chat_only => Some(("Active", SIM)),
@@ -1144,7 +1138,7 @@ impl App {
         }
 
         let mut controls = pane(ui, footer_rect, "chat-controls");
-        let busy = self.agent.busy() || self.agent.verifying;
+        let busy = self.agent.busy() || self.agent.verifying();
         let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
         let mut send = enter;
         controls.horizontal_centered(|ui| {
@@ -1442,7 +1436,7 @@ impl App {
                 };
                 if send_btn.clicked() {
                     if busy {
-                        if self.agent.verifying {
+                        if self.agent.verifying() {
                             self.cancel_run();
                         } else {
                             self.agent.cancel();
@@ -1453,11 +1447,15 @@ impl App {
                 }
                 if !chat {
                     let auto_label = if compact_auto { "" } else { "Auto" };
-                    let auto_style = if self.agent.turbo { ChatBtnStyle::Amber } else { ChatBtnStyle::Quiet };
-                    let hint = if self.agent.turbo {
-                        "Auto is ON · Sends one more request to repair a build that you approved and that failed"
+                    let auto_style = if self.agent.auto.on { ChatBtnStyle::Amber } else { ChatBtnStyle::Quiet };
+                    let hint = if self.agent.auto.on {
+                        let limit = self.agent.auto.limit.map(|limit| format!(", up to {limit} times for each message"));
+                        format!(
+                            "Auto is on. In projects that you trust, the assistant builds, simulates and fixes by itself{}.",
+                            limit.unwrap_or_default()
+                        )
                     } else {
-                        "Auto · Sends one more request to repair a build that you approved and that failed"
+                        "Auto is off. You start each build and simulation.".into()
                     };
                     let auto_btn = chat_footer_button_id(
                         ui,
@@ -1471,10 +1469,10 @@ impl App {
                         None,
                     );
                     auto_btn.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Button, enabled, self.agent.turbo, "Auto")
+                        WidgetInfo::selected(WidgetType::Button, enabled, self.agent.auto.on, "Auto")
                     });
                     if auto_btn.on_hover_text(hint).clicked() {
-                        self.agent.turbo = !self.agent.turbo;
+                        self.agent.auto.on = !self.agent.auto.on;
                     }
                 }
             });

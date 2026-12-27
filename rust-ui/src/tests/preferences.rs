@@ -32,7 +32,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.monitor.zoom = true;
     app.agent.choose_model(2);
     app.agent.effort = Some("high");
-    app.agent.turbo = true;
+    (app.agent.auto.on, app.agent.auto.limit) = (false, Some(9));
     app.on_board = true;
     app.selected_port = Some(embedded_lab::desktop::ports::Port {
         tty: "ttyUSB0".into(),
@@ -58,7 +58,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     assert!(app.panes.layout.collapsed && app.monitor.zoom);
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
-    assert!(app.agent.turbo && app.agent.messages.is_empty());
+    assert!(!app.agent.auto.on && app.agent.auto.limit == Some(9) && app.agent.messages.is_empty());
     // The board destination is remembered; the port is picked again each session.
     assert!(app.on_board && app.selected_port.is_none());
     assert_eq!(app.board(), board);
@@ -92,7 +92,10 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     data["effort"] = json!("unknown");
     data["board"] = json!("unknown");
     data["chat_only"] = json!(true);
-    data["turbo"] = json!(true);
+    // As version 0.1 wrote it, and too many tries.
+    data["turbo"] = json!(false);
+    data.as_object_mut().unwrap().remove("auto");
+    data["tries"] = json!(1000);
     assert_eq!(data["provider"], "codex");
     data["provider"] = json!("unknown");
     fs::write(&path, data.to_string()).unwrap();
@@ -101,14 +104,13 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
     assert_eq!(app.panes.layout.window, [840., 8192.]);
     assert_eq!((app.agent.model, app.agent.effort), (0, None));
     assert_eq!(app.board().id, "uno");
-    assert!(app.agent.chat_only && !app.agent.turbo);
+    assert!(app.agent.chat_only && app.agent.auto.on && app.agent.auto.limit == Some(20));
     drop(app);
     for invalid in ["{".to_owned(), format!("{data}{}", " ".repeat(4096))] {
         fs::write(&path, invalid).unwrap();
         let app = fixture.app();
         assert!(app.notice.contains("Preferences unavailable"));
         assert!(app.ai_disabled);
-        assert!(!app.agent.turbo);
     }
     let other = fixture.0.join("other");
     fs::rename(&path, &other).unwrap();

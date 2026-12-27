@@ -18,6 +18,7 @@ mod palette;
 mod preferences;
 mod project;
 mod run;
+mod runs;
 mod session;
 mod shell;
 #[cfg(not(target_os = "linux"))]

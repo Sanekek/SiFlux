@@ -40,8 +40,8 @@ Compiler setup** and choose **Install compiler**. The same window offers the
 compilers for ESP32 and ESP8266, and the code helper. The ESP32 simulator needs
 [a separate step](docs/setup.md#esp32-tools).
 
-Then try **Tools → RGB example** and press **F5**. Builds run without a sandbox,
-so only trust code you have read.
+Then try **Tools → RGB example** and press **F5**. A build runs code of the
+project on your computer, so only trust projects that you know.
 
 ## Documentation
 

@@ -371,7 +371,7 @@ pub fn list_labels(p: &Painter, r: Rect, name: &str, detail: &str, room: f32, se
     text(p, at + vec2(0., 17.), Align2::LEFT_CENTER, &detail, 11., MUTED);
 }
 
-/// Warnings, such as tools that run without a sandbox.
+/// Warnings, such as builds that can read every file.
 pub const AMBER: Color32 = rgb(0xdfbf93);
 /// Healthy/ready indicators.
 pub const GREEN: Color32 = rgb(0x52dc99);

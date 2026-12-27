@@ -125,8 +125,9 @@ and saves the program as a file for all others.
 | Adafruit | `https://adafruit.github.io/arduino-board-index/package_adafruit_index.json` |
 | ATmega328, 168, 88, 48 and 8 without a board | `https://mcudude.github.io/MiniCore/package_MCUdude_MiniCore_index.json` |
 
-- **Trust.** Boards bring their own compilers and scripts. These run with all your
-  rights when you build and while the code helper reads a sketch for such a board.
+- **Trust.** Boards bring their own compilers and scripts. They run when you
+  build, on Linux [without access to your other files](desktop.md#building), and with
+  all your rights while the code helper reads a sketch for such a board.
   Uploads never run them. SiFlux cannot check what they do. Arduino signs its list. For
   a link, SiFlux asks once whether you trust it. Every file has to match its checksum in
   the list.

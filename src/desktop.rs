@@ -33,7 +33,11 @@ pub fn check_build(board: &str) -> Result<()> {
     family(board).map_or(Ok(()), check_host)
 }
 pub use crate::live::{PROGRAMS, ProgramFile, check_host, packages, tool};
-use crate::{Result, Trace, live, process::Control, score, summary};
+use crate::{
+    Result, Trace, live,
+    process::{self, Control},
+    score, summary,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -178,6 +182,11 @@ pub struct Sample {
 }
 
 pub use crate::language;
+
+/// Gives folders of this computer other names in what tools and sketches print. The first that fits counts.
+pub fn rename_folders(text: &str, folders: &[(&std::path::Path, &str)]) -> String {
+    process::redact(text, folders, cfg!(windows))
+}
 pub use crate::live::{can_check, can_simulate, check_pin};
 
 impl Sketch {

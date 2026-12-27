@@ -15,13 +15,42 @@ pub struct Tool {
     guard: Option<io::PipeWriter>,
 }
 
+/// The files that a tool can use, besides its home and those of the system.
+#[derive(Clone, Copy)]
+pub enum Reach<'a> {
+    Everything,
+    /// Where [`limits_files`] says so, it can read and run these, and change those in `write`.
+    Only {
+        read: &'a [&'a Path],
+        write: &'a [&'a Path],
+    },
+}
+
+/// Whether [`Reach::Only`] counts on this computer.
+pub fn limits_files() -> bool {
+    system::limits_files()
+}
+
+/// Whether a tool with that limit also cannot ask other programs of the user, such as the session bus.
+pub fn limits_sockets() -> bool {
+    system::limits_sockets()
+}
+
 impl Tool {
     /// `prepare` adds arguments and pipes. Without a pipe the tool reads nothing. It sees no settings of the user, and `home` is
     /// its home and temporary folder.
-    pub fn start(program: &Path, home: &Path, prepare: impl FnOnce(&mut Command)) -> io::Result<Self> {
+    pub fn start(
+        program: &Path,
+        home: &Path,
+        reach: Reach,
+        prepare: impl FnOnce(&mut Command),
+    ) -> io::Result<Self> {
         let mut cmd = system::command(program);
         cmd.current_dir(home).env_clear();
         system::environment(&mut cmd, home)?;
+        if let Reach::Only { read, write } = reach {
+            system::limit(&mut cmd, home, read, write)?;
+        }
         prepare(&mut cmd);
         system::start(cmd)
     }
@@ -49,11 +78,36 @@ pub(super) fn unix_environment(cmd: &mut Command, home: &Path) -> io::Result<()>
     Ok(())
 }
 
+/// Systems without a limit for files.
+#[cfg(not(target_os = "linux"))]
+mod unlimited {
+    use super::*;
+
+    pub fn limits_files() -> bool {
+        false
+    }
+
+    pub fn limits_sockets() -> bool {
+        false
+    }
+
+    /// The window that asks for trust says that nothing limits a build here.
+    pub fn limit(_cmd: &mut Command, _home: &Path, _read: &[&Path], _write: &[&Path]) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Tools run in their own process namespace, which ends with them, and without a network.
 #[cfg(target_os = "linux")]
 mod system {
     use super::*;
-    use crate::platform::{kill_group, own_group};
+    use crate::platform::{
+        kill_group,
+        limit::{self, Files},
+        own_group,
+    };
+
+    pub use limit::{covers_sockets as limits_sockets, supported as limits_files};
 
     pub(super) use super::unix_environment as environment;
 
@@ -64,6 +118,37 @@ mod system {
             .stdin(Stdio::null());
         own_group(&mut cmd);
         cmd
+    }
+
+    /// Older systems start the tool without a limit, and the window that asks for trust says so.
+    pub fn limit(cmd: &mut Command, home: &Path, read: &[&Path], write: &[&Path]) -> io::Result<()> {
+        if !limits_files() {
+            return Ok(());
+        }
+        let mut files = Files::default();
+        for system in ["/usr", "/bin", "/lib", "/lib64"] {
+            files.allow(Path::new(system), limit::RUN)?;
+        }
+        for system in ["/etc/ld.so.cache", "/dev/urandom", "/dev/random", "/dev/zero"] {
+            files.allow(Path::new(system), limit::READ)?;
+        }
+        // Python on Debian has its start file there.
+        for entry in std::fs::read_dir("/etc")?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("python3") {
+                files.allow(&entry.path(), limit::READ)?;
+            }
+        }
+        files.allow(Path::new("/dev/null"), limit::WRITE)?;
+        // `unshare` sets up its namespace there. Reading would show other programs and their arguments.
+        files.allow(Path::new("/proc"), limit::FILL)?;
+        for path in read {
+            files.allow(path, limit::RUN)?;
+        }
+        for path in write.iter().chain([&home]) {
+            files.allow(path, limit::RUN | limit::WRITE)?;
+        }
+        files.limit(cmd);
+        Ok(())
     }
 
     pub fn start(mut cmd: Command) -> io::Result<Tool> {
@@ -82,8 +167,11 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    pub use super::guard::{command, start, stop};
     pub(super) use super::unix_environment as environment;
+    pub use super::{
+        guard::{command, start, stop},
+        unlimited::{limit, limits_files, limits_sockets},
+    };
 }
 
 /// macOS cannot tie a process group to another process. So SiFlux starts a guard, a copy of itself
@@ -161,6 +249,7 @@ mod guard {
 use windows as system;
 #[cfg(windows)]
 mod windows {
+    pub use super::unlimited::{limit, limits_files, limits_sockets};
     use super::*;
     use std::os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},

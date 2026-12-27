@@ -243,7 +243,7 @@ fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
     app.receive_agent(&build.to_string()).unwrap();
     assert_eq!(matches!(app.agent.build, Some((_, ref board, false)) if board.id == "esp32"), BUILDS_ESP32);
     app.agent.build = Some((app.project.clone(), app.board(), true));
-    let error = app.trust_agent_build(ctx.clone()).unwrap_err().to_string();
+    let error = app.start_agent_build(&ctx).unwrap_err().to_string();
     assert_eq!(error, crate::project::ESP_ADC_SIMULATION_LIMIT);
     assert!(!app.monitor.busy());
 

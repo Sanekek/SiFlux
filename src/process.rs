@@ -10,7 +10,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::platform::Tool;
+use crate::platform::{Reach, Tool};
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
@@ -92,7 +92,7 @@ fn names_folder(text: &str, folder: &str, windows: bool) -> Option<usize> {
 }
 
 /// Gives folders of this computer other names. The first that fits counts.
-fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
+pub(crate) fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
     let folders: Vec<_> = folders.iter().map(|(folder, name)| (folder.to_string_lossy(), *name)).collect();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -117,7 +117,11 @@ fn redact(text: &str, folders: &[(&Path, &str)], windows: bool) -> String {
 fn excerpt(log: &Log, folders: &[(&Path, &str)]) -> String {
     // Cut after the names went in. Half a folder would stay.
     let text = redact(&String::from_utf8_lossy(&log.bytes), folders, cfg!(windows));
-    let kept = text.len().min(EXCERPT);
+    let mut kept = text.len().min(EXCERPT);
+    if kept < text.len() {
+        // What hides passwords later has to see whole ones.
+        kept = text.as_bytes()[..kept].iter().rposition(|c| *c == b'\n').unwrap_or(kept);
+    }
     let mut out = String::from_utf8_lossy(&text.as_bytes()[..kept]).into_owned();
     let lost = text.len() - kept + log.discarded_bytes;
     if lost > 0 {
@@ -206,10 +210,11 @@ pub fn run(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, PAUSE, false, None, None, |_| Ok(()))
+    run_inner(control, root, work, program, reach, args, deadline, PAUSE, false, None, None, |_| Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,6 +223,7 @@ pub(crate) fn run_with_stream(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pause: Duration,
@@ -225,7 +231,7 @@ pub(crate) fn run_with_stream(
     on_stderr: Option<ChunkCallback<'_>>,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
+    run_inner(control, root, work, program, reach, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
 }
 
 #[cfg(target_os = "linux")]
@@ -235,13 +241,14 @@ pub(crate) fn run_with_io(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pipe_stdin: bool,
     on_stdout: ChunkCallback<'_>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
+    run_inner(control, root, work, program, reach, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,6 +257,7 @@ fn run_inner(
     root: &Path,
     work: &Path,
     program: &Path,
+    reach: Reach,
     args: &[&str],
     deadline: Instant,
     pause: Duration,
@@ -259,7 +267,7 @@ fn run_inner(
     mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
-    let mut tool = Tool::start(program, work, |cmd| {
+    let mut tool = Tool::start(program, work, reach, |cmd| {
         cmd.args(args)
             .env("ARDUINO_DIRECTORIES_DATA", root.join("data"))
             .env("ARDUINO_DIRECTORIES_USER", work.join("user"))

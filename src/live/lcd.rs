@@ -38,6 +38,20 @@ pub struct Picture {
     pub state: State,
 }
 
+impl Picture {
+    /// The lines as text. Characters that are no letter, such as custom ones, become a question mark.
+    pub fn lines(&self) -> [String; LINES] {
+        let letter = |dots: &[u8; 8]| {
+            let found = LETTERS.iter().position(|letter| letter.to_be_bytes() == *dots);
+            found.map_or('?', |code| char::from(code as u8 + b' '))
+        };
+        std::array::from_fn(|line| {
+            let line: String = self.characters[line].iter().map(letter).collect();
+            line.trim_end().into()
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
     Silent(Silence),

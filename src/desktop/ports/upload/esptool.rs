@@ -343,6 +343,7 @@ fn attempt(
             root,
             &stage.0,
             &stage.0.join("esptool"),
+            crate::platform::Reach::Everything,
             &args,
             deadline,
             process::PAUSE,

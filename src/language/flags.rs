@@ -3,6 +3,7 @@ use crate::{
     Result,
     boards::Board,
     live,
+    platform::Reach,
     process::{self, Control},
 };
 use std::{
@@ -35,7 +36,10 @@ pub fn read(control: &Control, root: &Path, board: Board, work: &Path) -> Result
     let fqbn = board.fqbn();
     let args = ["compile", "--config-file", "local.yaml", "--fqbn", &fqbn, "--show-properties=expanded", "blink"];
     let deadline = Instant::now() + Duration::from_secs(60);
-    let logs = process::run(control, &data, work, &live::tool(root, "arduino-cli"), &args, deadline)?;
+    let cli = live::tool(root, "arduino-cli");
+    let packages = data.join("data");
+    let reach = Reach::Only { read: &[&cli], write: &[&packages] };
+    let logs = process::run(control, &data, work, &cli, reach, &args, deadline)?;
     let output = String::from_utf8_lossy(&logs[0].bytes);
     let flags = parse(&output, &data, work)?;
     fs::remove_dir_all(work.join("blink"))?;

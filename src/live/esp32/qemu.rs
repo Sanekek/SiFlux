@@ -423,6 +423,7 @@ pub(super) fn run(
                 root,
                 &sim,
                 &program,
+                crate::platform::Reach::Only { read: &[&tool_dir], write: &[] },
                 &args,
                 deadline,
                 bidirectional,
@@ -482,7 +483,15 @@ pub(super) fn run(
         }
     }
     super::super::set_build_progress(control, 100, "Running check…");
-    let logs = process::run(control, root, &sim, &program, &args, deadline)?;
+    let logs = process::run(
+        control,
+        root,
+        &sim,
+        &program,
+        crate::platform::Reach::Only { read: &[&tool_dir], write: &[] },
+        &args,
+        deadline,
+    )?;
     let raw = read(&sim.join("gpio13.trace"), 1_500_000)?;
     let trace = parse(&raw)?;
     fs::write(dir.join("gpio13.trace"), &raw)?;

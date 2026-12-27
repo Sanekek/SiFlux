@@ -506,9 +506,9 @@ impl Editor {
         }
 
         if let Some((hunk, keep)) = self.hunk_buttons(ui, page, origin, height) {
-            page.decide(Some(hunk), keep, now);
+            let own = page.decide(Some(hunk), keep, now);
             if !keep {
-                typed = Some(Typed { text: page.text.clone(), own: false });
+                typed = Some(Typed { text: page.text.clone(), own });
             }
             ui.ctx().request_repaint();
         }
@@ -1219,7 +1219,7 @@ struct Margins {
 /// What came of an event.
 enum Done {
     Change(Change, Kind, Vec<usize>),
-    /// Undone or done again, and whether that was the user's own step.
+    /// Undone or done again, and whether nothing in it is from another program.
     Undone(bool),
     Nothing,
 }

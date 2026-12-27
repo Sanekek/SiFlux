@@ -392,13 +392,13 @@ fn another_board_does_not_stop_an_undo() {
     let mut after = before.clone();
     after.files.insert("new.h".into(), "//".into());
     app.install(after.clone()).unwrap();
-    app.undo_review = Some((before.clone(), after));
+    app.undo_review = Some((before.clone(), after, false));
     app.select_board(named(BIG)).unwrap();
     assert!(app.can_undo_edit());
     app.undo_edit();
     assert!(app.project.same_work(&before) && !app.can_undo_edit());
     assert_eq!(app.board(), named(BIG));
-    app.undo_review = Some((before.clone(), Project::new("RGB")));
+    app.undo_review = Some((before.clone(), Project::new("RGB"), false));
     assert!(!app.can_undo_edit());
 }
 

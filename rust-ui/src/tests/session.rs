@@ -190,27 +190,28 @@ fn trust_lasts_while_only_the_user_edits() {
 }
 
 #[test]
-fn an_edit_of_an_assistant_asks_for_trust_again() {
+fn edits_of_an_assistant_keep_trust() {
     let (_fixture, mut app, ctx) = desktop();
     app.book.trust(&app.project, named("uno")).unwrap();
     app.vouch();
     let main = app.active.clone();
-    let before = app.project.files[&main].clone();
     let mut reply = answer();
-    reply["files"] = json!([{"name": main, "text": "void setup() { evil(); }\nvoid loop() {}\n"}]);
+    reply["files"] = json!([{"name": main, "text": "void setup() {}\nvoid loop() { tick(); }\n"}]);
     frame(&mut app, &ctx, vec![]);
     app.receive_agent(&reply.to_string()).unwrap();
     frame(&mut app, &ctx, vec![]);
-    assert!(!app.trusts());
-    // Taking it out again is the version that was trusted. What can come back is not.
-    app.project.files.insert(main.clone(), before);
-    app.edited_here();
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.trusts());
+    assert!(app.trusts() && !app.book.trusted(&app.project, named("uno")));
     app.keep_trust();
-    app.editor.press(Key::Z, Modifiers::COMMAND);
-    frame(&mut app, &ctx, vec![]);
-    assert!(app.project.files[&main].contains("evil"), "{}", app.project.files[&main]);
+    assert!(app.book.trusted(&app.project, named("uno")), "it is remembered with the next build");
+    // Another board is another decision.
+    app.select_board(named("mega2560")).unwrap();
+    assert!(!app.trusts());
+    app.select_board(named("uno")).unwrap();
+    // An assistant can't get around the question about a project that is not trusted.
+    app.book.forget_trust(&app.project.name).unwrap();
+    app.vouch();
+    reply["files"][0]["text"] = json!("void setup() {}\nvoid loop() {}\n");
+    app.receive_agent(&reply.to_string()).unwrap();
     assert!(!app.trusts());
 }
 

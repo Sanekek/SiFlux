@@ -121,8 +121,8 @@ impl App {
                 small(
                     ui,
                     "You allow each app once. That lasts until it disconnects or another project opens. Its AI \
-                     provider receives the project. It cannot build, run or upload, and only programs of your \
-                     user account can connect.",
+                     provider receives the project. It can change the project, and build and simulate it once \
+                     you trust it. It can't upload to a board. Only programs of your user account can connect.",
                     MUTED,
                 );
                 let close = ui

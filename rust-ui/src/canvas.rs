@@ -109,6 +109,8 @@ pub struct Canvas {
     /// What changed outside of the wiring, for the bar above it. The user asks to see that with `next_change`.
     pub elsewhere: String,
     pub next_change: bool,
+    /// The user keeps (true) or undoes all changes, here and in the code.
+    pub decided: Option<bool>,
     pub diff_available: bool,
     pub show_diff: bool,
     /// Room for the view switch at the start of the toolbar.
@@ -1442,7 +1444,7 @@ impl Canvas {
         let locked = locked || running;
         let mut bounds = self.toolbar(ui, g, locked, sample, contacts);
         if !running && bounds.is_positive() {
-            bounds = self.marks_bar(ui, g, bounds, locked);
+            bounds = self.marks_bar(ui, bounds, locked);
         }
         if !bounds.is_positive() {
             return;

@@ -103,6 +103,25 @@ impl App {
         all
     }
 
+    /// Keep or undo all changes of assistants that are still marked, in every file and the wiring.
+    pub(crate) fn decide_changes(&mut self, keep: bool) {
+        if !keep && !self.finish_fields() {
+            return;
+        }
+        // Only the wiring can refuse, and then nothing is undone.
+        if let Some(graph) = &mut self.project.graph
+            && let Err(e) = self.canvas.decide(graph, keep)
+        {
+            self.notice = format!("Nothing was undone. {e}");
+            return;
+        }
+        for (name, _) in self.under_review() {
+            if let Some(typed) = self.editor.decide(&name, keep) {
+                self.typed(&name, typed);
+            }
+        }
+    }
+
     /// Go to the change below the caret, in this file, the next one or the wiring.
     pub(crate) fn next_change(&mut self) {
         let here = (self.active.clone(), self.editor.selection(&self.active).start);

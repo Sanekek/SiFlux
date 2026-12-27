@@ -495,6 +495,9 @@ impl App {
         if std::mem::take(&mut self.canvas.next_change) {
             self.next_change();
         }
+        if let Some(keep) = self.canvas.decided.take() {
+            self.decide_changes(keep);
+        }
     }
     fn code_view(&mut self, ui: &mut Ui, inset: f32) {
         let r = ui.max_rect();
@@ -596,21 +599,14 @@ impl App {
                 format!("{changes} to review{others}")
             }
         };
-        let button = |label, tip| changes::Button { label, tip, enabled: true };
-        let mut buttons = vec![button("Next", "Go to the next change")];
-        if here.is_some() {
-            buttons.insert(0, button("Undo all", "Bring all old lines of this file back"));
-            buttons.insert(0, button("Keep all", "Accept all changes in this file"));
-        }
+        // The wiring stays as it is during a build or run.
+        let [keep, undo] = changes::decisions(!wiring || !self.monitor.busy());
+        let next = changes::Button { label: "Next", tip: "Go to the next change", enabled: true };
+        let buttons = [keep, undo, next];
         let (rest, pressed) = changes::bar(ui, area, &label, None, &buttons);
         match pressed {
             Some("Next") => self.next_change(),
-            Some(decision) => {
-                let file = self.active.clone();
-                if let Some(typed) = self.editor.decide(&file, decision == "Keep all") {
-                    self.typed(&file, typed);
-                }
-            }
+            Some(decision) => self.decide_changes(decision == changes::KEEP),
             None => {}
         }
         rest

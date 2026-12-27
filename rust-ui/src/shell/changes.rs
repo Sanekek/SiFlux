@@ -3,10 +3,25 @@ use super::*;
 
 const HEIGHT: f32 = 36.;
 
+#[derive(Clone, Copy)]
 pub struct Button {
     pub label: &'static str,
     pub tip: &'static str,
     pub enabled: bool,
+}
+
+pub const KEEP: &str = "Keep all";
+
+/// The buttons for all changes at once, in the code and the wiring.
+pub fn decisions(can_undo: bool) -> [Button; 2] {
+    [
+        Button { label: KEEP, tip: "Accept all changes in the code and the wiring", enabled: true },
+        Button {
+            label: "Undo all",
+            tip: "Take all changes in the code and the wiring back. What you changed yourself stays.",
+            enabled: can_undo,
+        },
+    ]
 }
 
 /// Buttons go from the left to the right end. Returns the room below and the label of the pressed one.

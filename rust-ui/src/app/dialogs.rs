@@ -7,7 +7,6 @@ mod external;
 mod icon;
 mod library;
 mod name;
-mod paste_reply;
 mod question;
 
 use crate::{
@@ -56,7 +55,6 @@ pub enum Dialog {
     /// Another program changed what the user changed too.
     Clash(Box<session::Clash>),
     Build(Snapshot, Option<String>),
-    PasteReply(paste_reply::PasteReply),
     CircuitDiff,
     /// A library, its changed files and how much changed in each.
     RevertLibrary(String, Vec<(String, String)>),
@@ -113,7 +111,6 @@ impl Dialog {
                 | Self::Save(..)
                 | Self::ExternalApps(_)
                 | Self::ApiKey(_)
-                | Self::PasteReply(_)
                 | Self::Build(..)
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
@@ -383,7 +380,6 @@ impl App {
             Dialog::ApiKey(state) => return self.api_key_dialog(ui, state),
             Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
             Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
-            Dialog::PasteReply(paste) => return self.paste_reply_dialog(ui, paste),
             Dialog::Preview(_) | Dialog::CircuitDiff => {
                 let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
                 ui.set_width(size.x);

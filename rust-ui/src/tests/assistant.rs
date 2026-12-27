@@ -276,7 +276,7 @@ fn mcp_clients_need_access_and_every_change_can_be_undone() {
     let refused = answer(call(&mut app, 1, "change_project", commands));
     assert!(refused["error"].as_str().unwrap().contains("project changes only"));
     assert!(answer(call(&mut app, 1, "run_shell", json!({})))["error"].is_string());
-    app.dialog = Some(Dialog::PasteReply(Default::default()));
+    app.dialog = Some(Dialog::Info("Title", "Text"));
     let busy = answer(call(&mut app, 1, "change_project", change(&revision, "void setup(){}\n")));
     assert!(busy["error"].as_str().unwrap().contains("busy"));
     app.dialog = None;
@@ -948,7 +948,7 @@ fn mcp_clients_calculate_without_a_change() {
     assert!(project["rules"].as_str().unwrap().contains("analyze_circuit"));
     let revision = &project["revision"];
     // Reading values does not wait for a dialog.
-    app.dialog = Some(Dialog::PasteReply(Default::default()));
+    app.dialog = Some(Dialog::Info("Title", "Text"));
     let milliamps = |reply: &Value, case: usize| reply["ok"]["cases"][case]["milliamps"]["l"].as_f64().unwrap();
     let now = call(&mut app, "analyze_circuit", json!({"revision":revision}));
     assert!(milliamps(&now, 0) > 30. && now["ok"]["check"]["findings"][0]["severity"] == "error", "{now}");

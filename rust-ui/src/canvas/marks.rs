@@ -5,7 +5,7 @@ use super::{
     review::{ADDED, CHANGED, Overlay, compare},
     *,
 };
-use crate::shell::changes::{Button, bar};
+use crate::shell::changes::{Button, KEEP, bar, decisions};
 
 pub(super) struct Marks {
     /// The wiring before the first change that is still open.
@@ -178,36 +178,34 @@ impl Canvas {
         }
     }
 
+    /// Keeps or undoes every change that is still marked.
+    pub fn decide(&mut self, g: &mut Value, keep: bool) -> Result<()> {
+        if let Some(marks) = &self.marks
+            && !keep
+        {
+            let before = restored(g, &marks.replaced);
+            self.take_over(g, &before)?;
+        }
+        self.marks = None;
+        Ok(())
+    }
+
     /// Says what changed, above the circuit. Returns the room that is left.
-    pub(super) fn marks_bar(&mut self, ui: &mut Ui, g: &mut Value, area: Rect, locked: bool) -> Rect {
+    pub(super) fn marks_bar(&mut self, ui: &mut Ui, area: Rect, locked: bool) -> Rect {
         let Some(marks) = &mut self.marks else { return area };
         marks.effect.poll(ui.ctx(), &marks.before.info["graph"], &marks.calculated);
         let mut label = marks.summary();
         if !self.elsewhere.is_empty() {
             label += &format!(" · {}", self.elsewhere);
         }
-        let mut buttons = vec![
-            Button { label: "Keep all", tip: "Accept all changes in the wiring", enabled: !locked },
-            Button {
-                label: "Undo all",
-                tip: "Take the changes back. What you changed elsewhere stays.",
-                enabled: !locked,
-            },
-        ];
+        let mut buttons = decisions(!locked).to_vec();
         if !self.elsewhere.is_empty() {
             buttons.push(Button { label: "Next", tip: "Go to the changes in the code", enabled: true });
         }
         let (rest, pressed) = bar(ui, area, &label, marks.effect.warning(), &buttons);
         match pressed {
-            Some("Keep all") => self.marks = None,
-            Some("Undo all") => {
-                let before = restored(g, &marks.replaced);
-                match self.take_over(g, &before) {
-                    Ok(()) => self.marks = None,
-                    Err(e) => self.error = e.to_string(),
-                }
-            }
-            Some(_) => self.next_change = true,
+            Some("Next") => self.next_change = true,
+            Some(decision) => self.decided = Some(decision == KEEP),
             None => {}
         }
         rest

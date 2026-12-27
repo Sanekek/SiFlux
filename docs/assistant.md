@@ -135,22 +135,21 @@ Values are calculated with ideal parts and never prove that a circuit is safe.
 
 ## Edits
 
-Edits of the chat, of [external apps](#mcp-bridge) and of pasted replies work the same way. They go into the
-editor at once and unsaved. Another edit goes on top of the last one.
+Edits of the chat and of [external apps](#mcp-bridge) work the same way. They go into the editor at once and
+unsaved. Another edit goes on top of the last one.
 
 - **Code**: new lines are green, and the old ones stand above them in red. **Keep** or **Undo** each change
-  there, or all of them in the bar above the code.
+  there.
 - **Wiring**: new parts and wires are green, changed ones blue, and removed ones stay visible in red. The bar
-  above the wiring says how much changed, and warns of new problems. **Keep all** or **Undo all** there. You can
-  go on editing meanwhile.
+  above the wiring says how much changed, and warns of new problems. You can go on editing meanwhile.
+- **Keep all** and **Undo all** in the bar above the code or the wiring are for every file and the wiring. During a
+  build or run, changed wiring has to wait for **Undo all**.
 - What you change in between is yours. It gets no marks, and **Undo all** leaves it alone, except for your wires
   to a part that goes away again.
 - **Next** leads through all files and the wiring.
 - **Ctrl+Z** undoes edits too. **Edit → Undo last AI change** takes back a whole reply, as long as
   you changed nothing since.
 - Your trust in a project does not cover what an assistant wrote. The next build asks again.
-- **Edit → Paste AI reply…** takes the answer of an AI that is not connected, in the form of
-  [`reply.json`](../rust-ui/src/assistant/reply.json).
 
 ## Backends
 

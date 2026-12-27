@@ -81,27 +81,55 @@ fn a_reply_changes_wiring_and_code_at_once_and_is_marked() {
 }
 
 #[test]
-fn the_wiring_is_kept_or_undone_and_next_leads_to_the_code() {
+fn keep_all_and_undo_all_cover_code_and_wiring_from_both_views() {
     let (_fixture, mut app, ctx) = button_circuit();
+    app.project.files.insert("more.h".into(), "// more\n".into());
+    app.edited_here();
     let (base, main) = (app.project.clone(), app.project.main());
+    let mut reply = switch(&main);
+    reply["files"].as_array_mut().unwrap().push(json!({"name":"more.h","text":"// less\n"}));
+    for from_code in [false, true] {
+        for keep in [true, false] {
+            frame(&mut app, &ctx, vec![]);
+            trust(&mut app);
+            app.receive_agent(&reply.to_string()).unwrap();
+            let changed = app.project.clone();
+            assert!(app.wiring);
+            if from_code {
+                // Also from a file that has no changes itself.
+                dialog_click(&mut app, &ctx, "Next");
+                assert!(!app.wiring && shown(&mut app, &ctx).contains("the wiring"));
+                app.active = "AGENTS.md".into();
+            }
+            dialog_click(&mut app, &ctx, if keep { "Keep all" } else { "Undo all" });
+            assert!(!app.canvas.marked() && app.under_review().is_empty());
+            assert_eq!(app.project.files, if keep { &changed } else { &base }.files);
+            assert_eq!(wiring(&app.project), wiring(if keep { &changed } else { &base }));
+            assert!(!app.trusts(), "neither makes it the user's own work");
+            app.replace(base.clone(), true).unwrap();
+        }
+    }
+    // The wiring waits for the end of a run, so nothing is half undone.
+    app.receive_agent(&reply.to_string()).unwrap();
+    dialog_click(&mut app, &ctx, "Next");
+    let changed = app.project.clone();
+    app.monitor.pretend_to_debug();
+    dialog_click(&mut app, &ctx, "Undo all");
+    assert!(app.project == changed && app.canvas.marked());
+}
+
+#[test]
+fn next_goes_from_the_wiring_through_the_code_and_back() {
+    let (_fixture, mut app, ctx) = button_circuit();
+    let main = app.project.main();
     app.receive_agent(&switch(&main).to_string()).unwrap();
     dialog_click(&mut app, &ctx, "Next");
     assert!(!app.wiring && app.active == main);
-    assert!(shown(&mut app, &ctx).contains("the wiring"));
     dialog_click(&mut app, &ctx, "Next");
     assert!(app.wiring);
-    trust(&mut app);
     dialog_click(&mut app, &ctx, "Undo all");
-    assert_eq!(wiring(&app.project), wiring(&base));
-    assert_eq!(app.project.files[&main], "// new\n", "the code is decided on its own");
-    assert!(!app.canvas.marked() && !app.trusts());
     tool_click(&mut app, &ctx, "Undo");
-    assert_eq!(ohms(&app, "r1"), 470);
-
-    app.receive_agent(&resistor("r1", "1000").to_string()).unwrap();
-    let changed = app.project.clone();
-    dialog_click(&mut app, &ctx, "Keep all");
-    assert!(app.project == changed && !app.canvas.marked());
+    assert_eq!(ohms(&app, "r1"), 470, "undoing can be undone");
 }
 
 #[test]
@@ -149,25 +177,4 @@ fn a_refused_reply_changes_nothing() {
     assert!(app.receive_agent(&reply.to_string()).is_err());
     assert!(app.project == base && !app.canvas.marked() && app.trusts());
     assert!(!shown(&mut app, &ctx).contains("Undo all"));
-}
-
-#[test]
-fn a_pasted_reply_applies_and_can_be_undone() {
-    let (_fixture, mut app, ctx) = button_circuit();
-    let base = app.project.clone();
-    app.dialog = Some(Dialog::PasteReply(Default::default()));
-    assert!(shown(&mut app, &ctx).contains("Paste AI reply"));
-    let paste = |app: &mut App, text: String| {
-        let Some(Dialog::PasteReply(paste)) = &mut app.dialog else { panic!("closed") };
-        paste.reply = text;
-    };
-    paste(&mut app, "{".into());
-    dialog_click(&mut app, &ctx, "Apply");
-    assert!(app.dialog.is_some() && app.project == base, "a broken reply stays to be corrected");
-    paste(&mut app, resistor("r1", "470").to_string());
-    dialog_click(&mut app, &ctx, "Apply");
-    assert!(app.dialog.is_none() && ohms(&app, "r1") == 470 && app.canvas.marked());
-    assert!(shown(&mut app, &ctx).contains("The pasted reply changed your project."));
-    app.undo();
-    assert_eq!(app.project, base);
 }

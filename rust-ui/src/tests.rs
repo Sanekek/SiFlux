@@ -29,6 +29,7 @@ mod wiring;
 
 use crate::{
     App, Book, Dialog, Project,
+    app::preferences::Choices,
     assistant::runs::Action,
     device::{board_picker, upload},
     run::Monitor,

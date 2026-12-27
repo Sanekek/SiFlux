@@ -126,9 +126,60 @@ fn preferences_reject_links_corruption_and_unknown_choices() {
 #[test]
 fn failed_preference_save_does_not_enable_ai() {
     let (fixture, mut app, ctx) = desktop();
-    app.apply_preferences(false, true, true, true, false).unwrap();
+    app.save_choices(Choices { ai: false, ..app.choices() }).unwrap();
     fs::create_dir(fixture.root().join(".rust-preferences.tmp")).unwrap();
-    assert!(app.apply_preferences(true, false, true, true, true).is_err());
+    assert!(app.save_choices(Choices { ai: true, dev: true, confirm_hardware: true, ..app.choices() }).is_err());
     assert!(app.ai_disabled && !app.dev && !app.confirm_hardware);
     assert!(app.send_agent("hello", ctx).is_err());
+}
+
+#[test]
+fn preferences_count_at_once_and_only_show_their_own_errors() {
+    let (fixture, mut app, ctx) = desktop();
+    app.notice = "Builds need the Arduino compiler.".into();
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    let shown = |app: &mut App, section: &str| {
+        dialog_click(app, &ctx, section);
+        dialog_labels(app, &ctx)
+    };
+    let before = dialog_labels(&mut app, &ctx).matches("Builds need").count();
+    app.dialog = None;
+    assert_eq!(dialog_labels(&mut app, &ctx).matches("Builds need").count(), before);
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    assert!(shown(&mut app, "Assistant").contains("No limit"));
+    assert!(shown(&mut app, "Editor").contains("Tab width"));
+    for (section, name) in [
+        ("Editor", "Find errors while typing"),
+        ("Assistant", "Save chats"),
+        ("Assistant", "Build and simulate by itself"),
+        ("Boards", "Ask before upload and serial"),
+        ("Developer", "Dev menu"),
+    ] {
+        let before = app.choices();
+        shown(&mut app, section);
+        dialog_click(&mut app, &ctx, name);
+        assert_ne!(app.choices(), before, "{name}");
+    }
+    let chosen = app.choices();
+    assert!(!chosen.helper && !chosen.save_chats && !chosen.auto && chosen.confirm_hardware && chosen.dev);
+
+    // What cannot be saved goes back and says so here.
+    let blocked = fixture.root().join(".rust-preferences.tmp");
+    fs::create_dir(&blocked).unwrap();
+    dialog_click(&mut app, &ctx, "Dev menu");
+    assert!(app.choices() == chosen && dialog_labels(&mut app, &ctx).contains("Could not save this."));
+    fs::remove_dir(&blocked).unwrap();
+
+    // The shortcuts lead back here, to the same section.
+    shown(&mut app, "Editor");
+    dialog_click(&mut app, &ctx, "Change…");
+    assert!(matches!(app.dialog, Some(Dialog::Shortcuts(_))));
+    close_window(&mut app, &ctx);
+    assert!(dialog_labels(&mut app, &ctx).contains("Tab width"));
+    app.editor.tab_width = 4;
+    close_window(&mut app, &ctx);
+    assert!(app.dialog.is_none());
+    drop(app);
+    let app = fixture.app();
+    assert!(app.choices() == chosen && app.editor.tab_width == 4);
 }

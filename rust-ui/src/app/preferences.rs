@@ -96,36 +96,72 @@ impl Default for CodePrefs {
     }
 }
 
+/// What is on or off in the Preferences window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Choices {
+    pub ai: bool,
+    pub save_chats: bool,
+    pub hides_secrets: bool,
+    pub calculates: bool,
+    pub auto: bool,
+    pub helper: bool,
+    pub confirm_hardware: bool,
+    pub dev: bool,
+}
+
 impl App {
-    pub fn apply_preferences(
-        &mut self,
-        dev: bool,
-        ai_disabled: bool,
-        save_chats: bool,
-        hides_secrets: bool,
-        confirm_hardware: bool,
-    ) -> Result<()> {
-        let old = (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware);
-        let hid = self.agent.hides_secrets();
-        (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) =
-            (dev, ai_disabled, save_chats, confirm_hardware);
+    pub fn choices(&self) -> Choices {
+        Choices {
+            ai: !self.ai_disabled,
+            save_chats: self.save_chats,
+            hides_secrets: self.agent.hides_secrets(),
+            calculates: self.agent.calculates(),
+            auto: self.agent.auto.on,
+            helper: self.language.enabled,
+            confirm_hardware: self.confirm_hardware,
+            dev: self.dev,
+        }
+    }
+
+    fn set_choices(&mut self, choices: Choices) {
+        let Choices { ai, save_chats, hides_secrets, calculates, auto, helper, confirm_hardware, dev } = choices;
+        (self.ai_disabled, self.save_chats, self.confirm_hardware, self.dev) =
+            (!ai, save_chats, confirm_hardware, dev);
         self.agent.set_hides_secrets(hides_secrets);
+        self.agent.set_calculates(calculates);
+        (self.agent.auto.on, self.language.enabled) = (auto, helper);
+    }
+
+    /// Takes effect at once. If it cannot be saved, nothing changes.
+    pub fn save_choices(&mut self, choices: Choices) -> Result<()> {
+        let old = self.choices();
+        self.set_choices(choices);
         if let Err(error) = self.save_preferences() {
-            (self.dev, self.ai_disabled, self.save_chats, self.confirm_hardware) = old;
-            self.agent.set_hides_secrets(hid);
+            self.set_choices(old);
             return Err(error);
         }
-        if old.1 != ai_disabled && ai_disabled {
+        if old.ai && !choices.ai {
             if self.agent.verifying() {
                 self.cancel_run();
             }
+            self.agent.cancel();
             self.agent.uploads.revoke(None);
             self.stop_asked_upload();
+        }
+        Ok(())
+    }
+
+    /// Without AI the open chat goes too, but only now, so that a wrong click loses nothing.
+    pub fn leave_preferences(&mut self) {
+        if self.ai_disabled {
             self.agent.reset();
             self.agent.usage.reset();
             self.panes.reset_draft();
         }
-        Ok(())
+        // The numbers.
+        if let Err(e) = self.save_preferences() {
+            self.notice = format!("Preferences not saved. {e}");
+        }
     }
 
     pub fn save_preferences(&self) -> Result<()> {

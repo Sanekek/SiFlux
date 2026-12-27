@@ -201,24 +201,16 @@ fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     fs::remove_dir(&blocked).unwrap();
     close_window(&mut app, &ctx);
     assert!(app.dialog.is_none());
-    // From Preferences, choices that are not applied yet survive, even when a client asks.
-    app.dialog = Some(Dialog::Preferences {
-        dev: true,
-        ai_disabled: false,
-        save_chats: false,
-        hides_secrets: true,
-        confirm_hardware: false,
-    });
-    let draft = |app: &App| {
-        matches!(app.dialog, Some(Dialog::Preferences { dev: true, save_chats: false, .. })) && !app.dev
-    };
+    // From Preferences it leads back there, even when a client asks.
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Assistant");
     dialog_click(&mut app, &ctx, "Set up…");
     close_window(&mut app, &ctx);
-    assert!(draft(&app));
+    assert!(matches!(app.dialog, Some(Dialog::Preferences(_))));
     dialog_click(&mut app, &ctx, "Set up…");
     let reply = ask(&mut app, 2, "Claude");
     close_window(&mut app, &ctx);
-    assert!(draft(&app) && reply.try_recv().is_err());
+    assert!(matches!(app.dialog, Some(Dialog::Preferences(_))) && reply.try_recv().is_err());
     app.dialog = None;
     dialog_click(&mut app, &ctx, "Don’t allow");
     assert!(reply.try_recv().unwrap()["error"].is_string());
@@ -888,15 +880,10 @@ fn the_assistant_calculates_first_and_its_question_never_applies() {
     assert!(app.agent.status.contains("No more calculations"), "{}", app.agent.status);
     assert_eq!(app.project, fixed);
     // Turned off in Preferences, each message is one request.
-    app.dialog = Some(Dialog::Preferences {
-        dev: false,
-        ai_disabled: false,
-        save_chats: true,
-        hides_secrets: true,
-        confirm_hardware: false,
-    });
-    dialog_click(&mut app, &ctx, "Let a message about a circuit take more than one request");
-    dialog_click(&mut app, &ctx, "Apply");
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Assistant");
+    dialog_click(&mut app, &ctx, "Calculate before answering");
+    close_window(&mut app, &ctx);
     assert!(!app.agent.calculates());
     app.agent.scripted = Some(format!("{question}\n{fix}"));
     app.send_agent("Once more", ctx.clone()).unwrap();
@@ -1037,17 +1024,15 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     let project = app.project.clone();
     app.agent.scripted = Some(answer().to_string());
     app.send_agent("hello", ctx.clone()).unwrap();
-    app.dialog = Some(Dialog::Preferences {
-        dev: false,
-        ai_disabled: false,
-        save_chats: true,
-        hides_secrets: true,
-        confirm_hardware: false,
-    });
-    dialog_click(&mut app, &ctx, "Disable AI features");
-    dialog_click(&mut app, &ctx, "Apply");
-    assert_eq!(app.notice, "Ready");
-    assert!(app.ai_disabled && app.dialog.is_none());
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Assistant");
+    dialog_click(&mut app, &ctx, "AI features");
+    // A wrong click stops the request but keeps the chat until the window closes.
+    assert!(app.ai_disabled && app.agent.messages.len() == 1);
+    dialog_click(&mut app, &ctx, "Save chats");
+    assert!(app.save_chats, "it is disabled as well");
+    close_window(&mut app, &ctx);
+    assert!(app.dialog.is_none());
     finish_reply(&mut app, &ctx);
     assert!(app.agent.messages.is_empty());
     assert_eq!(app.project, project);
@@ -1062,7 +1047,7 @@ fn disabling_ai_cancels_chat_and_survives_restart() {
     assert!(!output.contains("Codex"));
     app.new_project("Circuit");
     assert!(app.wiring && !app.project.files.contains_key("AGENTS.md"));
-    app.apply_preferences(false, false, true, true, true).unwrap();
+    app.save_choices(Choices { ai: true, confirm_hardware: true, ..app.choices() }).unwrap();
     assert!(app.confirm_hardware);
     assert!(dialog_labels(&mut app, &ctx).contains("Codex"));
     drop(app);
@@ -1220,16 +1205,11 @@ fn hidden_passwords_come_back_with_the_reply() {
     assert_eq!(app.project.files[&main], wanted);
 
     // Turned off in Preferences, nothing is hidden. An answer to what was sent before still works.
-    app.dialog = Some(Dialog::Preferences {
-        dev: false,
-        ai_disabled: false,
-        save_chats: true,
-        hides_secrets: true,
-        confirm_hardware: false,
-    });
-    dialog_click(&mut app, &ctx, "Hide passwords and keys from assistants");
-    assert!(app.agent.hides_secrets(), "only Apply changes it");
-    dialog_click(&mut app, &ctx, "Apply");
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Assistant");
+    dialog_click(&mut app, &ctx, "Hide passwords and keys");
+    assert!(!app.agent.hides_secrets());
+    close_window(&mut app, &ctx);
     app.agent.scripted = Some(reply(&sent.replace("delay(9)", "delay(3)")).to_string());
     app.send_agent("Is sunny-Day42 good?", ctx.clone()).unwrap();
     finish_reply(&mut app, &ctx);

@@ -35,7 +35,7 @@ Only a person at the desktop can upload or open a port, or allow an assistant to
   and only the assistant that uploaded gets what the board printed.
 - A failure after the uploader starts leaves the flash state **uncertain**.
 
-**Preferences → Confirm before physical upload & serial** shows the target and
+**Preferences → Boards → Ask before upload and serial** shows the target and
 hashes before every connection.
 
 ## Upload

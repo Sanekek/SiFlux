@@ -212,13 +212,7 @@ impl App {
         }
         separator(ui);
         if item(ui, "Preferences…", "", true) {
-            self.dialog = Some(Dialog::Preferences {
-                dev: self.dev,
-                ai_disabled: self.ai_disabled,
-                save_chats: self.save_chats,
-                hides_secrets: self.agent.hides_secrets(),
-                confirm_hardware: self.confirm_hardware,
-            });
+            self.dialog = Some(Dialog::Preferences(Default::default()));
         }
     }
     fn view_menu(&mut self, ui: &mut Ui, item: MenuItem) {

@@ -18,7 +18,7 @@ use embedded_lab::platform::linux_only;
 pub struct External {
     copied: bool,
     error: String,
-    /// Preferences that are not applied yet, shown again afterwards.
+    /// Preferences, shown again afterwards.
     pub back: Option<Box<Dialog>>,
 }
 

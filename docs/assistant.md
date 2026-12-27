@@ -1,6 +1,6 @@
 # Assistant and MCP bridge
 
-The assistant is optional. **Edit → Preferences… → Disable AI features** turns
+The assistant is optional. **Edit → Preferences… → Assistant → AI features** turns
 it off completely, and every feature works without it.
 
 Choose a backend from the menu on the panel title. Every backend gets the same
@@ -45,8 +45,8 @@ The assistant sees whether its change works, and goes on until it does:
 
 It goes on until the result is right. When it gets the same result 3 times within
 its last 8 tries, it stops, and you choose whether it goes on. Each result is one
-more request on your plan or API key. **Edit → Preferences…** can set a limit from 1 to 20 on the tries of
-each message.
+more request on your plan or API key. **Edit → Preferences… → Assistant →
+Stop after** can set a limit from 1 to 20 on the tries of each message.
 
 The box in the chat and the toolbar show each run. **Stop** ends it, and nothing
 more is sent. A change of yours during a run ends the tries too. With **Auto** off,
@@ -106,7 +106,7 @@ upload if
 
 - **Auto** is off
 - the circuit has too many states to check them all
-- **Preferences → Confirm before physical upload & serial** is on. SiFlux then doesn't read
+- **Preferences → Boards → Ask before upload and serial** is on. SiFlux then doesn't read
   what the board prints either.
 
 **Stop** also works during an upload. If the program was on the board already, the chat says so.
@@ -139,7 +139,7 @@ change. If a reply has other stars in place of a password, or uses one outside o
 file, nothing is applied. Replies in the chat keep stars. The numbers change when
 SiFlux restarts, so external apps then have to read the project again.
 
-**Edit → Preferences… → Hide passwords and keys from assistants** turns this off.
+**Edit → Preferences… → Assistant → Hide passwords and keys** turns this off.
 Then everything is sent as it is, also the API keys that SiFlux has loaded.
 
 SiFlux cannot recognize every secret. A password in a sentence, such as "my wifi
@@ -211,8 +211,8 @@ instead of estimating them.
 - **After every change** of the wiring, SiFlux compares the circuit with the one before. New problems show in the
   bar above the wiring, with the currents before and after when you point at them.
 
-One message causes at most two such extra requests. **Edit → Preferences… → Let
-a message about a circuit take more than one request** turns them off, and the one for a mistake too. The last
+One message causes at most two such extra requests. **Edit → Preferences… → Assistant →
+Calculate before answering** turns them off, and the one for a mistake too. The last
 request offers no calculation, and a reply that still asks for one is refused.
 Values are calculated with ideal parts and never prove that a circuit is safe.
 
@@ -371,7 +371,7 @@ simulate the open project, and upload it if you allow that. You can [undo](#edit
 The chat stays in that app.
 
 1. Open the provider menu above the chat, choose **Claude Desktop, Cursor…** and turn
-   on the switch at the top. **Edit → Preferences…** leads there too.
+   on the switch at the top. **Edit → Preferences… → Assistant** leads there too.
 2. Use **Copy setup** and add the entry to the app's MCP settings. It
    runs `siflux mcp` over stdio, so keep the binary at that path.
 3. Choose **Allow** in the bar that appears at the top of SiFlux on the app's
@@ -430,7 +430,7 @@ and shows each upload with **Stop**. It asks for one click
   A board with a USB serial number of its own stays chosen
 - if the circuit has too many states to check them all.
 
-**Preferences → Confirm before physical upload & serial** goes first. **Allow** means any program
+**Preferences → Boards → Ask before upload and serial** goes first. **Allow** means any program
 that runs as you, since an app chooses its own name.
 
 ## Verified so far

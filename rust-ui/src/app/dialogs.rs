@@ -8,6 +8,7 @@ mod external;
 mod icon;
 mod library;
 mod name;
+mod preferences;
 mod question;
 mod shortcuts;
 
@@ -15,10 +16,9 @@ use crate::{
     App, Project,
     app::{preview, session},
     device::{board_picker, ports, program, serial, upload},
-    editor::{Editor, FONT_SIZES, TAB_WIDTHS},
     libraries::{Finding, catalog},
     licenses, more_boards,
-    project::{Snapshot, picker, store},
+    project::{Snapshot, picker},
     run::history,
     setup, theme,
 };
@@ -27,6 +27,7 @@ pub use close::{Switch, Then};
 use eframe::egui::*;
 pub use external::External;
 use name::Name;
+pub use preferences::Window as Preferences;
 pub use shortcuts::Window as Shortcuts;
 
 pub enum Dialog {
@@ -68,13 +69,7 @@ pub enum Dialog {
     },
     /// Verified catalog downloads that need a look before they are added.
     ConfirmDownload(catalog::Fetched),
-    Preferences {
-        dev: bool,
-        ai_disabled: bool,
-        save_chats: bool,
-        hides_secrets: bool,
-        confirm_hardware: bool,
-    },
+    Preferences(Preferences),
     ExternalApps(External),
     Shortcuts(Shortcuts),
     Preview(Box<preview::Preview>),
@@ -120,6 +115,7 @@ impl Dialog {
                 | Self::MoreBoards(_)
                 | Self::About
                 | Self::Shortcuts(_)
+                | Self::Preferences(_)
                 | Self::Licenses(_)
                 | Self::Board(_)
                 | Self::Ports(_)
@@ -155,21 +151,20 @@ impl App {
         if modal.show(ctx, |ui| self.dialog_body(ui, &mut dialog)).inner {
             self.dialog = Some(dialog)
         } else if self.dialog.is_none()
-            && let Dialog::ExternalApps(External { back, .. }) = dialog
+            && let Dialog::ExternalApps(External { back, .. }) | Dialog::Shortcuts(Shortcuts { back, .. }) = dialog
         {
             self.dialog = back.map(|dialog| *dialog);
         }
     }
     fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog) -> bool {
         let ctx = ui.ctx().clone();
-        let mut keep = true;
         if !dialog.asks() && !matches!(dialog, Dialog::Open(_)) && !dialog.draws_header() {
             ui.set_width(510.);
         }
         match dialog {
-            Dialog::Close(error) => return self.close_dialog(ui, &ctx, error),
-            Dialog::Replace(to, error) => return self.switch_dialog(ui, to, error),
-            Dialog::RevertLibrary(dir, changes) => return self.revert_dialog(ui, dir, changes),
+            Dialog::Close(error) => self.close_dialog(ui, &ctx, error),
+            Dialog::Replace(to, error) => self.switch_dialog(ui, to, error),
+            Dialog::RevertLibrary(dir, changes) => self.revert_dialog(ui, dir, changes),
             Dialog::ConfirmLibrary { path, findings } => {
                 let name =
                     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into());
@@ -177,7 +172,7 @@ impl App {
                 if answer == Some(true) {
                     self.read_library(&ctx, path.clone(), true);
                 }
-                return answer.is_none();
+                answer.is_none()
             }
             Dialog::ConfirmDownload(fetched) => {
                 let name = fetched.imported.first().map_or("This", |i| &i.library.name);
@@ -189,21 +184,19 @@ impl App {
                 if answer == Some(true) {
                     self.install_download(std::mem::take(&mut fetched.imported));
                 }
-                return answer.is_none();
+                answer.is_none()
             }
             Dialog::Info(title, body) => {
                 ui.heading(*title);
                 ui.label(*body);
-                return !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape));
+                !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape))
             }
-            Dialog::About => return self.about_dialog(ui),
-            Dialog::Shortcuts(window) => return self.shortcuts_dialog(ui, window),
-            Dialog::Licenses(window) => return window.show(ui),
-            Dialog::PasteCopy(name, text) => return self.paste_dialog(ui, name, text),
-            Dialog::FileName { original, name } => {
-                return self.file_name_dialog(ui, original.as_deref(), name);
-            }
-            Dialog::History(history) => return history.show(ui),
+            Dialog::About => self.about_dialog(ui),
+            Dialog::Shortcuts(window) => self.shortcuts_dialog(ui, window),
+            Dialog::Licenses(window) => window.show(ui),
+            Dialog::PasteCopy(name, text) => self.paste_dialog(ui, name, text),
+            Dialog::FileName { original, name } => self.file_name_dialog(ui, original.as_deref(), name),
+            Dialog::History(history) => history.show(ui),
             Dialog::Ports(ports) => {
                 let before = self.selected_port.clone();
                 let open = ports.show(ui, &mut self.selected_port);
@@ -214,17 +207,17 @@ impl App {
                         self.use_simulator();
                     }
                 }
-                return open;
+                open
             }
-            Dialog::SerialConnect(flow) => return flow.show(ui, self),
-            Dialog::Upload(flow) => return flow.show(ui, self),
-            Dialog::Program(saving) => return saving.show(ui, self),
+            Dialog::SerialConnect(flow) => flow.show(ui, self),
+            Dialog::Upload(flow) => flow.show(ui, self),
+            Dialog::Program(saving) => saving.show(ui, self),
             Dialog::InterruptedUpload(attempt) => {
                 let width = 508.;
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(8., 0.);
                 ports::modal_header(ui, width, "Upload interrupted", None, ports::HeaderIcon::Warning);
-                return Frame::NONE
+                Frame::NONE
                     .inner_margin(Margin::symmetric(16, 14))
                     .show(ui, |ui| {
                         ui.set_width(width - 32.);
@@ -251,7 +244,7 @@ impl App {
                         })
                         .inner
                     })
-                    .inner;
+                    .inner
             }
             Dialog::Setup(status) => {
                 let keep = status.show(ui);
@@ -260,144 +253,17 @@ impl App {
                     self.language.stop();
                     self.language.tools = status.helper().map(Into::into);
                 }
-                return keep;
+                keep
             }
-            Dialog::MoreBoards(window) => return window.show(ui, self),
-            Dialog::Board(picker) => return picker.show(ui, self),
-            Dialog::Open(picker) => return picker.show(ui, self),
-            Dialog::Save(name, after) => return self.save_dialog(ui, name, after),
-            Dialog::ExternalApps(state) => return self.external_dialog(ui, state),
-            Dialog::Preferences { dev, ai_disabled, save_chats, hides_secrets, confirm_hardware } => {
-                ui.heading("Preferences");
-                // A small window scrolls the choices and keeps the buttons in view.
-                let room = ui.ctx().content_rect().height() - 170.;
-                ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let Editor { font_size, tab_width, .. } = &mut self.editor;
-                    ui.label("Code text size");
-                    ui.add(DragValue::new(font_size).range(FONT_SIZES).speed(0.1).fixed_decimals(0));
-                    ui.add_space(16.);
-                    ui.label("Tab width");
-                    ui.add(DragValue::new(tab_width).range(TAB_WIDTHS).speed(0.05))
-                        .on_hover_text("Files that are indented with tabs keep them");
-                });
-                ui.checkbox(
-                    &mut self.language.enabled,
-                    "Code helper: find errors and complete names while typing",
-                );
-                if self.language.tools.is_none() {
-                    ui.label(RichText::new("Add it in Tools → Compiler setup.").color(theme::MUTED));
-                }
-                ui.separator();
-                ui.checkbox(ai_disabled, "Disable AI features");
-                ui.label("Stops assistant requests and usage checks, clears the open chat and unsent messages, and hides AI controls. Saved chats and project files stay unchanged.");
-                ui.add_enabled_ui(!*ai_disabled, |ui| {
-                    ui.checkbox(save_chats, "Save chats on this computer");
-                    ui.add(
-                        Label::new(format!(
-                            "Keeps the last {} chats of each project, plus pinned ones, as plain text in your private sketchbook. Never inside the project. Turning this off leaves saved chats in place.",
-                            store::chats::LIMIT
-                        ))
-                        .wrap(),
-                    );
-                    ui.checkbox(hides_secrets, "Hide passwords and keys from assistants");
-                    ui.add(
-                        Label::new(
-                            "Sends stars instead and puts the real values back into replies. Without it, assistants and external apps get them as they are.",
-                        )
-                        .wrap(),
-                    );
-                    let mut calculates = self.agent.calculates();
-                    ui.checkbox(&mut calculates, "Let a message about a circuit take more than one request")
-                        .on_hover_text("Calculated values of the open circuit are sent either way.");
-                    self.agent.set_calculates(calculates);
-                    ui.add(
-                        Label::new(
-                            "Up to two more so the assistant can calculate before it answers, and one more to correct a mistake in its wiring, at your plan or API costs.",
-                        )
-                        .wrap(),
-                    );
-                    let auto = &mut self.agent.auto;
-                    ui.checkbox(&mut auto.on, "Let the assistant build and simulate by itself");
-                    ui.add_enabled_ui(auto.on, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Tries for each message");
-                            // Below the lowest number there is no limit.
-                            let mut limit = auto.limit.unwrap_or_default();
-                            ui.add(
-                                DragValue::new(&mut limit)
-                                    .range(0..=crate::assistant::runs::MOST_TRIES)
-                                    .speed(0.05)
-                                    .custom_formatter(|n, _| if n < 1. { "No limit".into() } else { format!("{n:.0}") })
-                                    .custom_parser(|text| if text.trim() == "No limit" { Some(0.) } else { text.trim().parse().ok() }),
-                            )
-                            .on_hover_text("Drag to the right or type a number to set a limit. 0 is no limit.");
-                            auto.limit = (limit > 0).then_some(limit);
-                        });
-                    });
-                    ui.add(
-                        Label::new(
-                            "In projects that you trust. It gets the result of each try, fixes what is wrong and stops when it gets the same result 3 times. Each result is one more request at your plan or API costs.",
-                        )
-                        .wrap(),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    let (status, color) = self.external_apps_status();
-                    ui.label("External apps (MCP):");
-                    ui.label(RichText::new(status).color(color));
-                    let setup = ui.add_enabled(!*ai_disabled && !self.ai_disabled, Button::new("Set up…"));
-                    if setup.on_hover_text("Work on this project from Claude Desktop, Cursor and others").clicked()
-                    {
-                        let draft = Dialog::Preferences {
-                            dev: *dev,
-                            ai_disabled: *ai_disabled,
-                            save_chats: *save_chats,
-                            hides_secrets: *hides_secrets,
-                            confirm_hardware: *confirm_hardware,
-                        };
-                        self.dialog = Some(Dialog::ExternalApps(External::over(draft)));
-                        keep = false;
-                    }
-                });
-                ui.separator();
-                ui.label("Physical boards");
-                ui.checkbox(confirm_hardware, "Confirm before physical upload & serial");
-                ui.add(
-                    Label::new(
-                        "Shows target port, reset warning and firmware SHA-256 hashes before every upload or serial connection. Recommended for critical hardware.",
-                    )
-                    .wrap(),
-                );
-                ui.separator();
-                ui.label("Dev version");
-                ui.checkbox(dev, "Enable dev version");
-                ui.add(
-                    Label::new(
-                        "Adds a Dev menu in the top bar with sample visual previews and Restart app. Rebuild the local binary, then restart to load it.",
-                    )
-                    .wrap(),
-                );
-                });
-                if ui.button("Apply").clicked() {
-                    match self.apply_preferences(
-                        *dev,
-                        *ai_disabled,
-                        *save_chats,
-                        *hides_secrets,
-                        *confirm_hardware,
-                    ) {
-                        Ok(()) => {
-                            self.notice = "Ready".into();
-                            keep = false;
-                        }
-                        Err(e) => self.notice = e.to_string(),
-                    }
-                }
-            }
-            Dialog::ApiKey(state) => return self.api_key_dialog(ui, state),
-            Dialog::Clash(clash) => return self.clash_dialog(ui, clash),
-            Dialog::Build(snapshot, error) => return self.build_dialog(ui, snapshot, error),
+            Dialog::MoreBoards(window) => window.show(ui, self),
+            Dialog::Board(picker) => picker.show(ui, self),
+            Dialog::Open(picker) => picker.show(ui, self),
+            Dialog::Save(name, after) => self.save_dialog(ui, name, after),
+            Dialog::ExternalApps(state) => self.external_dialog(ui, state),
+            Dialog::Preferences(window) => self.preferences_dialog(ui, window),
+            Dialog::ApiKey(state) => self.api_key_dialog(ui, state),
+            Dialog::Clash(clash) => self.clash_dialog(ui, clash),
+            Dialog::Build(snapshot, error) => self.build_dialog(ui, snapshot, error),
             Dialog::Preview(_) | Dialog::CircuitDiff => {
                 let size = (ctx.content_rect().size() - vec2(64., 64.)).min(vec2(1500., 960.));
                 ui.set_width(size.x);
@@ -407,15 +273,8 @@ impl App {
                 } else {
                     self.last_wiring.as_mut().is_some_and(|r| r.show(ui, rect, "Last circuit diff"))
                 };
-                return open && !ctx.input(|i| i.key_pressed(Key::Escape));
+                open && !ctx.input(|i| i.key_pressed(Key::Escape))
             }
         }
-        if self.notice != "Ready" && self.notice != "Saved" {
-            ui.colored_label(Color32::LIGHT_RED, &self.notice);
-        }
-        if ui.button("Cancel").clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            keep = false;
-        }
-        keep
     }
 }

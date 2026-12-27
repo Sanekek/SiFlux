@@ -1,4 +1,5 @@
 //! The keys of the commands, with buttons that change them in their file or take the changes back.
+use super::Dialog;
 use crate::{
     App,
     shortcuts::{self, FILE, Keys, Shortcut, Shortcuts},
@@ -93,6 +94,14 @@ pub struct Window {
     /// Says something if no program opened the file.
     opening: Option<mpsc::Receiver<()>>,
     error: String,
+    /// Preferences, shown again afterwards.
+    pub back: Option<Box<Dialog>>,
+}
+
+impl Window {
+    pub fn over(dialog: Dialog) -> Self {
+        Self { back: Some(Box::new(dialog)), ..Default::default() }
+    }
 }
 
 /// What stands on each key cap. Keys that are held for both are only on the first.
@@ -169,7 +178,8 @@ impl App {
         let header = dialog_header(ui, WIDTH, 39.);
         let title = header.left_center() + vec2(14., 0.);
         theme::text(ui.painter(), title, Align2::LEFT_CENTER, "Keyboard shortcuts", 13., INK);
-        let closed = dialog_close(ui, header, "Close").clicked();
+        let closed = dialog_close(ui, header, if window.back.is_some() { "Back to Preferences" } else { "Close" })
+            .clicked();
         if window.opening.as_ref().is_some_and(|opening| opening.try_recv().is_ok()) {
             window.opening = None;
             window.error = format!("No program opened the file. It is {FILE} in your SiFlux folder.");

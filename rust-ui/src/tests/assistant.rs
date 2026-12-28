@@ -548,7 +548,7 @@ fn a_password_store_that_fails_is_explained() {
     settle(&mut app, &|app| app.agent.keys.absent.is_some());
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains("No password store found."), "{shown}");
-    dialog_click(&mut app, &ctx, "Remember");
+    dialog_click(&mut app, &ctx, "Remember in password store");
     let Some(Dialog::ApiKey(ApiKey { remember, .. })) = &app.dialog else { panic!("key dialog") };
     assert!(!remember, "nothing promises to remember the key");
     app.dialog = None;
@@ -633,6 +633,64 @@ fn a_typed_key_is_gone_with_its_window() {
         frame(&mut app, &ctx, vec![super::key(Key::Z, Modifiers::COMMAND)]);
     }
     assert!(!typed(&app).contains("ant"), "{}", typed(&app));
+}
+
+#[test]
+fn api_key_dialog_shows_link_remember_switch_saved_pill_and_close() {
+    use crate::assistant::provider::Provider;
+    let (_fixture, mut app, ctx) = desktop();
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    let shown = dialog_labels(&mut app, &ctx);
+    for expected in [
+        "Anthropic API key",
+        "platform.claude.com ↗",
+        "Only sent to api.anthropic.com over TLS.",
+        "Remember in password store",
+        "Save",
+        "Cancel",
+    ] {
+        assert!(shown.contains(expected), "{expected} missing from {shown}");
+    }
+    assert!(!shown.contains("\nSaved\n"), "no Saved pill before a key exists: {shown}");
+
+    // Clicking Remember in password store toggles persistence.
+    let before = match &app.dialog {
+        Some(Dialog::ApiKey(ApiKey { remember, .. })) => *remember,
+        _ => panic!("key dialog"),
+    };
+    dialog_click(&mut app, &ctx, "Remember in password store");
+    let after = match &app.dialog {
+        Some(Dialog::ApiKey(ApiKey { remember, .. })) => *remember,
+        _ => panic!("key dialog"),
+    };
+    assert_ne!(before, after);
+
+    // Header × closes cleanly.
+    dialog_click(&mut app, &ctx, "×");
+    assert!(app.dialog.is_none());
+
+    // Saving a key (with Remember on) shows the Saved pill and Remove key on reopen;
+    // toggling visibility keeps the typed key and lets Enter save right away.
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    let out = frame(&mut app, &ctx, vec![]);
+    let hint_rect = text_shapes(out).find(|(s, ..)| s == "Paste key…").unwrap().1;
+    // Click the eye toggle button to the right of the input text, then type and hit Enter.
+    let eye_pos = pos2(hint_rect.left() + 375., hint_rect.center().y);
+    frame(&mut app, &ctx, vec![Event::Text("sk-ant-option-a-key".into())]);
+    click(&mut app, &ctx, eye_pos);
+    let Some(Dialog::ApiKey(ApiKey { key, .. })) = &app.dialog else { panic!("key dialog") };
+    assert_eq!(key.as_str(), "sk-ant-option-a-key");
+    frame(&mut app, &ctx, vec![super::key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.dialog.is_none(), "Enter saves even after clicking the reveal eye button");
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    let reopened = dialog_labels(&mut app, &ctx);
+    assert!(reopened.lines().any(|l| l == "Session only") && reopened.contains("Remove key"), "{reopened}");
+    // Switching Remember on and saving updates the header pill to Saved.
+    dialog_click(&mut app, &ctx, "Remember in password store");
+    dialog_click(&mut app, &ctx, "Save");
+    app.open_api_key_dialog(Provider::Anthropic, &ctx);
+    let persisted = dialog_labels(&mut app, &ctx);
+    assert!(persisted.lines().any(|l| l == "Saved") && persisted.contains("Remove key"), "{persisted}");
 }
 
 #[test]

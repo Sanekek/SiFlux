@@ -35,6 +35,11 @@ fn upload_uses_separate_build_trust() {
     app.select_board(named("uno")).unwrap();
     dialog_click(&mut app, &ctx, "Upload");
     assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
+    // Let the background port scan settle so the modal height stays fixed when clicking Cancel.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while dialog_labels(&mut app, &ctx).contains("Scanning…") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     dialog_click(&mut app, &ctx, "Cancel");
     assert!(app.dialog.is_none());
 }

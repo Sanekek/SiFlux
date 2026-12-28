@@ -16,7 +16,7 @@ class ClassifyTests(unittest.TestCase):
 
     def test_docs_only_skips_rust_and_sketches(self):
         self.assertEqual(
-            ci_changes.classify(["docs/assistant.md", "AGENTS.md", "README.md"]),
+            ci_changes.classify(["docs/assistant.md", "AGENTS.md", "README.md", ".ignore"]),
             {"rust": False, "avr": False, "esp8266": False},
         )
 

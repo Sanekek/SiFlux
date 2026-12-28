@@ -3,6 +3,8 @@
 Only a person at the desktop can upload or open a port, or allow an assistant to
 [upload](assistant.md#uploads) to one board. The CLI cannot. Linux only.
 
+Contents: [Rules the code enforces](#rules-the-code-enforces) · [Upload](#upload) · [Serial monitor](#serial-monitor) · [Bench status](#bench-status)
+
 ## Rules the code enforces
 
 - Listing ports reads sysfs only. It never opens or probes a device, and it does

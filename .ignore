@@ -1,0 +1,11 @@
+# Keep large generated, legal, binary and historical files out of default code searches.
+# All files remain tracked in git and readable directly by path.
+THIRD-PARTY-LICENSES.txt
+LICENSE
+tools/licenses/
+Cargo.lock
+docs/bench-log.md
+tests/recorded/
+fixtures/debugger/*.elf
+**/testdata/
+rust-ui/assets/

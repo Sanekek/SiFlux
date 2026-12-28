@@ -4,6 +4,8 @@ On Linux x86-64, SiFlux needs Wayland or X11, a working OpenGL driver,
 libxkbcommon and procfs. On Windows and macOS some features are
 [not available yet](roadmap.md#systems) and say so when you open them.
 
+Contents: [Sketchbook and settings](#sketchbook-and-settings) · [Panels](#panels) · [Shortcuts](#shortcuts) · [Code helper](#code-helper) · [Wiring](#wiring) · [Code and wiring together](#code-and-wiring-together) · [Board settings](#board-settings) · [Building](#building) · [Debugger](#debugger) · [Circuits](#circuits) · [Libraries](#libraries) · [Serial, uploads and boards](#serial-uploads-and-boards) · [Limits](#limits)
+
 ## Sketchbook and settings
 
 | Variable | Default | Purpose |

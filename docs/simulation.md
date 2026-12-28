@@ -4,6 +4,8 @@ All simulation is offline. AVR boards work on every system, ESP32 on Linux x86-6
 only. A run checks firmware against models. It never proves electrical behavior,
 real timing or a working board.
 
+Contents: [What runs](#what-runs) · [Boards](#boards) · [Digital wiring](#digital-wiring) · [Serial](#serial) · [Circuit tab](#circuit-tab) · [Pin inspector and logic analyzer](#pin-inspector-and-logic-analyzer) · [Known model limits](#known-model-limits)
+
 ## What runs
 
 | Action | AVR | ESP32 |

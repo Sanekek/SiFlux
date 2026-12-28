@@ -7,21 +7,21 @@ everything. Windows and macOS lack a few features, see
 
 ## Map
 
-| Path | Contents |
-| --- | --- |
-| `src/` | Engine: `boards` (profiles and their families), `scoring` and `circuit` (verdicts), `design` (wiring), `live` (simulators, AVR debugger), `desktop` (API for the UI, `ports` for devices), `exercise` (repair sessions), `language` (code helper: clangd client), `library`, `process`, `platform` (files, locks, processes and build tools per system), `cli` |
-| `avr/` | AVR simulator, a library without dependencies. See [avr](docs/avr.md) before changing it |
-| `wires/` | Finds the ways of the wires in the wiring view, a library without dependencies |
-| `rust-ui/src/` | Desktop: `app`, `shell` (layout), `editor`, `canvas`, `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant`, `markdown` (assistant replies), `device`, `setup`, `licenses`, `tests` |
-| `tools/` | Pinned downloads, the ESP32 simulator installer, QEMU additions and the license texts |
-| `tests/` | Rust and Python tests, `recorded/` simulator traces |
-| `fixtures/` | Sample sketches and circuits |
-| `docs/` | One guide per area. Read only the one you need |
+| Path | Package | Contents and guide |
+| --- | --- | --- |
+| `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `scoring`, `circuit`, `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `exercise` ([cli](docs/cli.md)), `language`, `library`, `process`, `platform`, `cli` |
+| `avr/` | `siflux-avr` | Dependency-free AVR simulator ([avr](docs/avr.md)) |
+| `wires/` | `siflux-wires` | Dependency-free schematic wire router ([design](docs/design.md#wires)) |
+| `rust-ui/src/` | `siflux` | `app`, `shell`, `editor`, `canvas` ([design](docs/design.md)), `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant` ([assistant](docs/assistant.md)), `markdown`, `device` ([hardware](docs/hardware.md)), `setup` ([setup](docs/setup.md)), `licenses`, `tests` |
+| `tools/` | — | Pinned downloads, ESP32 simulator installer, QEMU additions, license texts |
+| `tests/` | — | Rust and Python tests, `recorded/` simulator traces |
+| `fixtures/` | — | Sample sketches and circuits |
+| `docs/` | — | One guide per area: [decisions](docs/decisions.md), [desktop](docs/desktop.md), [roadmap](docs/roadmap.md), [safety](docs/safety.md), [testing](docs/testing.md) |
 
 If `AGENTS.local.md` exists in the main checkout (the first path in
-`git worktree list`), read it before you start. It holds the preferences of the
-person you work for and decides how to plan, commit, open pull requests and
-report. It never overrides the checks or the safety rules below.
+`git worktree list`), read it before you start. It holds personal preferences
+for planning, committing, pull requests and reporting. It never overrides the
+checks or [safety rules](docs/safety.md).
 
 ## Working here
 
@@ -33,8 +33,13 @@ report. It never overrides the checks or the safety rules below.
 - Ask before using a physical device, sending prompts through someone's account
   or changing anything outside the repository. Nothing else needs approval.
 - Before adding a crate, check its license and that it builds on Rust 1.89. For
-  crates inside the program, `tools/licenses.py` refuses licenses that it does not know.
+  crates inside the program, `tools/licenses.py` refuses licenses it does not know.
 - Fix a failing check or say it fails. Never weaken it to get a pass.
+- For files over ~400 lines, search first to locate relevant lines and read
+  slices rather than whole files.
+- `.ignore` excludes licenses, `Cargo.lock`, `docs/bench-log.md`, ELF binaries,
+  recorded traces, testdata and provider assets from default search. Read them
+  by path when needed.
 
 ## Branches and pull requests
 
@@ -50,32 +55,29 @@ report. It never overrides the checks or the safety rules below.
 
 ## Checks
 
+During iteration, run quiet targeted checks (packages: `embedded-lab`, `siflux`,
+`siflux-avr`, `siflux-wires`):
+
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets --offline -- -D warnings
-cargo test --workspace --offline
+cargo test -q -p <pkg> --offline -- <filter>
+cargo clippy -q -p <pkg> --all-targets --offline -- -D warnings
 ```
 
-| After changing | Also run |
-| --- | --- |
-| Builds, simulators, scoring | `python3 tests/simulator.py avr` (1 min), `esp8266` (1 min) or `esp32` (25 min, less in parts). They take a name filter, for example `avr boards::nano_old` for one board |
-| Code helper | `python3 tests/simulator.py code` (1 min, needs the ESP32 and ESP8266 tools and the code helper) |
-| `avr/` | `python3 tests/avr.py` (30 s, needs the [simavr source](docs/avr.md#how-it-is-checked), takes a name filter) |
-| `wires/` | `cargo test -p siflux routing_report -- --ignored --nocapture` before and after (10 s). It scores the wires of 36 circuits and draws them if you [give it a folder](docs/design.md#wires) |
-| Tidying up (`canvas/neat.rs`) | `cargo test --release -p siflux tidy_report -- --ignored --nocapture` before and after (10 s). It compares 36 circuits, see [design](docs/design.md#places-of-parts) |
-| Guidance for assistants | [`placement_circuits`](docs/assistant.md#placing-parts) before and after. It uses an account, so ask first |
-| Repair sessions or the CLI | `cargo build --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
-| Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and, on Linux, `installs_for_esp32` (1.4 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
-| Added boards | `SIFLUX_TOOLS=/folder/with/compiler cargo test -p siflux adds_boards_from_the_web -- --ignored` (2 min, downloads 110 MB). `SIFLUX_LINK` and `SIFLUX_BOARD` try others |
-| API keys (`assistant/keys/`) | `python3 tests/key_store.py` (Linux, needs GNOME Keyring). It uses a private keyring, never yours |
-| ESP32 simulator installer | `python3 tests/esp32_installer.py` |
-| `Cargo.lock` | `cargo fetch --locked`, then `python3 tools/licenses.py`. It updates the license texts |
-| Docs | `python3 tools/check_docs.py`. A test compares `docs/boards.md` with the profiles |
+`cargo test -q` already forwards `-q` to the test binary; do not pass `-- -q`.
 
-`simulator.py` runs real compilers and simulators on a disposable copy of the
-installed tools, so it is always safe. `--part 1/3` runs a third of the tests; CI
-shares them between machines that way. Other ignored tests name what they need:
-`host` (a local program), `network`, `benchmark` or `account` (ask first).
+Before finishing, run the full workspace checks:
+
+```sh
+cargo fmt --all
+cargo clippy -q --workspace --all-targets --offline -- -D warnings
+cargo test -q --workspace --offline
+```
+
+After changing builds, simulators, code helper, `avr/`, `wires/`,
+`canvas/neat.rs`, assistant placement guidance, repair/CLI, compiler setup,
+added boards, API keys, ESP32 installer, `Cargo.lock` or docs, also run the
+matching check in [docs/testing.md](docs/testing.md) (docs:
+`python3 tools/check_docs.py`).
 
 ## Code
 
@@ -90,54 +92,21 @@ shares them between machines that way. Other ignored tests name what they need:
 - Test failures too, including spaces, Unicode, CRLF and permission errors.
 - UI changes follow [design](docs/design.md) and `rust-ui/src/theme.rs`.
 
-## Safety the product guarantees
+## Safety
 
-These protect users and their hardware. Keep them.
+These protect users and their hardware. Read [docs/safety.md](docs/safety.md)
+before changing project trust, builds, sandboxing, uploads, serial ports,
+assistants, MCP, exports, secrets or electrical claims.
 
-- Opening a project only parses data. Projects opened from elsewhere, changed by
-  other programs, or containing libraries with suspicious include paths need the
-  user's trust before building.
-- Reject path traversal, links that escape and swapped paths. Use argument
-  arrays, private staging and process groups that die with the parent.
-- Assistants and MCP clients can edit only the open project. The user sees every
-  edit and can undo it, and nothing is saved.
-- Projects created in SiFlux and projects the user has trusted can be built and
-  simulated by the user and their assistant. Edits made inside SiFlux, libraries
-  added in SiFlux (unless include-path warnings fire) and switching boards keep
-  that trust. Opening an untrusted project or changes from other programs ask again.
-- The user can let external apps build what was made in SiFlux since it started without
-  that question. This is off by default. A project that was opened, changed by another
-  program, or has unreviewed library include warnings still needs the user's trust.
-- They see the results: compiler messages, serial output and circuit values.
-  Passwords, keys and host paths are hidden first.
-- The user sees each build and run, and can stop it at any time. The chat stops by
-  itself when the assistant gets the same result again and again. The user can also
-  set a limit on tries.
-- On Linux, these builds can read only the project, its libraries and the tools. Where
-  a system can't limit that, the trust window says so.
-- They get no shell, files outside the project or network listeners.
-- Provider sign-in stays in the official clients. Never read credentials.
-- Never open, reset or flash a port without approval from the person at the desktop.
-  An approval counts once, unless they allow more. On doubt or disconnect stop. Never
-  retry. One exception: an upload approval for a board with built-in USB covers its
-  restart. The upload may go on once, only with the expected device on the same USB port
-  within 5 seconds.
-- They can allow an assistant to upload the open project to one board. The assistant in
-  the chat and each connection of an external app need their own permission. This is off
-  by default, and only they can turn it on. It ends when the board disconnects or looks
-  different, an upload fails, the app disconnects, another project or board type is
-  chosen, or SiFlux closes.
-- They can also let every external app upload without a question. This is off by default too,
-  and stays on until they turn it off. It covers only the board that they chose in the
-  toolbar. SiFlux asks again after an upload failed or was stopped, and if it could not
-  check every state of the circuit.
-- The assistant can then upload only what was just built from the project. If the board
-  has a simulator, the program must have run there without an error. The circuit check
-  must show no exceeded limit.
-- After an upload it can read what the board prints. Other assistants don't get that. It
-  never sends anything to the board, picks a port or erases the chip.
-- The user sees each upload and can turn this off at any time.
-- Keep secrets and host paths out of exports and of all messages that SiFlux writes.
-  Hide passwords and keys in what users send to assistants, unless they turned that
-  off, but block nothing.
+- Untrusted or externally changed projects need trust before building; use
+  argument arrays, private staging, process groups, Landlock on Linux and no
+  shell, outside files or network listeners.
+- Assistants and MCP clients edit only the open project, visibly and undoably,
+  never saved; builds/runs are visible and stoppable; never read credentials.
+- Never open, reset or flash a port without desktop approval (one-time unless
+  allowed, stop on doubt/disconnect, never retry except one 5 s built-in USB
+  restart); assistant uploads require explicit off-by-default permission and
+  clean build/sim/circuit.
+- Hide secrets and host paths in results, exports and SiFlux messages; hide
+  passwords and keys sent to assistants unless turned off, without blocking.
 - Never claim electrical behavior from logs, exit codes, uploads or simulation.

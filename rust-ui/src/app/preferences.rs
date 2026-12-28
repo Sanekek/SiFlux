@@ -72,6 +72,9 @@ pub struct Preferences {
     /// Assistants get stars instead of passwords and keys.
     #[serde(default = "enabled")]
     hides_secrets: bool,
+    /// Keep the collapsible Thinking section after an assistant reply finishes.
+    #[serde(default)]
+    keep_thinking: bool,
     #[serde(default)]
     code: CodePrefs,
 }
@@ -101,6 +104,7 @@ impl Default for CodePrefs {
 pub struct Choices {
     pub ai: bool,
     pub save_chats: bool,
+    pub keep_thinking: bool,
     pub hides_secrets: bool,
     pub calculates: bool,
     pub auto: bool,
@@ -114,6 +118,7 @@ impl App {
         Choices {
             ai: !self.ai_disabled,
             save_chats: self.save_chats,
+            keep_thinking: self.agent.keep_thinking,
             hides_secrets: self.agent.hides_secrets(),
             calculates: self.agent.calculates(),
             auto: self.agent.auto.on,
@@ -124,9 +129,20 @@ impl App {
     }
 
     fn set_choices(&mut self, choices: Choices) {
-        let Choices { ai, save_chats, hides_secrets, calculates, auto, helper, confirm_hardware, dev } = choices;
+        let Choices {
+            ai,
+            save_chats,
+            keep_thinking,
+            hides_secrets,
+            calculates,
+            auto,
+            helper,
+            confirm_hardware,
+            dev,
+        } = choices;
         (self.ai_disabled, self.save_chats, self.confirm_hardware, self.dev) =
             (!ai, save_chats, confirm_hardware, dev);
+        self.agent.keep_thinking = keep_thinking;
         self.agent.set_hides_secrets(hides_secrets);
         self.agent.set_calculates(calculates);
         (self.agent.auto.on, self.language.enabled) = (auto, helper);
@@ -165,6 +181,7 @@ impl App {
         if self.ai_disabled {
             self.agent.reset();
             self.agent.usage.reset();
+            self.panes.close_thoughts();
             self.panes.reset_draft();
         }
     }
@@ -203,6 +220,7 @@ impl App {
             save_chats: self.save_chats,
             calculates: self.agent.calculates(),
             hides_secrets: self.agent.hides_secrets(),
+            keep_thinking: self.agent.keep_thinking,
             on_board: self.on_board,
             highlight: self.canvas.highlight,
             code: CodePrefs {
@@ -246,6 +264,7 @@ impl App {
         self.confirm_hardware = prefs.confirm_hardware;
         (self.bridge.enabled, self.bridge.rules) = (prefs.bridge, prefs.apps);
         self.save_chats = prefs.save_chats;
+        self.agent.keep_thinking = prefs.keep_thinking;
         self.agent.set_calculates(prefs.calculates);
         self.agent.set_hides_secrets(prefs.hides_secrets);
         self.on_board = prefs.on_board;

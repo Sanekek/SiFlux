@@ -1,6 +1,6 @@
 //! Claude Code, run without tools, settings or saved sessions.
 use super::*;
-use crate::assistant::provider::LEVELS;
+use crate::assistant::{provider::EFFORTS, stream::SummaryStream};
 
 pub const LOCATION: &str = "/usr/lib/claude-code/claude";
 /// Used until the installed client has listed its models.
@@ -8,6 +8,8 @@ pub const DEFAULT: &str = "Claude Code default";
 pub const MODELS: &[&str] = &["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5"];
 /// Oldest release whose restriction flags were checked against its help.
 const MINIMUM: [u64; 3] = [2, 1, 353];
+/// Event stream bound for a turn with `--include-partial-messages`.
+const STREAM: u64 = 16 * 1024 * 1024;
 const NAME: &str = "Claude Code";
 const SYSTEM: &str = "You answer inside the SiFlux embedded development app. Follow the user message \
     exactly and return your answer only through the structured output.";
@@ -72,7 +74,7 @@ fn restrict(cmd: &mut Command) {
 
 pub(super) fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&str>, calculate: bool) {
     restrict(cmd);
-    cmd.args(["--json-schema", &api::reply(calculate).to_string()]).args([
+    cmd.arg("--include-partial-messages").args(["--json-schema", &api::reply(calculate).to_string()]).args([
         "--max-turns",
         "4",
         "--system-prompt",
@@ -194,7 +196,7 @@ fn parse_models(list: &Value) -> Result<Vec<Model>> {
     // With nonessential traffic off the client lists only its aliases, but still accepts full names.
     for id in MODELS.iter().filter(|id| id.starts_with("claude-")) {
         if models.iter().all(|m| m.id != **id) {
-            models.push(Model::from(*id).with_efforts(LEVELS));
+            models.push(Model::from(*id).with_efforts(EFFORTS));
         }
     }
     Ok(models)
@@ -203,17 +205,88 @@ fn parse_models(list: &Value) -> Result<Vec<Model>> {
 /// Only the final result's structured output may supply a reply.
 pub(super) fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
     let mut result = None;
-    events(output, NAME, |event| {
+    let mut structured_block: Option<u64> = None;
+    let mut stream = SummaryStream::new();
+    let mut saw_stream_event = false;
+    let mut saw_thinking_delta = false;
+    let mut writing_changes = false;
+    events_bounded(output, NAME, STREAM, |event| {
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => report(Progress::Stage("Session started")),
-            Some("system") if event["subtype"] == "api_retry" => report(Progress::Stage("Retrying")),
+            Some("system") if event["subtype"] == "api_retry" => {
+                structured_block = None;
+                stream.reset();
+                saw_stream_event = false;
+                saw_thinking_delta = false;
+                writing_changes = false;
+                report(Progress::ResetStream);
+                report(Progress::Stage("Retrying"));
+            }
+            Some("stream_event") => {
+                saw_stream_event = true;
+                let inner = &event["event"];
+                match inner["type"].as_str() {
+                    Some("message_start") => {
+                        structured_block = None;
+                        saw_thinking_delta = false;
+                    }
+                    Some("content_block_start") => match inner["content_block"]["type"].as_str() {
+                        Some("thinking" | "redacted_thinking") => report(Progress::Stage("Thinking")),
+                        Some("tool_use") if inner["content_block"]["name"] == "StructuredOutput" => {
+                            structured_block = inner["index"].as_u64();
+                            stream.reset();
+                            writing_changes = false;
+                            report(Progress::ResetReply);
+                            report(Progress::Stage("Writing reply"));
+                        }
+                        _ => {}
+                    },
+                    Some("content_block_delta") => match inner["delta"]["type"].as_str() {
+                        Some("thinking_delta") => {
+                            if let Some(text) = inner["delta"]["thinking"].as_str().filter(|t| !t.is_empty()) {
+                                saw_thinking_delta = true;
+                                report(Progress::Stage("Thinking"));
+                                report(Progress::Thinking(text));
+                            }
+                        }
+                        Some("input_json_delta")
+                            if structured_block.is_some() && inner["index"].as_u64() == structured_block =>
+                        {
+                            if let Some(partial) =
+                                inner["delta"]["partial_json"].as_str().filter(|t| !t.is_empty())
+                            {
+                                stream.push(partial, |reply| report(Progress::Reply(reply)));
+                                if !writing_changes && stream.writing_changes() {
+                                    writing_changes = true;
+                                    report(Progress::Stage("Writing changes"));
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    Some("content_block_stop") if inner["index"].as_u64() == structured_block => {
+                        structured_block = None;
+                    }
+                    _ => {}
+                }
+            }
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
-                    report(Progress::Stage(match block["type"].as_str() {
-                        Some("thinking") => "Thinking",
-                        Some("tool_use") => "Reply received",
-                        _ => "Writing reply",
-                    }));
+                    match block["type"].as_str() {
+                        Some("thinking") => {
+                            if !saw_stream_event {
+                                report(Progress::Stage("Thinking"));
+                            }
+                            if !saw_thinking_delta
+                                && let Some(text) = block["thinking"].as_str().filter(|t| !t.is_empty())
+                            {
+                                report(Progress::Thinking(text));
+                            }
+                        }
+                        Some("tool_use") => report(Progress::Stage("Reply received")),
+                        _ if !saw_stream_event => report(Progress::Stage("Writing reply")),
+                        _ => {}
+                    }
                 }
             }
             Some("result") => {
@@ -303,7 +376,14 @@ mod tests {
         {
             assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
         }
-        for flag in ["--strict-mcp-config", "--restricted", "--safe-mode", "--no-session-persistence", "-p"] {
+        for flag in [
+            "--include-partial-messages",
+            "--strict-mcp-config",
+            "--restricted",
+            "--safe-mode",
+            "--no-session-persistence",
+            "-p",
+        ] {
             assert!(args.contains(&flag), "{flag}");
         }
         let schema = args[args.iter().position(|a| *a == "--json-schema").unwrap() + 1];
@@ -337,8 +417,79 @@ mod tests {
         for bad in ["", "{\"type\":\"system\"}\n", "not json\n"] {
             assert!(read_turn(bad.as_bytes(), &|_| {}).is_err());
         }
-        let flood = format!("{}\n", " ".repeat(EVENTS as usize + 1));
-        assert!(read_turn(flood.as_bytes(), &|_| {}).unwrap_err().to_string().contains("4 MiB"));
+        let flood = format!("{}\n", " ".repeat(STREAM as usize + 1));
+        assert!(read_turn(flood.as_bytes(), &|_| {}).unwrap_err().to_string().contains("16 MiB"));
+    }
+
+    #[test]
+    fn claude_code_streams_partial_thinking_and_structured_summary() {
+        let stream = concat!(
+            r#"{"type":"system","subtype":"init"}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Checking "}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"pins"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"StructuredOutput"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"summary\":\"All "}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"good!\"}"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_stop","index":1}}"#,
+            "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"All good!"}}"#,
+            "\n",
+        );
+        let thinking = Mutex::new(String::new());
+        let reply = Mutex::new(String::new());
+        let out = read_turn(stream.as_bytes(), &|event| match event {
+            Progress::Thinking(t) => thinking.lock().unwrap().push_str(t),
+            Progress::Reply(r) => reply.lock().unwrap().push_str(r),
+            Progress::ResetReply => reply.lock().unwrap().clear(),
+            _ => {}
+        })
+        .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), r#"{"summary":"All good!"}"#);
+        assert_eq!(thinking.into_inner().unwrap(), "Checking pins");
+        assert_eq!(reply.into_inner().unwrap(), "All good!");
+
+        // api_retry resets prior partial thinking and reply so retried output never concatenates.
+        let retried = concat!(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"stale"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"StructuredOutput"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"summary\":\"stale"}}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"api_retry"}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"fresh"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"StructuredOutput"}}}"#,
+            "\n",
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"summary\":\"ok\"}"}}}"#,
+            "\n",
+            r#"{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"ok"}}"#,
+            "\n",
+        );
+        let thinking = Mutex::new(String::new());
+        let reply = Mutex::new(String::new());
+        read_turn(retried.as_bytes(), &|event| match event {
+            Progress::Thinking(t) => thinking.lock().unwrap().push_str(t),
+            Progress::Reply(r) => reply.lock().unwrap().push_str(r),
+            Progress::ResetReply => reply.lock().unwrap().clear(),
+            Progress::ResetStream => {
+                thinking.lock().unwrap().clear();
+                reply.lock().unwrap().clear();
+            }
+            _ => {}
+        })
+        .unwrap();
+        assert_eq!(thinking.into_inner().unwrap(), "fresh");
+        assert_eq!(reply.into_inner().unwrap(), "ok");
     }
 
     #[test]
@@ -422,8 +573,9 @@ mod tests {
         let (seen, result) = {
             let seen = Mutex::new(Vec::new());
             let result = request("Say hello in summary. Make no edits.", None, None, false, &stop, &|event| {
-                let (Progress::Stage(text) | Progress::Commentary(text)) = event;
-                seen.lock().unwrap().push(text.to_owned());
+                if let Progress::Stage(text) | Progress::Commentary(text) = event {
+                    seen.lock().unwrap().push(text.to_owned());
+                }
             });
             (seen.into_inner().unwrap(), result.map_err(|e| e.to_string()))
         };

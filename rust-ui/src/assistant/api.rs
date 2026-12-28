@@ -1,9 +1,12 @@
 //! HTTP model APIs: Ollama and LM Studio on this machine, and the OpenAI,
 //! OpenRouter, Anthropic and Gemini APIs over TLS with the user's own API key. Each
-//! request streams exactly one structured reply; reasoning is never kept.
+//! request streams one structured reply along with any live thinking tokens.
 use crate::{
     Result,
-    assistant::provider::{LEVELS, Model, Progress, Report},
+    assistant::{
+        provider::{EFFORTS, Model, Progress, Report},
+        stream::ReplyStream,
+    },
     http::{self, Budget, Host},
 };
 use serde_json::{Value, json};
@@ -17,6 +20,10 @@ use zeroize::Zeroizing;
 const REPLY: usize = 262144;
 const STREAM: u64 = 16 * 1024 * 1024;
 const MODELS: usize = 500;
+/// Cap per-model `/api/show` probes for Ollama so huge local catalogs stay fast.
+const SHOW_PROBES: usize = 48;
+const SHOW_BUDGET: Budget =
+    Budget { connect: Duration::from_secs(1), idle: Duration::from_secs(2), total: Duration::from_secs(3) };
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// Models documented with server-side refusal fallbacks (`fallbacks: "default"`).
 const FALLBACKS: &[&str] = &[
@@ -246,7 +253,45 @@ fn gemini_text(id: &str) -> bool {
 fn anthropic_efforts(model: &Value) -> Vec<&'static str> {
     let effort = &model["capabilities"]["effort"];
     let offered = |level: &&str| effort["supported"] == true && effort[*level]["supported"] == true;
-    LEVELS.iter().copied().filter(offered).collect()
+    EFFORTS.iter().copied().filter(offered).collect()
+}
+
+/// Thinking levels and default reported by Ollama's `POST /api/show`.
+/// Supports both `thinking: { values, default }` (boolean toggles or named effort tiers)
+/// and older servers that only list `"thinking"` in `capabilities`.
+fn ollama_thinking(body: &[u8]) -> (Vec<&'static str>, Option<&'static str>) {
+    let Ok(data) = serde_json::from_slice::<Value>(body) else {
+        return (Vec::new(), None);
+    };
+    if let Some(values) = data["thinking"]["values"].as_array() {
+        let has_false = values.iter().any(|v| v == false);
+        let has_true = values.iter().any(|v| v == true);
+        let named: Vec<&'static str> =
+            EFFORTS.iter().copied().filter(|level| values.iter().any(|v| v.as_str() == Some(*level))).collect();
+        if !named.is_empty() {
+            let mut levels = Vec::with_capacity(named.len() + usize::from(has_false));
+            if has_false {
+                levels.push("off");
+            }
+            levels.extend(named);
+            let default = match &data["thinking"]["default"] {
+                Value::String(s) => levels.iter().copied().find(|&l| l == s.as_str()),
+                Value::Bool(false) if has_false => Some("off"),
+                _ => None,
+            };
+            return (levels, default);
+        }
+        if has_true {
+            let levels = if has_false { vec!["off", "on"] } else { vec!["on"] };
+            let default = if data["thinking"]["default"] == false && has_false { Some("off") } else { Some("on") };
+            return (levels, default);
+        }
+        return (Vec::new(), None);
+    }
+    if data["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("thinking"))) {
+        return (vec!["off", "on"], Some("on"));
+    }
+    (Vec::new(), None)
 }
 
 fn parse_models(api: Api, body: &[u8]) -> Option<Vec<Model>> {
@@ -294,7 +339,46 @@ pub fn models(api: Api, host: Host, key: Option<&str>, stop: &AtomicBool) -> Res
     if status != 200 {
         return Err(api.failure(status, &body).into());
     }
-    Ok(parse_models(api, &body).ok_or_else(|| format!("{} sent an invalid model list.", api.name()))?)
+    let mut models =
+        parse_models(api, &body).ok_or_else(|| format!("{} sent an invalid model list.", api.name()))?;
+    if api == Api::Ollama {
+        probe_ollama_thinking(host, &mut models, stop);
+    }
+    Ok(models)
+}
+
+/// Enriches detected Ollama models with thinking levels via `POST /api/show`.
+/// Failures are ignored so model detection still succeeds on older or busy servers.
+fn probe_ollama_thinking(host: Host, models: &mut [Model], stop: &AtomicBool) {
+    for model in models.iter_mut().take(SHOW_PROBES) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let Ok(payload) = serde_json::to_vec(&json!({"model": model.id})) else { continue };
+        let response = http::send(host, "POST", "/api/show", &[], Some(&payload), stop, SHOW_BUDGET);
+        match response {
+            Ok(mut res) if res.status == 200 => {
+                if let Ok(body) = http::read_all(&mut res.body, 1 << 20) {
+                    let (efforts, default) = ollama_thinking(&body);
+                    if !efforts.is_empty() {
+                        *model = model.clone().with_efforts(&efforts).with_default_effort(default);
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Takes a field out of the reply schema.
@@ -341,13 +425,20 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate
         "json_schema": {"name": "siflux_reply", "strict": true, "schema": schema}});
     match api {
         Api::Ollama => {
-            // Ollama truncates prompts beyond its default context window.
-            let tokens = prompt.len() / 3 + 8192;
+            // Ollama truncates prompts beyond its default context window. Leave extra headroom
+            // when thinking is active so reasoning tokens and the JSON reply both fit.
+            let headroom = if effort.is_some_and(|level| level != "off") { 16384 } else { 8192 };
+            let tokens = prompt.len() / 3 + headroom;
             let context = tokens.div_ceil(4096).saturating_mul(4096).clamp(8192, 131072);
-            // Reasoning models otherwise spend the reply budget before the JSON.
-            // Models without reasoning accept false; only true is rejected.
-            json!({"model": model, "messages": messages, "stream": true, "format": schema, "think": false,
-                   "options": {"temperature": 0, "num_ctx": context}})
+            let mut body = json!({"model": model, "messages": messages, "stream": true, "format": schema,
+                   "options": {"temperature": 0, "num_ctx": context}});
+            match effort {
+                Some("off") => body["think"] = json!(false),
+                Some("on") => body["think"] = json!(true),
+                Some(level) => body["think"] = json!(level),
+                None => {}
+            }
+            body
         }
         Api::LmStudio => json!({"model": model, "messages": messages, "stream": true, "temperature": 0,
             "response_format": openai_format}),
@@ -379,38 +470,83 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate
     }
 }
 
-/// Accumulates streamed text. Reasoning is never kept.
+/// Accumulates streamed text and forwards live thinking and reply summary chunks.
 struct Turn {
     name: &'static str,
     reply: String,
+    stream: ReplyStream,
     done: bool,
     generating: bool,
     thinking: bool,
+    writing_changes: bool,
 }
 
 impl Turn {
     fn new(api: Api) -> Self {
-        Self { name: api.name(), reply: String::new(), done: false, generating: false, thinking: false }
+        Self {
+            name: api.name(),
+            reply: String::new(),
+            stream: ReplyStream::new(),
+            done: false,
+            generating: false,
+            thinking: false,
+            writing_changes: false,
+        }
     }
 
     fn invalid(&self) -> String {
         format!("{} sent an invalid stream.", self.name)
     }
 
-    fn text(&mut self, content: Option<&str>, reasoning: bool, report: Report<'_>) -> Result<()> {
-        if reasoning && !self.thinking && !self.generating {
+    fn mark_thinking(&mut self, report: Report<'_>) {
+        if !self.thinking && !self.generating {
             self.thinking = true;
             report(Progress::Stage("Thinking"));
         }
+    }
+
+    fn text(&mut self, content: Option<&str>, thinking: Option<&str>, report: Report<'_>) -> Result<()> {
+        if let Some(thought) = thinking.filter(|t| !t.is_empty()) {
+            self.mark_thinking(report);
+            report(Progress::Thinking(thought));
+        }
         if let Some(text) = content.filter(|t| !t.is_empty()) {
-            if !self.generating {
-                self.generating = true;
-                report(Progress::Stage("Generating reply"));
-            }
             if self.reply.len() + text.len() > REPLY {
                 return Err("Reply exceeded 256 KiB. Ask for a smaller change.".into());
             }
             self.reply.push_str(text);
+            let mut saw_thought = false;
+            let mut saw_reply = false;
+            self.stream.push(
+                text,
+                |thought| {
+                    if !self.thinking && !self.generating && !saw_thought {
+                        saw_thought = true;
+                        report(Progress::Stage("Thinking"));
+                    }
+                    report(Progress::Thinking(thought));
+                },
+                |reply| {
+                    if !self.generating && !saw_reply {
+                        saw_reply = true;
+                        report(Progress::Stage("Generating reply"));
+                    }
+                    report(Progress::Reply(reply));
+                },
+            );
+            if saw_thought {
+                self.thinking = true;
+            }
+            if saw_reply || (!self.generating && self.stream.in_json()) {
+                if !self.generating && !saw_reply {
+                    report(Progress::Stage("Generating reply"));
+                }
+                self.generating = true;
+            }
+            if !self.writing_changes && self.stream.writing_changes() {
+                self.writing_changes = true;
+                report(Progress::Stage("Writing changes"));
+            }
         }
         Ok(())
     }
@@ -452,8 +588,7 @@ impl Turn {
             return self.error(line);
         }
         let message = &event["message"];
-        let thinking = message["thinking"].as_str().is_some_and(|t| !t.is_empty());
-        self.text(message["content"].as_str(), thinking, report)?;
+        self.text(message["content"].as_str(), message["thinking"].as_str(), report)?;
         if event["done"] == true {
             self.finish(event["done_reason"].as_str().unwrap_or("stop"))?;
         }
@@ -483,8 +618,10 @@ impl Turn {
         if delta["refusal"].as_str().is_some_and(|t| !t.is_empty()) {
             return self.finish("refusal");
         }
-        let reasoning =
-            ["reasoning", "reasoning_content"].iter().any(|k| delta[k].as_str().is_some_and(|t| !t.is_empty()));
+        let reasoning = delta["reasoning_content"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .or_else(|| delta["reasoning"].as_str().filter(|t| !t.is_empty()));
         self.text(delta["content"].as_str(), reasoning, report)?;
         if let Some(reason) = choice["finish_reason"].as_str() {
             self.finish(reason)?;
@@ -502,15 +639,22 @@ impl Turn {
                 // A server-side fallback model starts the reply again.
                 Some("fallback") => {
                     self.reply.clear();
+                    self.stream.reset();
                     self.generating = false;
+                    self.thinking = false;
+                    self.writing_changes = false;
+                    report(Progress::ResetStream);
                     report(Progress::Stage("Retrying with fallback model"));
                 }
-                Some("thinking" | "redacted_thinking") => self.text(None, true, report)?,
+                Some("thinking" | "redacted_thinking") => self.mark_thinking(report),
                 _ => {}
             },
             "content_block_delta" => match event["delta"]["type"].as_str() {
-                Some("text_delta") => self.text(event["delta"]["text"].as_str(), false, report)?,
-                Some("thinking_delta") => self.text(None, true, report)?,
+                Some("text_delta") => self.text(event["delta"]["text"].as_str(), None, report)?,
+                Some("thinking_delta") => {
+                    self.mark_thinking(report);
+                    self.text(None, event["delta"]["thinking"].as_str(), report)?;
+                }
                 _ => {}
             },
             "message_delta" => {
@@ -538,9 +682,13 @@ impl Turn {
                 ) => return self.finish("refusal"),
                 _ => return self.error(data.as_bytes()),
             },
-            "step.start" if event["step"]["type"] == "thought" => self.text(None, true, report)?,
+            "step.start" if event["step"]["type"] == "thought" => self.mark_thinking(report),
+            "step.delta" if event["delta"]["type"] == "thought_summary" => {
+                self.mark_thinking(report);
+                self.text(None, event["delta"]["content"]["text"].as_str(), report)?;
+            }
             "step.delta" if event["delta"]["type"] == "text" => {
-                self.text(event["delta"]["text"].as_str(), false, report)?;
+                self.text(event["delta"]["text"].as_str(), None, report)?;
             }
             "interaction.completed" => {
                 self.finish(event["interaction"]["status"].as_str().unwrap_or("no status"))?;
@@ -814,9 +962,15 @@ mod tests {
         let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000), true);
         assert_eq!((&ollama["model"], &ollama["stream"]), (&json!("smollm:135m"), &json!(true)));
         assert_eq!(ollama["format"], schema);
-        assert_eq!(ollama["think"], false);
+        assert!(ollama.get("think").is_none());
         assert_eq!(ollama["options"]["num_ctx"], 110592);
         assert_eq!(body(Api::Ollama, "m", None, "hi", true)["options"]["num_ctx"], 8192);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", true)["think"], false);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", true)["options"]["num_ctx"], 8192);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", true)["think"], true);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", true)["options"]["num_ctx"], 16384);
+        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", true)["think"], "high");
+        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", true)["options"]["num_ctx"], 16384);
         let lmstudio = body(Api::LmStudio, "qwen", None, "hi", true);
         assert_eq!(lmstudio["response_format"]["json_schema"]["schema"], schema);
         assert_eq!(lmstudio["messages"][0], json!({"role": "user", "content": "hi"}));
@@ -1019,7 +1173,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("declined"), "{error}");
-        assert!(Turn::new(Api::Ollama).text(Some(&"x".repeat(REPLY + 1)), false, &|_| {}).is_err());
+        assert!(Turn::new(Api::Ollama).text(Some(&"x".repeat(REPLY + 1)), None, &|_| {}).is_err());
         for reply in [
             ok(r#"{"message":{"content":"{}"},"done":false}"#),
             ok(r#"{"error":"model 'x' not found"}"#).replace("200 OK", "404 Not Found"),
@@ -1102,5 +1256,133 @@ mod tests {
         assert_eq!(unwrap_reply(" {\"a\":1} "), "{\"a\":1}");
         assert_eq!(unwrap_reply("<think>\nplan\n</think>\n```json\n{}\n```"), "{}");
         assert_eq!(unwrap_reply("```\n{}\n```"), "{}");
+    }
+
+    #[test]
+    fn ollama_thinking_parses_boolean_levels_and_capabilities() {
+        assert_eq!(
+            ollama_thinking(br#"{"thinking":{"values":[false,true],"default":true}}"#),
+            (vec!["off", "on"], Some("on"))
+        );
+        assert_eq!(
+            ollama_thinking(br#"{"thinking":{"values":[false,true],"default":false}}"#),
+            (vec!["off", "on"], Some("off"))
+        );
+        assert_eq!(
+            ollama_thinking(br#"{"thinking":{"values":["low","medium","high"],"default":"medium"}}"#),
+            (vec!["low", "medium", "high"], Some("medium"))
+        );
+        assert_eq!(
+            ollama_thinking(br#"{"thinking":{"values":[false,"low","high"],"default":"high"}}"#),
+            (vec!["off", "low", "high"], Some("high"))
+        );
+        assert_eq!(
+            ollama_thinking(br#"{"capabilities":["completion","thinking"]}"#),
+            (vec!["off", "on"], Some("on"))
+        );
+        assert_eq!(ollama_thinking(br#"{"capabilities":["completion"]}"#), (vec![], None));
+    }
+
+    #[test]
+    fn ollama_detection_probes_thinking_levels_from_show() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for response in [
+                ok(r#"{"models":[{"name":"gpt-oss:20b"},{"name":"qwen3:8b"},{"name":"smollm:135m"}]}"#),
+                ok(r#"{"thinking":{"values":["low","medium","high"],"default":"medium"}}"#),
+                ok(r#"{"capabilities":["completion","thinking"]}"#),
+                ok(r#"{"capabilities":["completion"]}"#),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let stop = AtomicBool::default();
+        let list = models(Api::Ollama, Host::Loopback(port), None, &stop).unwrap();
+        server.join().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, "gpt-oss:20b");
+        assert!(list[0].accepts("low") && list[0].accepts("high") && !list[0].accepts("off"));
+        assert_eq!(list[0].default_level(), Some("medium"));
+        assert_eq!(list[1].id, "qwen3:8b");
+        assert!(list[1].accepts("off") && list[1].accepts("on"));
+        assert_eq!(list[1].default_level(), Some("on"));
+        assert_eq!(list[2].id, "smollm:135m");
+        assert_eq!(list[2].default_level(), None);
+    }
+
+    #[test]
+    fn streams_emit_live_thinking_and_reply_summary_across_dialects() {
+        let collect = |api: Api, wire: String| {
+            let (port, server) = serve(wire);
+            let stop = AtomicBool::default();
+            let thinking = Mutex::new(String::new());
+            let reply = Mutex::new(String::new());
+            let out = chat(&request(api, port, Some("k"), "m"), &stop, &|event| match event {
+                Progress::Thinking(t) => thinking.lock().unwrap().push_str(t),
+                Progress::Reply(r) => reply.lock().unwrap().push_str(r),
+                Progress::ResetReply => reply.lock().unwrap().clear(),
+                Progress::ResetStream => {
+                    thinking.lock().unwrap().clear();
+                    reply.lock().unwrap().clear();
+                }
+                _ => {}
+            })
+            .unwrap();
+            server.join().unwrap();
+            (out, thinking.into_inner().unwrap(), reply.into_inner().unwrap())
+        };
+
+        // Ollama streams `message.thinking` and decoded `summary` from `message.content`.
+        let ollama_lines = [
+            r#"{"message":{"role":"assistant","content":"","thinking":"Plan "},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"","thinking":"step 2"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"{\"summary\":\"Hi "},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":"µ\"}"},"done":false}"#,
+            r#"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}"#,
+        ]
+        .join("\n")
+            + "\n";
+        let (_, thought, live) = collect(Api::Ollama, ok(&ollama_lines));
+        assert_eq!(thought, "Plan step 2");
+        assert_eq!(live, "Hi µ");
+
+        // Anthropic fallback resets previous partial thinking and reply cleanly.
+        let anth = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"old thought\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"summary\\\":\\\"old\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"fallback\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"new thought\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"summary\\\":\\\"fresh\\\"}\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (_, thought, live) = collect(Api::Anthropic, sse(anth));
+        assert_eq!(thought, "new thought");
+        assert_eq!(live, "fresh");
+
+        // Gemini streams `thought_summary` and `text`.
+        let gem = concat!(
+            "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"thought_summary\",\"content\":{\"type\":\"text\",\"text\":\"Checking pin\"}}}\n\n",
+            "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"text\",\"text\":\"{\\\"summary\\\":\\\"Done\\\"}\"}}\n\n",
+            "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}\n\n",
+        );
+        let (_, thought, live) = collect(Api::Gemini, sse(gem));
+        assert_eq!(thought, "Checking pin");
+        assert_eq!(live, "Done");
+
+        // OpenRouter empty reasoning_content must not shadow populated reasoning.
+        let or_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"reasoning\":\"from openrouter\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"summary\\\":\\\"Ok\\\"}\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let (_, thought, live) = collect(Api::OpenRouter, sse(or_sse));
+        assert_eq!(thought, "from openrouter");
+        assert_eq!(live, "Ok");
     }
 }

@@ -101,14 +101,19 @@ impl App {
             .messages
             .iter()
             .enumerate()
-            .map(|(index, (role, text))| Message {
-                role: role.clone(),
-                text: text.clone(),
-                commands: agent.commands.get(&index).cloned().unwrap_or_default(),
-                edited: agent.edits.contains_key(&index),
-                edit: agent.edits.get(&index).cloned().flatten(),
-                build: agent.builds.get(&index).cloned(),
-                chat_only: (role == "You").then(|| agent.chat_questions.contains(&index)),
+            .map(|(index, (role, text))| {
+                let thought = agent.thoughts.get(&index);
+                Message {
+                    role: role.clone(),
+                    text: text.clone(),
+                    commands: agent.commands.get(&index).cloned().unwrap_or_default(),
+                    edited: agent.edits.contains_key(&index),
+                    edit: agent.edits.get(&index).cloned().flatten(),
+                    build: agent.builds.get(&index).cloned(),
+                    chat_only: (role == "You").then(|| agent.chat_questions.contains(&index)),
+                    thinking: thought.map(|t| t.text.clone()),
+                    thinking_secs: thought.and_then(|t| t.seconds),
+                }
             })
             .collect();
         let folder = &self.chats.folder;
@@ -155,6 +160,7 @@ impl App {
         }
         let (header, messages) = self.book.chat(&self.chats.folder, id)?;
         self.panes.close_changes();
+        self.panes.close_thoughts();
         let agent = &mut self.agent;
         // Approvals and pending wiring never come back with a chat.
         agent.reset();
@@ -172,6 +178,9 @@ impl App {
             }
             if message.role == "You" && message.chat_only.unwrap_or(header.chat_only) {
                 agent.chat_questions.insert(index);
+            }
+            if let Some(thinking) = message.thinking.filter(|t| !t.trim().is_empty()) {
+                agent.thoughts.insert(index, super::Thought { text: thinking, seconds: message.thinking_secs });
             }
             agent.messages.push((message.role, message.text));
         }

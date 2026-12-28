@@ -1121,27 +1121,16 @@ fn paint_trash_icon(p: &Painter, center: Pos2, color: Color32) {
     p.line_segment([at(1.3, -1.), at(1.3, 3.2)], stroke);
 }
 
-pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
-    ui.add_space(10.);
-    if role == "You" {
-        Frame::new()
-            .inner_margin(Margin::symmetric(10, 8))
-            .corner_radius(3)
-            .fill(rgb(0x1f2125))
-            .stroke(Stroke::new(1_f32, rgb(0x2e3136)))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(Label::new(body).wrap().selectable(true));
-            });
-    } else {
-        let provider = Provider::ALL.iter().copied().find(|p| p.label() == role);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            if let Some(provider) = provider {
-                let (icon_rect, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
-                paint_provider_icon(ui.painter(), icon_rect.center(), 15., provider, true);
-            }
-            ui.label(RichText::new(role).size(12.).color(MUTED));
+pub fn chat_message_header(ui: &mut Ui, role: &str, copy_body: Option<&str>) {
+    let provider = Provider::ALL.iter().copied().find(|p| p.label() == role);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        if let Some(provider) = provider {
+            let (icon_rect, _) = ui.allocate_exact_size(vec2(15., 15.), Sense::hover());
+            paint_provider_icon(ui.painter(), icon_rect.center(), 15., provider, true);
+        }
+        ui.label(RichText::new(role).size(12.).color(MUTED));
+        if let Some(body) = copy_body {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (rect, copy) = ui.allocate_exact_size(vec2(28., 22.), Sense::click());
                 let copy = copy.on_hover_cursor(CursorIcon::PointingHand);
@@ -1164,7 +1153,24 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
                     ui.ctx().copy_text(body.to_owned());
                 }
             });
-        });
+        }
+    });
+}
+
+pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
+    ui.add_space(10.);
+    if role == "You" {
+        Frame::new()
+            .inner_margin(Margin::symmetric(10, 8))
+            .corner_radius(3)
+            .fill(rgb(0x1f2125))
+            .stroke(Stroke::new(1_f32, rgb(0x2e3136)))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(body).wrap().selectable(true));
+            });
+    } else {
+        chat_message_header(ui, role, Some(body));
         ui.add_space(2.);
         crate::markdown::show(ui, body, 13.);
     }

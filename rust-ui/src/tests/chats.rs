@@ -16,6 +16,8 @@ fn message(role: &str, text: &str) -> Message {
         edit: None,
         build: None,
         chat_only: None,
+        thinking: None,
+        thinking_secs: None,
     }
 }
 

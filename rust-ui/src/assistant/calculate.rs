@@ -179,10 +179,10 @@ pub fn converse(
     stop: &AtomicBool,
     steer: &AtomicBool,
     progress: Report<'_>,
-    mut request: impl FnMut(&str, bool) -> std::result::Result<String, String>,
+    mut request: impl FnMut(&str, bool, Report<'_>) -> std::result::Result<String, String>,
 ) -> std::result::Result<Turn, String> {
     let Some(Circuit { project, free, rounds, pins }) = circuit else {
-        return request(&prompt, false).map(Turn::Reply);
+        return request(&prompt, false, progress).map(Turn::Reply);
     };
     progress(Progress::Stage("Calculating circuit"));
     let now = project.graph.as_ref().and_then(|graph| report(graph, &[]).ok());
@@ -194,7 +194,7 @@ pub fn converse(
     let mut done = vec![];
     loop {
         let left = rounds - done.len();
-        let reply = request(&prompt, left > 0)?;
+        let reply = request(&prompt, left > 0, progress)?;
         let Some(asked) = asked(&reply).filter(|_| left > 0) else {
             if rounds == 0 {
                 return Ok(Turn::Reply(reply));
@@ -213,9 +213,14 @@ pub fn converse(
             }
             let task = start.rsplit_once('\n').and_then(|(_, data)| serde_json::from_str::<Value>(data).ok());
             let task = task.map(|mut data| data["request"].take()).unwrap_or_default();
+            let correction_progress = |event: Progress<'_>| match event {
+                // Keep the already-streamed main reply and thinking intact while correcting wiring.
+                Progress::Thinking(_) | Progress::Reply(_) | Progress::ResetReply | Progress::ResetStream => {}
+                other => progress(other),
+            };
             let reply = correct(&project, free, &task, reply, stop, |prompt| {
                 progress(Progress::Commentary("Correcting a mistake in the wiring"));
-                request(prompt, false)
+                request(prompt, false, &correction_progress)
             });
             return if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(Turn::Reply(reply)) };
         };
@@ -225,6 +230,7 @@ pub fn converse(
         if steer.load(Ordering::Relaxed) {
             return Ok(Turn::Steered);
         }
+        progress(Progress::ResetReply);
         progress(Progress::Stage("Calculating circuit"));
         // The assistant can correct a mistake in its next reply.
         let result = answer(&project, &asked, free).unwrap_or_else(|e| json!({"error":e.to_string()}));
@@ -324,10 +330,11 @@ mod tests {
             &AtomicBool::default(),
             &AtomicBool::default(),
             &|event| {
-                let (Progress::Stage(text) | Progress::Commentary(text)) = event;
-                *seen.lock().unwrap() += &format!("{text}\n");
+                if let Progress::Stage(text) | Progress::Commentary(text) = event {
+                    *seen.lock().unwrap() += &format!("{text}\n");
+                }
             },
-            |prompt, calculate| {
+            |prompt, calculate, _| {
                 let (guidance, data) = prompt.rsplit_once('\n').unwrap();
                 assert_eq!(guidance, "Guidance");
                 sent.borrow_mut().push((serde_json::from_str(data).unwrap(), calculate));
@@ -383,7 +390,7 @@ mod tests {
             &AtomicBool::default(),
             &steer,
             &|_| {},
-            |_, _| {
+            |_, _, _| {
                 requests += 1;
                 steer.store(true, Ordering::Relaxed);
                 Ok(question.to_string())
@@ -404,7 +411,7 @@ mod tests {
             &AtomicBool::default(),
             &steer,
             &|_| {},
-            |_, _| {
+            |_, _, _| {
                 requests += 1;
                 Ok(bad_wiring.to_string())
             },
@@ -424,7 +431,7 @@ mod tests {
             &AtomicBool::default(),
             &steer,
             &|_| {},
-            |_, _| {
+            |_, _, _| {
                 requests += 1;
                 Ok(valid.to_string())
             },

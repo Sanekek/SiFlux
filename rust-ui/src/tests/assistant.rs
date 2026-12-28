@@ -1469,3 +1469,103 @@ fn chat_links_open_copy_icon_is_muted_and_follow_ups_queue_while_busy() {
     assert!(paused_ui.contains("Paused"), "{paused_ui}");
     assert!(paused_ui.contains("Send"), "{paused_ui}");
 }
+
+#[test]
+fn live_streaming_thinking_cleanup_and_keep_thinking_preference() {
+    let (fixture, mut app, ctx) = desktop();
+    let answer = |summary: &str| {
+        json!({
+            "summary": summary,
+            "files": [],
+            "action": "none",
+            "contact": 0,
+            "parts": [],
+            "remove": [],
+            "disconnect": [],
+            "connect": [],
+            "commands": []
+        })
+        .to_string()
+    };
+
+    // 1. Live thinking starts expanded and live reply streams in, auto-collapsing thinking.
+    assert!(!app.agent.keep_thinking, "thinking is cleaned up after replies by default");
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    app.agent.scripted = Some(answer("Final streamed reply"));
+    app.agent.scripted_thinking = Some("Checking D13 resistor value".into());
+    app.agent.scripted_wait = Some(gate.clone());
+    app.send_agent("Check LED", ctx.clone()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.activity().is_none_or(|a| a.thinking.is_empty()) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let thinking_ui = labels(frame(&mut app, &ctx, vec![]));
+    assert!(thinking_ui.contains("Thinking"), "{thinking_ui}");
+    assert!(thinking_ui.contains("Checking D13 resistor value"), "{thinking_ui}");
+
+    // Once reply tokens start arriving, thinking auto-collapses and the reply appears live.
+    app.agent.push_progress(crate::assistant::provider::Progress::Reply("Partial live "));
+    let streaming_ui = labels(frame(&mut app, &ctx, vec![]));
+    assert!(streaming_ui.contains("Partial live"), "{streaming_ui}");
+    assert!(
+        !streaming_ui.contains("Checking D13 resistor value"),
+        "auto-collapsed once reply started: {streaming_ui}"
+    );
+
+    // Clicking the collapsed Thought header expands it again during streaming.
+    let header_rect = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find(|(text, ..)| text.starts_with("Thought"))
+        .expect("missing collapsed Thought header")
+        .1;
+    click(&mut app, &ctx, header_rect.center());
+    let expanded_live = labels(frame(&mut app, &ctx, vec![]));
+    assert!(expanded_live.contains("Checking D13 resistor value"), "{expanded_live}");
+
+    // Releasing the gate finishes the reply; with keep_thinking off, thinking is cleaned up.
+    gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.thoughts.is_empty(), "thinking should be cleaned up by default");
+    let finished_ui = labels(frame(&mut app, &ctx, vec![]));
+    assert!(finished_ui.contains("Final streamed reply"), "{finished_ui}");
+    assert!(!finished_ui.contains("Checking D13 resistor value"), "{finished_ui}");
+    assert!(!finished_ui.contains("Thought"), "{finished_ui}");
+
+    // 2. Enabling "Keep thinking after replies" in Preferences keeps the collapsible Thinking section.
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Assistant");
+    let toggle = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find(|(text, ..)| text == "Keep thinking after replies")
+        .expect("missing Keep thinking preference")
+        .1;
+    click(&mut app, &ctx, toggle.center());
+    close_window(&mut app, &ctx);
+    assert!(app.agent.keep_thinking);
+
+    app.agent.scripted = Some(answer("Kept reply"));
+    app.agent.scripted_thinking = Some("Detailed reasoning trace".into());
+    app.send_agent("Explain timer", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.thoughts.len(), 1);
+    // Collapsed by default on the finished reply, expandable on click.
+    let collapsed_done = labels(frame(&mut app, &ctx, vec![]));
+    assert!(collapsed_done.contains("Kept reply"), "{collapsed_done}");
+    assert!(collapsed_done.contains("Thought"), "{collapsed_done}");
+    assert!(!collapsed_done.contains("Detailed reasoning trace"), "{collapsed_done}");
+    let header_rect = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find(|(text, ..)| text.starts_with("Thought"))
+        .expect("missing Thought header")
+        .1;
+    click(&mut app, &ctx, header_rect.center());
+    let expanded_done = labels(frame(&mut app, &ctx, vec![]));
+    assert!(expanded_done.contains("Detailed reasoning trace"), "{expanded_done}");
+
+    // Reopening the saved chat restores kept thinking, and preferences persist across restarts.
+    let saved_id = app.agent.chat.as_ref().expect("chat saved").id;
+    app.agent.reset();
+    app.open_chat(saved_id).unwrap();
+    assert_eq!(app.agent.thoughts.len(), 1);
+    assert_eq!(app.agent.thoughts.values().next().unwrap().text, "Detailed reasoning trace");
+    drop(app);
+    assert!(fixture.app().agent.keep_thinking, "keep_thinking preference is persisted");
+}

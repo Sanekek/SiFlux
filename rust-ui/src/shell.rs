@@ -169,6 +169,10 @@ pub struct Panes {
     fun_starter: usize,
     /// The reply in the chat whose changes are unfolded.
     changes_open: Option<usize>,
+    /// Completed replies whose collapsible Thinking section is expanded.
+    thoughts_open: std::collections::BTreeSet<usize>,
+    /// Manual expand/collapse override for the currently streaming Thinking section.
+    live_thinking_open: Option<bool>,
     last_title: String,
     before_live: Option<(bool, usize)>,
 }
@@ -196,6 +200,8 @@ impl Default for Panes {
             slash_dismissed: None,
             fun_starter: seed % FUN_STARTERS.len(),
             changes_open: None,
+            thoughts_open: Default::default(),
+            live_thinking_open: None,
             last_title: String::new(),
             before_live: None,
         }
@@ -225,6 +231,13 @@ impl Panes {
     }
     pub fn close_changes(&mut self) {
         self.changes_open = None;
+    }
+    pub fn reset_live_thinking(&mut self) {
+        self.live_thinking_open = None;
+    }
+    pub fn close_thoughts(&mut self) {
+        self.thoughts_open.clear();
+        self.live_thinking_open = None;
     }
     /// Gives a file a tab that stays only if the user does more with it.
     pub fn visit(&mut self, name: &str) {

@@ -12,6 +12,7 @@ pub mod mcp;
 mod placement;
 pub mod provider;
 pub mod runs;
+pub mod stream;
 pub mod uploads;
 pub mod usage;
 
@@ -35,14 +36,25 @@ const CALCULATE: &str = r#"To answer what-if questions about the circuit, and be
 
 /// Prompts above this are refused; it is about the context window of current models.
 const MAX_PROMPT: usize = 1 << 20;
+/// Cap stored thinking text per turn so long reasoning traces stay bounded.
+const MAX_THINKING: usize = 64 * 1024;
+/// Cap live streamed reply text per turn (matches the 256 KiB reply bound).
+const MAX_LIVE_REPLY: usize = 256 * 1024;
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+/// Reasoning/thinking text kept with a completed reply when `keep_thinking` is enabled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thought {
+    pub text: String,
+    pub seconds: Option<u64>,
+}
 
 #[derive(Clone)]
 pub struct Activity {
@@ -50,14 +62,98 @@ pub struct Activity {
     pub scope: String,
     pub stage: &'static str,
     pub updates: Vec<String>,
+    pub thinking: String,
+    pub thinking_truncated: bool,
+    pub thinking_active: bool,
+    thinking_elapsed: Duration,
+    thinking_since: Option<Instant>,
+    thinking_gap: bool,
+    pub reply: String,
+    pub reply_started: bool,
 }
 
 impl Activity {
+    fn new(scope: String) -> Self {
+        Self {
+            started: Instant::now(),
+            scope,
+            stage: "Starting",
+            updates: Vec::new(),
+            thinking: String::new(),
+            thinking_truncated: false,
+            thinking_active: false,
+            thinking_elapsed: Duration::ZERO,
+            thinking_since: None,
+            thinking_gap: false,
+            reply: String::new(),
+            reply_started: false,
+        }
+    }
+
+    fn resume_thinking(&mut self) {
+        if self.thinking_since.is_none() {
+            self.thinking_since = Some(Instant::now());
+        }
+        self.thinking_active = true;
+    }
+
+    fn pause_thinking(&mut self) {
+        if let Some(since) = self.thinking_since.take() {
+            self.thinking_elapsed += since.elapsed();
+        }
+        self.thinking_active = false;
+        if !self.thinking.is_empty() {
+            self.thinking_gap = true;
+        }
+    }
+
+    fn append_thinking(&mut self, text: &str) {
+        if self.thinking_truncated || text.is_empty() {
+            return;
+        }
+        let room = MAX_THINKING.saturating_sub(self.thinking.len());
+        if text.len() <= room {
+            self.thinking.push_str(text);
+        } else {
+            let mut end = room;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.thinking.push_str(&text[..end]);
+            self.thinking.push_str("\n… (truncated)");
+            self.thinking_truncated = true;
+        }
+    }
+
+    pub fn thinking_elapsed(&self) -> Option<Duration> {
+        let active = self.thinking_since.map_or(Duration::ZERO, |t| t.elapsed());
+        let total = self.thinking_elapsed + active;
+        (!self.thinking.is_empty() || self.thinking_since.is_some() || !self.thinking_elapsed.is_zero())
+            .then_some(total)
+    }
+
     fn record(&mut self, event: Progress<'_>) {
         match event {
-            Progress::Stage(stage) => self.stage = stage,
+            Progress::Stage(stage) => {
+                self.stage = stage;
+                if stage == "Thinking" {
+                    self.resume_thinking();
+                } else if !matches!(
+                    stage,
+                    "Starting"
+                        | "Session started"
+                        | "Waiting for model"
+                        | "Waiting for Codex"
+                        | "Waiting for OpenCode"
+                        | "Waiting for GitHub Copilot"
+                        | "Waiting for Antigravity"
+                ) {
+                    self.pause_thinking();
+                }
+            }
             Progress::Commentary(text) => {
                 self.stage = "Preparing reply";
+                self.pause_thinking();
                 let text = text.trim();
                 if text.is_empty()
                     || text.len() > 1024
@@ -71,6 +167,55 @@ impl Activity {
                     self.updates.remove(0);
                 }
                 self.updates.push(text.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            Progress::Thinking(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                self.resume_thinking();
+                if self.thinking_gap {
+                    self.thinking_gap = false;
+                    if !self.thinking.ends_with("\n\n") && !text.starts_with('\n') {
+                        self.append_thinking("\n\n");
+                    }
+                }
+                self.append_thinking(text);
+            }
+            Progress::Reply(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                self.pause_thinking();
+                if !self.reply_started {
+                    self.reply_started = true;
+                    if matches!(self.stage, "Starting" | "Thinking") {
+                        self.stage = "Generating reply";
+                    }
+                }
+                let room = MAX_LIVE_REPLY.saturating_sub(self.reply.len());
+                if text.len() <= room {
+                    self.reply.push_str(text);
+                } else {
+                    let mut end = room;
+                    while end > 0 && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    self.reply.push_str(&text[..end]);
+                }
+            }
+            Progress::ResetReply => {
+                self.reply.clear();
+                self.reply_started = false;
+            }
+            Progress::ResetStream => {
+                self.thinking.clear();
+                self.thinking_truncated = false;
+                self.thinking_active = false;
+                self.thinking_elapsed = Duration::ZERO;
+                self.thinking_since = None;
+                self.thinking_gap = false;
+                self.reply.clear();
+                self.reply_started = false;
             }
         }
     }
@@ -107,6 +252,12 @@ pub struct Agent {
     /// Replies for tests, one per line and request.
     #[cfg(test)]
     pub scripted: Option<String>,
+    /// Optional thinking chunks emitted before the scripted reply in tests.
+    #[cfg(test)]
+    pub scripted_thinking: Option<String>,
+    /// Optional gate blocking the scripted worker until released by a test.
+    #[cfg(test)]
+    pub scripted_wait: Option<Arc<AtomicBool>>,
     pub provider: Provider,
     pub catalog: Catalog,
     pub keys: crate::assistant::keys::Keys,
@@ -127,9 +278,13 @@ pub struct Agent {
     pub chat_only: bool,
     /// Never sends another request to calculate what a reply asks for.
     single: bool,
+    /// Keep the collapsible Thinking section after a reply finishes.
+    pub keep_thinking: bool,
     /// Builds and simulations that start without a click.
     pub auto: runs::Auto,
     pub messages: Vec<(String, String)>,
+    /// Reasoning/thinking text kept for completed replies, by message index.
+    pub thoughts: std::collections::BTreeMap<usize, Thought>,
     /// Follow-up prompts queued while the assistant is busy.
     pub queued: Vec<String>,
     /// True after a stop or error so queued follow-ups wait for the user instead of auto-sending.
@@ -307,6 +462,14 @@ impl Agent {
         }
         Some(activity)
     }
+    #[cfg(test)]
+    pub fn push_progress(&self, event: Progress<'_>) {
+        if let Some(job) = &self.job
+            && let Ok(mut activity) = job.activity.lock()
+        {
+            activity.record(event);
+        }
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -452,6 +615,7 @@ impl Agent {
     pub fn reset(&mut self) {
         self.cancel();
         self.messages.clear();
+        self.thoughts.clear();
         self.queued.clear();
         self.queued_paused = false;
         self.steered_from = None;
@@ -779,16 +943,15 @@ impl App {
             let wiring = if self.project.graph.is_some() { " · wiring" } else { "" };
             format!("{} · {files}{wiring}", board.id)
         };
-        let activity = Arc::new(Mutex::new(Activity {
-            started: Instant::now(),
-            scope,
-            stage: "Starting",
-            updates: Vec::new(),
-        }));
+        let activity = Arc::new(Mutex::new(Activity::new(scope)));
         let progress = activity.clone();
         let provider = agent.provider;
         #[cfg(test)]
         let scripted = agent.scripted.take();
+        #[cfg(test)]
+        let scripted_thinking = agent.scripted_thinking.take();
+        #[cfg(test)]
+        let scripted_wait = agent.scripted_wait.take();
         let handle = thread::Builder::new().name("siflux-agent".into()).spawn(move || {
             let report = |event: Progress<'_>| {
                 if let Ok(mut activity) = progress.lock() {
@@ -796,15 +959,34 @@ impl App {
                 }
                 ctx.request_repaint();
             };
-            let send = |prompt: &str, calculate: bool| {
-                provider.request(prompt, &choice, calculate, &flag, &report).map_err(|e| e.to_string())
+            let send = |prompt: &str, calculate: bool, report: crate::assistant::provider::Report<'_>| {
+                provider.request(prompt, &choice, calculate, &flag, report).map_err(|e| e.to_string())
             };
             #[cfg(test)]
             let send = {
                 let _ = send;
                 let mut replies = scripted.iter().flat_map(|replies| replies.lines());
-                move |_: &str, _: bool| {
-                    replies.next().map(str::to_owned).ok_or_else(|| "No scripted response".to_string())
+                let mut thinking = scripted_thinking;
+                let wait = scripted_wait;
+                let flag = flag.clone();
+                move |_: &str, _: bool, report: crate::assistant::provider::Report<'_>| {
+                    if let Some(thought) = thinking.take().filter(|t| !t.is_empty()) {
+                        report(Progress::Stage("Thinking"));
+                        report(Progress::Thinking(&thought));
+                    }
+                    if let Some(gate) = &wait {
+                        while gate.load(Ordering::Relaxed) && !flag.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    if flag.load(Ordering::Relaxed) {
+                        return Err("Stopped".to_string());
+                    }
+                    let reply =
+                        replies.next().map(str::to_owned).ok_or_else(|| "No scripted response".to_string())?;
+                    let mut stream = stream::ReplyStream::new();
+                    stream.push(&reply, |t| report(Progress::Thinking(t)), |r| report(Progress::Reply(r)));
+                    Ok(reply)
                 }
             };
             let answer = calculate::converse(circuit, prompt, &flag, &steer_flag, &report, send);
@@ -832,6 +1014,7 @@ impl App {
         agent.status.clear();
         agent.build = None;
         self.panes.close_changes();
+        self.panes.reset_live_thinking();
         self.save_chat();
         Ok(())
     }
@@ -951,6 +1134,14 @@ impl App {
             let Some(job) = self.agent.job.take() else {
                 return;
             };
+            self.panes.reset_live_thinking();
+            let thought = job.activity.lock().ok().and_then(|activity| {
+                let text = activity.thinking.trim();
+                (!text.is_empty()).then(|| Thought {
+                    text: text.to_owned(),
+                    seconds: activity.thinking_elapsed().map(|d| d.as_secs()),
+                })
+            });
             let answer = job.handle.join();
             if self.ai_disabled {
                 return;
@@ -1020,6 +1211,12 @@ impl App {
                 self.agent.pause_queue();
             }
             if self.agent.messages.len() > before {
+                if self.agent.keep_thinking
+                    && let Some(thought) = thought
+                    && let Some(last) = self.agent.messages.len().checked_sub(1)
+                {
+                    self.agent.thoughts.insert(last, thought);
+                }
                 self.agent.steered_from = None;
                 self.save_chat();
                 if self.agent.has_pending_steer() && !self.ai_disabled {
@@ -1137,13 +1334,20 @@ mod tests {
     use crate::tests::named;
     #[test]
     fn progress_keeps_only_recent_public_updates() {
-        let mut activity =
-            Activity { started: Instant::now(), scope: String::new(), stage: "", updates: Vec::new() };
+        let mut activity = Activity::new(String::new());
         for text in ["one", "two", "three", "four", "four", "/home/user", "{}", "token: secret", &"x".repeat(1025)]
         {
             activity.record(Progress::Commentary(text));
         }
         assert_eq!(activity.updates, ["two", "three", "four"]);
+        activity.record(Progress::Stage("Thinking"));
+        activity.record(Progress::Thinking("Step 1"));
+        assert!(activity.thinking_active);
+        activity.record(Progress::Stage("Editing files"));
+        assert!(!activity.thinking_active);
+        activity.record(Progress::Thinking("Step 2"));
+        assert!(activity.thinking_active);
+        assert_eq!(activity.thinking, "Step 1\n\nStep 2");
     }
 
     #[test]
@@ -1348,7 +1552,7 @@ mod tests {
             &stop,
             &AtomicBool::default(),
             &|_| {},
-            |prompt, calculate| {
+            |prompt, calculate, report| {
                 requests += 1;
                 last = prompt.into();
                 let started = Instant::now();
@@ -1361,7 +1565,7 @@ mod tests {
                     prompt,
                     calculate,
                 };
-                let reply = api::chat(&request, &stop, &|_| {}).map_err(|e| e.to_string())?;
+                let reply = api::chat(&request, &stop, report).map_err(|e| e.to_string())?;
                 eprintln!("{model} request {requests}, {} bytes, {:?}: {reply}", prompt.len(), started.elapsed());
                 Ok(reply)
             },
@@ -1406,8 +1610,9 @@ mod tests {
             let prompt = agent.prompt(project, named("uno"), text, None, false).unwrap();
             let reply =
                 crate::assistant::clients::antigravity::request(&prompt, None, None, &slot, &stop, &|event| {
-                    let (Progress::Stage(text) | Progress::Commentary(text)) = event;
-                    eprintln!("  {text}");
+                    if let Progress::Stage(text) | Progress::Commentary(text) = event {
+                        eprintln!("  {text}");
+                    }
                 });
             let response = project.response(&reply.unwrap(), false, true).unwrap();
             eprintln!("action {} summary {:?}", response.action, response.summary);

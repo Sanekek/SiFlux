@@ -13,7 +13,7 @@ const WIDTH: f32 = 620.;
 const SIDE: f32 = 132.;
 const ROW: f32 = 53.;
 /// Every section fits, so the window keeps its size.
-const HEIGHT: f32 = 7. * ROW + 8.;
+const HEIGHT: f32 = 8. * ROW + 8.;
 const SECTIONS: [&str; 4] = ["Editor", "Assistant", "Boards", "Developer"];
 
 #[derive(Default)]
@@ -151,6 +151,15 @@ impl App {
             let hint = "As plain text in your SiFlux folder, never inside the project. Pinned chats stay longer. \
                 Turning this off leaves saved chats in place.";
             switch(ui, "Save chats", &kept, hint, &mut choices.save_chats);
+            let hint = "Off removes the collapsible Thinking section once a reply finishes. Live thinking \
+                still appears while the assistant is working.";
+            switch(
+                ui,
+                "Keep thinking after replies",
+                "Off cleans up thinking once the reply finishes.",
+                hint,
+                &mut choices.keep_thinking,
+            );
             let hint = "Sends stars instead and puts the real values back into replies. Without it, assistants \
                 and external apps get them as they are.";
             let hides = &mut choices.hides_secrets;

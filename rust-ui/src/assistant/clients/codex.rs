@@ -113,6 +113,7 @@ fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
     let mut reply = None;
     let mut started = false;
     let mut completed = false;
+    let mut saw_reasoning = false;
     let invalid = || {
         io::Error::other(
             "Incomplete or invalid Codex event stream. Check /usr/bin/codex login status and CLI compatibility.",
@@ -144,8 +145,18 @@ fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
             // Never treat pre-turn items as replies or progress.
             "item.completed" if !started && item["type"] == "error" => continue,
             "item.started" | "item.completed" | "turn.completed" if !started => return Err(invalid()),
-            "item.started" | "item.completed" if item["type"] == "reasoning" => {
-                report(Progress::Stage("Thinking"))
+            "item.started" if item["type"] == "reasoning" => {
+                report(Progress::Stage("Thinking"));
+            }
+            "item.completed" if item["type"] == "reasoning" => {
+                report(Progress::Stage("Thinking"));
+                if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
+                    if saw_reasoning {
+                        report(Progress::Thinking("\n\n"));
+                    }
+                    saw_reasoning = true;
+                    report(Progress::Thinking(text));
+                }
             }
             "item.completed" if item["type"] == "agent_message" => {
                 let text = item["text"].as_str().ok_or_else(invalid)?;
@@ -360,14 +371,15 @@ mod tests {
 "#;
         for events in [stream.to_owned(), stream.replace(r#""phase":"final_answer","#, "")] {
             let updates = std::sync::Mutex::new(Vec::new());
-            let reply = read_turn(events.as_bytes(), &|event| {
-                let text = match event {
-                    Progress::Stage(s) | Progress::Commentary(s) => s,
-                };
-                updates.lock().unwrap().push(text.to_owned());
+            let thoughts = std::sync::Mutex::new(String::new());
+            let reply = read_turn(events.as_bytes(), &|event| match event {
+                Progress::Stage(s) | Progress::Commentary(s) => updates.lock().unwrap().push(s.to_owned()),
+                Progress::Thinking(t) => thoughts.lock().unwrap().push_str(t),
+                _ => {}
             })
             .unwrap();
             assert_eq!(reply, r#"{"summary":"µ"}"#.as_bytes());
+            assert_eq!(thoughts.into_inner().unwrap(), "hidden");
             assert_eq!(
                 updates.into_inner().unwrap(),
                 ["Session started", "Waiting for Codex", "Thinking", "Checking pin assignments", "Reply received"]

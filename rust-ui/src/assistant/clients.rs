@@ -175,10 +175,11 @@ mod tests {
         assert!(reply.unwrap_err().to_string().contains("signed out"));
         // Listing models reads OpenCode's configuration and its public model catalog only.
         let models = opencode::models(&stop).unwrap();
-        assert!(models.iter().all(|m| m.contains('/')));
+        assert!(models.iter().all(|m| m.id.contains('/')));
         // An unknown provider fails inside OpenCode, after Landlock and flag parsing.
-        let error =
-            opencode::request("Say ok", "siflux-missing/none", false, &stop, &|_| {}).unwrap_err().to_string();
+        let error = opencode::request("Say ok", "siflux-missing/none", None, false, &stop, &|_| {})
+            .unwrap_err()
+            .to_string();
         assert!(!error.contains("Cannot start"), "{error}");
         if copilot::installed() {
             sandbox::workspace(|work| {

@@ -389,8 +389,9 @@ impl Provider {
                 of the shared files, and the Google account you signed in with there. Google's policies apply."
                 .into(),
             None if self == Self::OpenCode => "the installed OpenCode CLI, which may read a private copy of \
-                the shared files, and the provider behind the chosen model. OpenCode keeps the session in its \
-                own database, and free models may use it to improve the model."
+                the shared files, and the provider behind the chosen model. SiFlux deletes the temporary \
+                session afterwards unless it is stopped or times out; free models may use it to improve \
+                the model."
                 .into(),
             None if self == Self::Copilot => "the installed GitHub Copilot CLI and the GitHub account you signed \
                 in with there. GitHub's policies apply."
@@ -447,7 +448,9 @@ impl Provider {
                 Self::Antigravity => {
                     clients::antigravity::request(prompt, model, effort, &choice.session, stop, report)
                 }
-                Self::OpenCode => clients::opencode::request(prompt, &choice.name, calculate, stop, report),
+                Self::OpenCode => {
+                    clients::opencode::request(prompt, &choice.name, effort, calculate, stop, report)
+                }
                 Self::Copilot => clients::copilot::request(prompt, model, effort, calculate, stop, report),
                 _ => codex::request(prompt, model, effort, calculate, stop, report),
             };
@@ -465,7 +468,7 @@ impl Provider {
     }
 
     fn detect(self, key: Option<&Secret>, stop: &AtomicBool) -> Result<Vec<Model>> {
-        let names = match self.api() {
+        match self.api() {
             Some(api) => {
                 let mut models = api::models(api, api.host(), key.map(Secret::expose), stop)?;
                 if self == Self::Gemini {
@@ -477,15 +480,14 @@ impl Provider {
                         })
                         .collect();
                 }
-                return Ok(models);
+                Ok(models)
             }
-            None if self == Self::ClaudeCode => return clients::claude::models(stop),
-            None if self == Self::Antigravity => return clients::antigravity::models(stop),
-            None if self == Self::OpenCode => clients::opencode::models(stop)?,
-            None if self == Self::Copilot => return clients::copilot::models(stop),
-            None => return codex::models(stop),
-        };
-        Ok(names.into_iter().map(Model::from).collect())
+            None if self == Self::ClaudeCode => clients::claude::models(stop),
+            None if self == Self::Antigravity => clients::antigravity::models(stop),
+            None if self == Self::OpenCode => clients::opencode::models(stop),
+            None if self == Self::Copilot => clients::copilot::models(stop),
+            None => codex::models(stop),
+        }
     }
 }
 

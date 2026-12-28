@@ -18,8 +18,8 @@ wiring, and you can undo each change.
 - **Plot** what a sketch prints, then zoom, measure and copy it as CSV.
 - **Upload and monitor** over USB. Assistants only reach a board that you allow.
 - **Add libraries** per project from a folder, a `.zip` or Arduino's catalog.
-- **Get help** from Codex, Claude Code, Antigravity, OpenCode, a local model or
-  your own API key, or connect an MCP client.
+- **Get help** from Codex, Claude Code, Antigravity, OpenCode, GitHub Copilot,
+  a local model or your own API key, or connect an MCP client.
 
 SiFlux is in development. See the [roadmap](docs/roadmap.md) for what is
 verified.

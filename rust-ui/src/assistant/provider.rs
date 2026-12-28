@@ -51,6 +51,7 @@ pub enum Provider {
     ClaudeCode,
     Antigravity,
     OpenCode,
+    Copilot,
     Ollama,
     LmStudio,
     Anthropic,
@@ -151,6 +152,7 @@ impl Provider {
         Self::ClaudeCode,
         Self::Antigravity,
         Self::OpenCode,
+        Self::Copilot,
         Self::Ollama,
         Self::LmStudio,
         Self::Anthropic,
@@ -166,6 +168,7 @@ impl Provider {
             Self::ClaudeCode => "claude-code",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
+            Self::Copilot => "copilot",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
             Self::Anthropic => "anthropic",
@@ -181,6 +184,7 @@ impl Provider {
             Self::ClaudeCode => "Claude Code",
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
+            Self::Copilot => "GitHub Copilot",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
             Self::Anthropic => "Anthropic",
@@ -197,6 +201,7 @@ impl Provider {
             Self::ClaudeCode => include_bytes!("../../assets/providers/claude-code.png"),
             Self::Antigravity => include_bytes!("../../assets/providers/antigravity.png"),
             Self::OpenCode => include_bytes!("../../assets/providers/opencode.png"),
+            Self::Copilot => include_bytes!("../../assets/providers/copilot.png"),
             Self::Ollama => include_bytes!("../../assets/providers/ollama.png"),
             Self::LmStudio => include_bytes!("../../assets/providers/lmstudio.png"),
             Self::Anthropic => include_bytes!("../../assets/providers/anthropic.png"),
@@ -208,7 +213,9 @@ impl Provider {
 
     pub fn group(self) -> ProviderGroup {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => ProviderGroup::Cli,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode | Self::Copilot => {
+                ProviderGroup::Cli
+            }
             Self::Ollama | Self::LmStudio => ProviderGroup::Local,
             Self::Anthropic | Self::OpenAi | Self::Gemini | Self::OpenRouter => ProviderGroup::Api,
         }
@@ -220,7 +227,10 @@ impl Provider {
     pub fn display_model(raw: &str) -> String {
         let bare = raw.rsplit_once('/').map_or(raw, |(_, tail)| tail);
         let mapped = match bare {
-            codex::DEFAULT | clients::claude::DEFAULT | clients::antigravity::DEFAULT => Some("Default"),
+            codex::DEFAULT
+            | clients::claude::DEFAULT
+            | clients::antigravity::DEFAULT
+            | clients::copilot::DEFAULT => Some("Default"),
             "gpt-6.3-astra" => Some("Astra 6.3"),
             "gpt-6.2-sol" => Some("Sol 6.2"),
             "gpt-6.1-terra" => Some("Terra 6.1"),
@@ -295,7 +305,7 @@ impl Provider {
 
     pub fn api(self) -> Option<Api> {
         match self {
-            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode => None,
+            Self::Codex | Self::ClaudeCode | Self::Antigravity | Self::OpenCode | Self::Copilot => None,
             Self::Ollama => Some(Api::Ollama),
             Self::LmStudio => Some(Api::LmStudio),
             Self::Anthropic => Some(Api::Anthropic),
@@ -312,6 +322,7 @@ impl Provider {
             Self::ClaudeCode => Some(clients::claude::LOCATION),
             Self::Antigravity => Some(clients::antigravity::LOCATION),
             Self::OpenCode => Some(clients::opencode::LOCATION),
+            Self::Copilot => Some(clients::copilot::LOCATION),
             _ => None,
         }
     }
@@ -336,6 +347,7 @@ impl Provider {
             Self::ClaudeCode => clients::claude::installed(),
             Self::Antigravity => clients::antigravity::installed(),
             Self::OpenCode => clients::opencode::installed(),
+            Self::Copilot => clients::copilot::installed(),
             _ => true,
         }
     }
@@ -380,6 +392,9 @@ impl Provider {
                 the shared files, and the provider behind the chosen model. OpenCode keeps the session in its \
                 own database, and free models may use it to improve the model."
                 .into(),
+            None if self == Self::Copilot => "the installed GitHub Copilot CLI and the GitHub account you signed \
+                in with there. GitHub's policies apply."
+                .into(),
             None => "the official Codex CLI and your default Codex account".into(),
             Some(crate::http::Host::Loopback(port)) => format!(
                 "the {} server at 127.0.0.1:{port}. Its own settings decide where the model runs.",
@@ -404,6 +419,7 @@ impl Provider {
                 iter::once(Model::unnamed_default(codex::DEFAULT)).chain(models).collect()
             }
             Self::Antigravity => vec![Model::unnamed_default(clients::antigravity::DEFAULT)],
+            Self::Copilot => vec![Model::unnamed_default(clients::copilot::DEFAULT)],
             Self::ClaudeCode => {
                 let models = clients::claude::MODELS.iter().map(|&id| Model::from(id).with_efforts(LEVELS));
                 iter::once(Model::unnamed_default(clients::claude::DEFAULT)).chain(models).collect()
@@ -432,6 +448,7 @@ impl Provider {
                     clients::antigravity::request(prompt, model, effort, &choice.session, stop, report)
                 }
                 Self::OpenCode => clients::opencode::request(prompt, &choice.name, calculate, stop, report),
+                Self::Copilot => clients::copilot::request(prompt, model, effort, calculate, stop, report),
                 _ => codex::request(prompt, model, effort, calculate, stop, report),
             };
         };
@@ -465,6 +482,7 @@ impl Provider {
             None if self == Self::ClaudeCode => return clients::claude::models(stop),
             None if self == Self::Antigravity => return clients::antigravity::models(stop),
             None if self == Self::OpenCode => clients::opencode::models(stop)?,
+            None if self == Self::Copilot => return clients::copilot::models(stop),
             None => return codex::models(stop),
         };
         Ok(names.into_iter().map(Model::from).collect())
@@ -604,13 +622,14 @@ mod tests {
         let keyed = Provider::ALL.iter().filter(|p| p.needs_key()).map(|p| p.id()).collect::<Vec<_>>();
         assert_eq!(keyed, ["anthropic", "openai", "gemini", "openrouter"]);
         let clients = Provider::ALL.iter().filter(|p| p.client().is_some()).map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(clients, ["codex", "claude-code", "antigravity", "opencode"]);
+        assert_eq!(clients, ["codex", "claude-code", "antigravity", "opencode", "copilot"]);
         assert!(Provider::ALL.iter().filter(|p| p.client().is_none()).all(|p| p.installed()));
         assert_eq!(Provider::Codex.group(), ProviderGroup::Cli);
         assert_eq!(Provider::Ollama.group(), ProviderGroup::Local);
         assert_eq!(Provider::OpenRouter.group(), ProviderGroup::Api);
         assert_eq!(Provider::display_model("Codex default"), "Default");
         assert_eq!(Provider::display_model("Claude Code default"), "Default");
+        assert_eq!(Provider::display_model("GitHub Copilot default"), "Default");
         assert_eq!(Provider::display_model("gpt-6.3-astra"), "Astra 6.3");
         assert_eq!(Provider::display_model("openai/gpt-6.3-astra"), "Astra 6.3");
         assert_eq!(Provider::display_model("opus"), "Opus 5.6");

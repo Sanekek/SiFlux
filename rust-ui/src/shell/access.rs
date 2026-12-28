@@ -30,7 +30,7 @@ type BarButton<'a> = (&'a str, f32, &'a str);
 
 /// The icon of the company behind an app, by the name that the app gives itself.
 pub(crate) fn app_icon(name: &str) -> ChatIcon {
-    const KNOWN: [(&str, Provider); 8] = [
+    const KNOWN: [(&str, Provider); 10] = [
         ("claude code", Provider::ClaudeCode),
         ("claude", Provider::Anthropic),
         ("codex", Provider::Codex),
@@ -38,6 +38,8 @@ pub(crate) fn app_icon(name: &str) -> ChatIcon {
         ("gemini", Provider::Gemini),
         ("antigravity", Provider::Antigravity),
         ("opencode", Provider::OpenCode),
+        ("github copilot", Provider::Copilot),
+        ("copilot", Provider::Copilot),
         ("lm studio", Provider::LmStudio),
     ];
     let name = name.to_lowercase().replace(['-', '_'], " ");
@@ -229,6 +231,8 @@ mod tests {
         assert_eq!(provider("Claude Desktop"), Some(Provider::Anthropic));
         assert_eq!(provider("claude-code"), Some(Provider::ClaudeCode));
         assert_eq!(provider("codex-mcp-client"), Some(Provider::Codex));
+        assert_eq!(provider("GitHub Copilot"), Some(Provider::Copilot));
+        assert_eq!(provider("copilot-cli"), Some(Provider::Copilot));
         assert_eq!(provider("Cursor"), None);
         assert_eq!(provider("Not Claude"), None);
     }

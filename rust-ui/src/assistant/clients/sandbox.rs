@@ -12,8 +12,8 @@ use std::io::{self, Read};
 
 /// Finds `major.minor.patch` after an optional `v` in the first matching word.
 pub fn version_at_least(output: &str, minimum: [u64; 3]) -> bool {
-    output.split_whitespace().take(4).any(|word| {
-        let core = word.strip_prefix('v').unwrap_or(word);
+    output.split_whitespace().take(6).any(|word| {
+        let core = word.strip_prefix('v').unwrap_or(word).trim_end_matches('.');
         let core = core.split_once(['-', '+']).map_or(core, |(core, _)| core);
         let parts = core.split('.').collect::<Vec<_>>();
         if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())) {
@@ -64,5 +64,7 @@ mod tests {
             );
         }
         assert!(!version_at_least("2.6.3", [2, 6, 4]));
+        assert!(version_at_least("GitHub Copilot CLI 1.0.129.\nRun 'copilot update'", [1, 0, 129]));
+        assert!(!version_at_least("GitHub Copilot CLI 1.0.128.", [1, 0, 129]));
     }
 }

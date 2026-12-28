@@ -134,7 +134,7 @@ fn snapshots_carry_current_library_files() {
     edit(&mut project, "src/Servo.h", "#pragma once\nint changed;\n");
     let edited: Value = serde_json::from_slice(&project.snapshot(named("uno"), false).unwrap().bytes).unwrap();
     assert_eq!(edited["libraries"][0]["files"]["src/Servo.h"], "#pragma once\nint changed;\n");
-    assert!(!book.trusted(&project, named("uno")));
+    assert!(!book.trusted(&project));
 }
 
 #[test]

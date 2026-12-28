@@ -123,9 +123,11 @@ impl App {
     /// Does something that keeps the trust in the project.
     pub(crate) fn with_trust<T>(&mut self, edit: impl FnOnce(&mut Self) -> T) -> T {
         let unbroken = self.vouch.revision == self.libraries.revision;
+        let own = self.own;
         let result = edit(self);
         if unbroken {
             self.vouch.revision = self.libraries.revision;
+            self.own = own;
         }
         result
     }
@@ -133,14 +135,40 @@ impl App {
     pub(crate) fn vouch(&mut self) {
         self.vouch = Vouch::new(self.project.clone(), self.libraries.revision);
     }
-    /// Whether the user trusts this project on this board, as it is or as it was before edits here.
+    /// Whether this project's libraries have any include-path warnings that have not been explicitly trusted.
+    fn unreviewed_warnings(&self) -> bool {
+        let rev = self.libraries.revision;
+        let has_warnings = match self.libraries.warnings_cache.get() {
+            Some((cached, value)) if cached == rev => value,
+            _ => {
+                let value = self.project.has_library_warnings();
+                self.libraries.warnings_cache.set(Some((rev, value)));
+                value
+            }
+        };
+        if !has_warnings {
+            return false;
+        }
+        let reviewed = self.book.trusted(&self.project)
+            || self.vouch.revision == self.libraries.revision
+                && self.book.trusted(&self.vouch.base)
+                && self.vouch.base.libraries == self.project.libraries;
+        !reviewed
+    }
+    /// Whether the user explicitly trusted this project (or its base before edits inside SiFlux).
+    pub(crate) fn trusted_record(&self) -> bool {
+        !self.unreviewed_warnings()
+            && (self.book.trusted(&self.project)
+                || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base))
+    }
+    /// Whether this project is trusted for builds and simulations: created in SiFlux or trusted by the user,
+    /// with only edits and libraries added inside SiFlux since, and no unreviewed library include warnings.
     pub(crate) fn trusts(&self) -> bool {
-        self.book.trusted(&self.project, self.board())
-            || self.vouch.revision == self.libraries.revision && self.book.trusted(&self.vouch.base, self.board())
+        !self.unreviewed_warnings() && (self.made_here() || self.trusted_record())
     }
     /// Whether something in this project is from elsewhere and the user never said that they trust it.
     pub(crate) fn foreign(&self) -> bool {
-        !self.trusts() && (self.saved || self.vouch.revision != self.libraries.revision)
+        !self.trusts()
     }
     /// Whether this project was made here since SiFlux started, and nothing in it is from elsewhere.
     pub(crate) fn made_here(&self) -> bool {
@@ -149,7 +177,7 @@ impl App {
     /// Remember trust for the project as it is now, if the user gave it.
     pub(crate) fn keep_trust(&mut self) {
         if self.trusts() {
-            let result = self.book.trust(&self.project, self.board());
+            let result = self.book.trust(&self.project);
             self.report(result);
             self.vouch();
         }
@@ -247,7 +275,6 @@ impl App {
     }
     /// Open the last project again, with what the user had not saved.
     pub(super) fn resume(&mut self, session: Option<Session>, draft: Option<Project>) -> Result<()> {
-        self.own &= draft.is_none() && session.is_none();
         let Some(draft) = draft else {
             let Some(session) = session else { return Ok(()) };
             let project = self.book.open(&session.project);

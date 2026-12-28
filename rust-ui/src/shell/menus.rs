@@ -284,7 +284,11 @@ impl App {
         separator(ui);
         if item(ui, "Forget project trust", "", idle) {
             match self.book.forget_trust(&self.project.name) {
-                Ok(()) => self.notice = "Project trust cleared".into(),
+                Ok(()) => {
+                    self.own = false;
+                    self.vouch();
+                    self.notice = "Project trust cleared".into();
+                }
                 Err(e) => self.notice = e.to_string(),
             }
         }

@@ -68,7 +68,7 @@ impl App {
             let client = client.to_owned();
             let hint = format!(
                 "Assistants can then build and simulate it by themselves. {} SiFlux asks again after changes from \
-                 another program, new libraries or another board.",
+                 another program.",
                 reach().0
             );
             let buttons = [("Trust", 73., hint.as_str()), ("Don’t trust", 102., "Nothing is built")];

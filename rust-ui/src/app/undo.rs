@@ -80,7 +80,7 @@ impl App {
         let library = self.project.libraries.remove(at);
         let tabs = self.close_tabs(|tab| crate::libraries::is_tab_of(tab, dir));
         let expanded = self.libraries.expanded.remove(dir);
-        self.edited();
+        self.edited_here();
         self.offer_undo(format!("Removed {}.", library.name), What::Library(library, expanded), tabs);
     }
 
@@ -150,7 +150,7 @@ impl App {
                 if *expanded {
                     self.libraries.expanded.insert(dir);
                 }
-                self.edited();
+                self.edited_here();
                 Ok(name)
             }
             What::Copy(name, _) => Ok(name.clone()),

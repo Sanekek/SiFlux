@@ -38,8 +38,9 @@ reply. Old exchanges are left out when the history no longer fits.
 The assistant sees whether its change works, and goes on until it does:
 
 1. It changes the project and asks for a build or a simulation.
-2. The first time, SiFlux asks whether you [trust the project](desktop.md#building).
-   After that it starts right away.
+2. In projects created in SiFlux or already [trusted](desktop.md#building), it
+   starts right away. In untrusted projects opened from elsewhere (or changed
+   outside SiFlux), SiFlux asks once first.
 3. A simulation runs for 10 seconds. The assistant gets the result in another
    request and answers with a fix or with what it saw.
 
@@ -419,7 +420,7 @@ the window.
 | Permission | Ask | Allow |
 | --- | --- | --- |
 | **Edit project** | You allow each app, until it disconnects or another project opens | Every app that connects can read and change the open project. Going back to **Ask** ends the access of all apps and what they run |
-| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made since SiFlux started builds without a question. SiFlux still asks about one that you opened, that another program changed, or that got a new library. It also asks if a library may read files outside of its folder, or if the system can’t [limit builds](desktop.md#building) |
+| **Build and simulate** | SiFlux asks before the first build of a project that you don't trust yet | A project that you made since SiFlux started builds without a question. SiFlux still asks about one that you opened, that another program changed, or that has a library with include-path warnings. It also asks if the system can’t [limit builds](desktop.md#building) |
 | **Upload to a board** | You allow each app, until you unplug the board | [Uploads](#uploads) start by themselves, on the board that you chose in the toolbar |
 
 With **Upload to a board** on **Allow**, SiFlux still simulates the program, checks the circuit

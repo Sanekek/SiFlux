@@ -192,13 +192,15 @@ that you used last.
 
 ## Building
 
-A build runs compilers and scripts on your computer, so SiFlux asks first. The
-window shows what it would build. **Build once** or **Run once** approves one
-request. **Trust and build** or **Trust and run** lasts: what you change
-yourself and what an [assistant](assistant.md#builds-and-simulations) changes keeps
-the trust, and assistants can then build and simulate without a click. Changes
-from other programs, new libraries and another board ask again. Only firmware
-enters the build, never `AGENTS.md`. External apps can build a new project
+Projects you create in SiFlux build and simulate right away. Opening a project
+from elsewhere, changes made by another program outside SiFlux, or adding a
+library with suspicious include paths asks for your trust first. **Build once**
+or **Run once** approves one request. **Trust and build** or **Trust and run**
+lasts: your edits, an [assistant's](assistant.md#builds-and-simulations) edits,
+libraries added in SiFlux (unless include-path warnings fire) and switching
+boards keep that trust, and assistants can then build and simulate without a
+click. Changes from other programs ask again. Only firmware enters the build,
+never `AGENTS.md`. External apps can build a new project
 [without the question](assistant.md#what-apps-may-do) if you allow that.
 
 On Linux (6.2 or newer, with Landlock) a build can read only the project, its

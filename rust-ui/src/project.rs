@@ -430,6 +430,12 @@ impl Project {
             warnings,
         })
     }
+    /// Whether any library in this project has include-path warnings that need review before building.
+    pub fn has_library_warnings(&self) -> bool {
+        self.libraries.iter().any(|l| {
+            l.files().is_some_and(|files| !embedded_lab::library::warnings(&libraries::plain(files)).is_empty())
+        })
+    }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, Edit)> {
         self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())
     }

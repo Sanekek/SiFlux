@@ -25,7 +25,7 @@ here.
 | Code editor | Our own view on egui, with our own colors and undo | The text field of egui slows down with long files and has no carets, folds or changes to review |
 | Code helper | clangd 23.1.0 as an optional download, with a small client of our own | It knows C++ better than anything we could write. LSP crates need async or cover far more |
 | Code helper's project | A private copy that joins the sketch like Arduino does | clangd cannot read `.ino` files, and it never sees settings in the user's folder |
-| Trust | Stays while the user and assistants edit. Other programs, new libraries and another board ask again | Asking after each edit taught people to click it away, and an assistant that sees its results fixes its mistakes itself |
+| Trust | Projects created in SiFlux are trusted automatically; edits, libraries added here (without include warnings) and board switches keep trust. Unknown projects and external changes ask | Asking on your own new sketches or routine library adds taught people to click trust away blindly |
 | Uploads by assistants | Allowed by the user for one connected board and one assistant or app. Unplugging or a failure ends that | It can then test on the real board without a question each time. After unplugging, another board or other wiring may be there |
 | Questions of external apps | Each one can be turned off, for all apps at once. All are on at first | Apps choose their own names, so a list of trusted ones would promise too much. People who want no questions can have that |
 | Tools | Pinned, user-installed, never bundled | Reproducible and no redistribution duties yet |

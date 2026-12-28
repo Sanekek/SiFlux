@@ -6,6 +6,7 @@ fn dirty_switch_and_build_stay_pending() {
     let fixture = Fixture::new();
     fixture.install_tools();
     let mut app = fixture.app();
+    app.replace(Project::new("Sketch"), false).unwrap();
     edit_draft(&mut app);
     app.choose(Project::new("RGB"), false);
     assert!(matches!(app.dialog, Some(Dialog::Replace(..))));
@@ -71,6 +72,7 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
         "nano-esp32",
     ] {
         let (fixture, mut app, ctx) = desktop();
+        app.replace(Project::new("Sketch"), false).unwrap();
         let board = named(board);
         app.select_board(board).unwrap();
         let mut press = || {
@@ -95,6 +97,7 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
 #[test]
 fn a_build_asks_for_what_its_board_needs() {
     let (fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Sketch"), false).unwrap();
     let asked = |app: &mut App| {
         app.ask_build(&ctx, false);
         dialog_labels(app, &ctx)
@@ -159,6 +162,7 @@ fn a_build_asks_for_what_its_board_needs() {
 #[test]
 fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
     let (fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Sketch"), false).unwrap();
     app.project.files.insert("motor.h".into(), String::new());
     app.notice = "Unrelated board error".into();
     let snapshot = app.project.snapshot(named("uno"), false).unwrap();
@@ -167,19 +171,33 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
     assert_eq!(labels.matches("Unrelated board error").count(), 1);
     for expected in [
         "Trust this project?",
-        "Board · uno",
-        "Build only",
-        "motor.h",
-        crate::assistant::runs::reach().0,
+        "Arduino Uno · Build only",
+        "View files & libraries (2)",
         "Build once",
         "Trust and build",
     ] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
+    let (reach, unlimited) = crate::assistant::runs::reach();
+    if unlimited {
+        assert!(labels.contains(reach), "{reach} missing from {labels}");
+    } else {
+        assert!(labels.contains("Sandboxed · no network"), "{labels}");
+    }
+    assert_eq!(
+        labels.matches("motor.h").count(),
+        1,
+        "motor.h should appear only in the Files tree until Details is expanded: {labels}"
+    );
+    assert!(!labels.contains("main sketch"), "Details should start collapsed: {labels}");
+    dialog_click(&mut app, &ctx, "View files & libraries (2)");
+    let expanded = dialog_labels(&mut app, &ctx);
+    assert_eq!(expanded.matches("motor.h").count(), 2, "{expanded}");
+    assert!(expanded.contains("main sketch"), "{expanded}");
     fs::create_dir(fixture.root().join(".rust-trust-Untitled")).unwrap();
     dialog_click(&mut app, &ctx, "Trust and build");
     assert!(dialog_labels(&mut app, &ctx).contains("Could not save trust"));
-    assert!(!app.monitor.busy() && !app.book.trusted(&app.project, app.board()));
+    assert!(!app.monitor.busy() && !app.book.trusted(&app.project));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.dialog.is_none());
 }
@@ -187,6 +205,7 @@ fn build_prompt_shows_local_errors_and_blocks_execution_if_trust_fails() {
 #[test]
 fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
     let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Sketch"), false).unwrap();
     let snapshot = app.project.snapshot(named("uno"), true).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
@@ -194,7 +213,7 @@ fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
     dialog_click(&mut app, &ctx, "Cancel");
-    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project, app.board()));
+    assert!(app.dialog.is_none() && !app.monitor.busy() && !app.book.trusted(&app.project));
 }
 
 #[test]
@@ -256,6 +275,8 @@ fn a_board_without_a_simulator_builds_and_says_why_it_cannot_run() {
         assert!(text.contains("Install for ESP8266"), "{text}");
         app.dialog = None;
         fixture.install_tools();
+        app.replace(Project::new("Blink"), false).unwrap();
+        app.select_board(named("nodemcu")).unwrap();
         app.ask_build(&ctx, false);
         assert!(matches!(app.dialog, Some(Dialog::Build(..))));
     }
@@ -267,6 +288,7 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     let fixture = Fixture::new();
     fixture.install_tools();
     let mut app = fixture.app();
+    app.replace(Project::new("Sketch"), false).unwrap();
     let ctx = Context::default();
     theme::setup(&ctx);
     let menu_click = |app: &mut App, ctx: &Context, menu: &str, item: &str| {

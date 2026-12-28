@@ -5,6 +5,7 @@ use crate::project::After;
 fn upload_uses_separate_build_trust() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
+    app.replace(Project::new("Sketch"), false).unwrap();
     // Pre-select a USB board destination so Upload proceeds directly to build trust.
     app.on_board = true;
     app.selected_port = Some(embedded_lab::desktop::ports::Port {

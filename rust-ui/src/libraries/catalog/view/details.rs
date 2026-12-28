@@ -407,6 +407,6 @@ impl App {
         let Some(code) = self.project.files.get_mut(&main) else { return };
         *code = libraries::with_include(code, header);
         self.notice = format!("Added #include <{header}> to {main}");
-        self.edited();
+        self.edited_here();
     }
 }

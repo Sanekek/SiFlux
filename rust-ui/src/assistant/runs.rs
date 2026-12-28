@@ -188,7 +188,7 @@ impl App {
                 self.approve_build(ctx, Snapshot { after: After::Chat, ..snapshot });
                 return Ok(());
             }
-            self.book.trust(&self.project, board)?;
+            self.book.trust(&self.project)?;
             self.vouch();
         }
         self.advance(ctx)

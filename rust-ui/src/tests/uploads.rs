@@ -317,7 +317,7 @@ fn a_program_that_fails_a_check_is_not_uploaded() {
         "layout":{"uno":[0,0],"r":[400,0],"l":[600,0]},"properties":{"r":{"ohms":47}},
         "wires":[["uno.D13","r.1"],["r.2","l.A"],["l.K","uno.GND"]]}));
     app.replace(project, false).unwrap();
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     choose(&mut app);
     ask(&mut app, &ctx);
@@ -815,9 +815,9 @@ fn allowed_apps_build_what_was_made_here() {
     assert!(app.bridge.runs.undecided().is_some());
     app.poll_bridge(&ctx);
     if embedded_lab::platform::limits_files() {
-        assert!(app.trusts() && app.dialog.is_none(), "{}", app.notice);
+        assert!(app.trusted_record() && app.dialog.is_none(), "{}", app.notice);
     } else {
-        assert!(app.dialog.is_some() && !app.trusts(), "there is more to read first");
+        assert!(app.dialog.is_some() && !app.trusted_record(), "there is more to read first");
     }
     app.monitor.cancel();
     wait(&mut app, &ctx, |app| !app.monitor.busy());
@@ -978,7 +978,7 @@ fn an_app_asks_after_the_real_checks() {
         void loop() { Serial.println(\"tick\"); delay(500); }\n";
     project.files.insert(project.main(), sketch.into());
     app.replace(project, false).unwrap();
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     app.bridge.approved = vec![1];
     let reply = ask_from_app(&mut app, &ctx, 1);

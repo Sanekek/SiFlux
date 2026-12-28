@@ -217,6 +217,7 @@ fn mode_changes_keep_one_chat_and_reopen_with_each_message_in_its_mode() {
 #[test]
 fn builds_are_kept_with_the_reply_they_belong_to() {
     let (_fixture, mut app, ctx) = desktop();
+    app.agent.auto.on = false;
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"int x\n"}]);
     reply["action"] = json!("build");

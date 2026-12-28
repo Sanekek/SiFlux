@@ -94,17 +94,20 @@ shares them between machines that way. Other ignored tests name what they need:
 
 These protect users and their hardware. Keep them.
 
-- Opening a project only parses data. Builds need the user's trust.
+- Opening a project only parses data. Projects opened from elsewhere, changed by
+  other programs, or containing libraries with suspicious include paths need the
+  user's trust before building.
 - Reject path traversal, links that escape and swapped paths. Use argument
   arrays, private staging and process groups that die with the parent.
 - Assistants and MCP clients can edit only the open project. The user sees every
   edit and can undo it, and nothing is saved.
-- Once the user trusts a project, they can also build and simulate it. Their own
-  edits keep that trust. Changes from other programs, new libraries and another board
-  ask again.
+- Projects created in SiFlux and projects the user has trusted can be built and
+  simulated by the user and their assistant. Edits made inside SiFlux, libraries
+  added in SiFlux (unless include-path warnings fire) and switching boards keep
+  that trust. Opening an untrusted project or changes from other programs ask again.
 - The user can let external apps build what was made in SiFlux since it started without
-  that question. This is off by default. A project that was opened, or that another program
-  changed, still needs the user's trust.
+  that question. This is off by default. A project that was opened, changed by another
+  program, or has unreviewed library include warnings still needs the user's trust.
 - They see the results: compiler messages, serial output and circuit values.
   Passwords, keys and host paths are hidden first.
 - The user sees each build and run, and can stop it at any time. The chat stops by

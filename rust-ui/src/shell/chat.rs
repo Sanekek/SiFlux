@@ -674,7 +674,7 @@ impl App {
             } else {
                 "Building runs code of this project on your computer."
             };
-            (format!("Trust {} on {}?", base.name, self.board_name()), note, format!("Trust and {what}"))
+            (format!("Trust {}?", base.name), note, format!("Trust and {what}"))
         } else if auto.on && auto.stuck() {
             ("The assistant is stuck".into(), "It got the same result 3 times.", "Go on".into())
         } else if auto.on && !auto.may_go_on() {

@@ -323,35 +323,34 @@ fn local_trust_is_private_versioned_and_revocable() {
     let fixture = Fixture::new();
     let mut project = Project::new("Circuit");
     let book = fixture.book();
-    assert!(!book.trusted(&project, named("uno")));
-    book.trust(&project, named("uno")).unwrap();
+    assert!(!book.trusted(&project));
+    book.trust(&project).unwrap();
     drop(book);
     let book = fixture.book();
-    assert!(book.trusted(&project, named("uno")));
-    assert!(!book.trusted(&project, named("esp32")));
+    assert!(book.trusted(&project));
     let mut edited = project.clone();
     edited.graph = None;
-    assert!(!book.trusted(&edited, named("uno")));
+    assert!(!book.trusted(&edited));
     edited = project.clone();
     edited.files.get_mut("Untitled.ino").unwrap().push_str("// changed");
-    assert!(!book.trusted(&edited, named("uno")));
+    assert!(!book.trusted(&edited));
     // No build uses these.
     edited = project.clone();
     edited.files.insert("README.md".into(), "text".into());
     edited.files.remove("AGENTS.md");
-    assert!(book.trusted(&edited, named("uno")));
+    assert!(book.trusted(&edited));
     book.forget_trust(&project.name).unwrap();
-    assert!(!book.trusted(&project, named("uno")));
+    assert!(!book.trusted(&project));
     let record = fixture.root().join(".rust-trust-Untitled");
     fs::write(&record, "broken").unwrap();
-    assert!(!book.trusted(&project, named("uno")));
-    book.trust(&project, named("uno")).unwrap();
+    assert!(!book.trusted(&project));
+    book.trust(&project).unwrap();
     let moved = fixture.root().join("moved");
     fs::rename(&record, &moved).unwrap();
     symlink(&moved, &record).unwrap();
-    assert!(!book.trusted(&project, named("uno")));
+    assert!(!book.trusted(&project));
     project.name = "../escape".into();
-    assert!(book.trust(&project, named("uno")).is_err());
+    assert!(book.trust(&project).is_err());
 }
 
 #[test]

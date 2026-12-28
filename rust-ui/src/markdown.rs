@@ -1,10 +1,13 @@
 //! Draws the Markdown that assistants write in their replies. Anything it does
 //! not recognize stays visible as written. Replies are untrusted, so parsing
-//! takes linear time and links are shown with their address, never opened.
+//! takes linear time and only `http://` and `https://` links are clickable,
+//! always showing their real destination URL.
 use crate::theme::*;
 use eframe::egui::{text::LayoutJob, *};
+use std::ops::Range;
 
 const CODE: Color32 = rgb(0xa7cde7);
+const LINK: Color32 = rgb(0x6da8e8);
 /// Table columns line up until a cell is longer than this.
 const MAX_COLUMN: usize = 40;
 
@@ -154,7 +157,9 @@ const STRIKE: usize = 2;
 enum Token<'a> {
     Text(&'a str),
     Code(&'a str),
+    LinkStart(&'a str),
     Url(&'a str),
+    BareUrl(&'a str),
     /// A run of `*` or `~~`. `change` starts (1) or ends (-1) each style, and
     /// `spare` is the end of the run that has no partner and stays visible.
     Mark {
@@ -177,13 +182,107 @@ fn closing_ticks(text: &str, length: usize) -> Option<usize> {
     None
 }
 
+fn is_url_unsafe(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn valid_web_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return false;
+    };
+    let Some(first) = rest.chars().next() else {
+        return false;
+    };
+    !matches!(first, '/' | '?' | '#') && !url.chars().any(is_url_unsafe)
+}
+
 /// The places of `]` and `)` in a web link that starts with `[`.
 fn link(text: &str) -> Option<(usize, usize)> {
     let middle = 1 + text[1..].find(['[', ']', '\n'])?;
     let address = text[middle..].strip_prefix("](")?;
-    let end = address.find(|c: char| matches!(c, '(' | ')') || c.is_whitespace())?;
-    let web = address.starts_with("https://") || address.starts_with("http://");
-    (web && address[end..].starts_with(')')).then_some((middle, middle + 2 + end))
+    let end = address.find(|c: char| matches!(c, '(' | ')') || c.is_whitespace() || is_url_unsafe(c))?;
+    (valid_web_url(&address[..end]) && address[end..].starts_with(')')).then_some((middle, middle + 2 + end))
+}
+
+/// Length of a bare `http://` or `https://` URL at the start of `text`,
+/// trimming trailing sentence punctuation and unbalanced closing brackets.
+fn bare_url(text: &str) -> Option<usize> {
+    let scheme = if text.starts_with("https://") {
+        "https://"
+    } else if text.starts_with("http://") {
+        "http://"
+    } else {
+        return None;
+    };
+    let first = text[scheme.len()..].chars().next()?;
+    if first.is_whitespace()
+        || is_url_unsafe(first)
+        || matches!(first, '/' | '?' | '#' | '<' | '>' | '"' | '\'' | '`' | '[' | ']')
+    {
+        return None;
+    }
+    let mut end = text.len();
+    let (mut open_paren, mut close_paren, mut open_brace, mut close_brace) = (0usize, 0usize, 0usize, 0usize);
+    for (i, c) in text[scheme.len()..].char_indices() {
+        if is_url_unsafe(c) {
+            return None;
+        }
+        if c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '[' | ']') {
+            end = scheme.len() + i;
+            break;
+        }
+        match c {
+            '(' => open_paren += 1,
+            ')' => close_paren += 1,
+            '{' => open_brace += 1,
+            '}' => close_brace += 1,
+            _ => {}
+        }
+    }
+    while end > scheme.len() {
+        let last = text[..end].chars().next_back()?;
+        let trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' => true,
+            ')' if close_paren > open_paren => {
+                close_paren -= 1;
+                true
+            }
+            '}' if close_brace > open_brace => {
+                close_brace -= 1;
+                true
+            }
+            _ => false,
+        };
+        if !trim {
+            break;
+        }
+        end -= last.len_utf8();
+    }
+    valid_web_url(&text[..end]).then_some(end)
+}
+
+/// Splits a plain-text span into `Text` and `BareUrl` tokens in linear time.
+fn push_plain<'a>(tokens: &mut Vec<Token<'a>>, text: &'a str) {
+    let mut at = 0;
+    let mut plain = 0;
+    while let Some(offset) = text[at..].find("http") {
+        let start = at + offset;
+        let boundary = text[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        if boundary && let Some(len) = bare_url(&text[start..]) {
+            if plain < start {
+                tokens.push(Token::Text(&text[plain..start]));
+            }
+            tokens.push(Token::BareUrl(&text[start..start + len]));
+            at = start + len;
+            plain = at;
+        } else {
+            at = start + 4;
+        }
+    }
+    if plain < text.len() {
+        tokens.push(Token::Text(&text[plain..]));
+    }
 }
 
 /// Underscores stay as they are: in this app they are nearly always part of a
@@ -226,11 +325,20 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             }
             b'[' => {
                 let Some((middle, end)) = link(rest) else { continue };
-                address = Some((start + middle, start + end));
-                (Token::Text(""), at)
+                if plain < start {
+                    push_plain(&mut tokens, &source[plain..start]);
+                    plain = start;
+                }
+                let url = &rest[middle + 2..end];
+                address = Some((start + middle, start + end, tokens.len(), url));
+                (Token::Text("["), at)
             }
             b']' => {
-                let Some((_, end)) = address.filter(|(middle, _)| *middle == start) else { continue };
+                let Some((_, end, marker, url)) = address.filter(|(middle, _, _, _)| *middle == start) else {
+                    continue;
+                };
+                address = None;
+                tokens[marker] = Token::LinkStart(url);
                 (Token::Url(&source[at + 1..end]), end + 1)
             }
             b'*' | b'~' => {
@@ -261,8 +369,12 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
                     }
                 }
                 if opens && paired == 0 {
-                    // The plain text before this mark is pushed first.
-                    let index = tokens.len() + usize::from(plain < start);
+                    // Push plain text first so the recorded index stays exact.
+                    if plain < start {
+                        push_plain(&mut tokens, &source[plain..start]);
+                        plain = start;
+                    }
+                    let index = tokens.len();
                     kinds.iter().for_each(|kind| open[*kind].push(index));
                 }
                 (Token::Mark { spare: &source[start + paired..at], change }, at)
@@ -270,19 +382,35 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
             _ => continue,
         };
         if plain < start {
-            tokens.push(Token::Text(&source[plain..start]));
+            push_plain(&mut tokens, &source[plain..start]);
         }
         tokens.push(token);
         (at, plain) = (end, end);
     }
-    tokens.push(Token::Text(&source[plain..]));
+    push_plain(&mut tokens, &source[plain..]);
     tokens
 }
 
-fn append(job: &mut LayoutJob, source: &str, size: f32, color: Color32, strong: bool) {
+type LinkSpan = (Range<usize>, String);
+
+fn append_links(
+    job: &mut LayoutJob,
+    source: &str,
+    size: f32,
+    color: Color32,
+    strong: bool,
+    mut links: Option<&mut Vec<LinkSpan>>,
+) {
     let mut depth = [0_i32; 3];
     let tokens = tokens(source);
     let mut previous = "";
+    let mut chars = job.text.chars().count();
+    let mut active_link: Option<(usize, &str)> = None;
+    let push = |job: &mut LayoutJob, chars: &mut usize, text: &str, format: TextFormat| {
+        job.append(text, 0., format);
+        *chars += text.chars().count();
+    };
+    let clickable = links.is_some();
     for token in &tokens {
         if let Token::Mark { change, .. } = token {
             (0..3).for_each(|i| depth[i] += i32::from(change[i]));
@@ -298,28 +426,76 @@ fn append(job: &mut LayoutJob, source: &str, size: f32, color: Color32, strong: 
             format.strikethrough = Stroke::new(1_f32, format.color);
         }
         match token {
+            Token::LinkStart(url) => {
+                active_link = Some((chars, url));
+                previous = "";
+            }
             Token::Text(text) | Token::Mark { spare: text, .. } => {
-                job.append(text, 0., format);
+                if clickable && active_link.is_some() && !text.is_empty() {
+                    format.color = LINK;
+                    format.underline = Stroke::new(1_f32, LINK);
+                }
+                push(job, &mut chars, text, format);
                 previous = text;
             }
             Token::Code(text) => {
                 format.color = CODE;
                 format.background = rgb(0x27282c);
-                job.append(text, 0., format);
+                push(job, &mut chars, text, format);
+                previous = text;
             }
-            Token::Url(url) if previous != *url => {
-                format.color = MUTED;
-                job.append(&format!(" ({url})"), 0., format);
+            Token::BareUrl(url) => {
+                let start = chars;
+                if clickable {
+                    format.color = LINK;
+                    format.underline = Stroke::new(1_f32, LINK);
+                }
+                push(job, &mut chars, url, format);
+                if active_link.is_none()
+                    && let Some(links) = links.as_deref_mut()
+                {
+                    links.push((start..chars, (*url).to_owned()));
+                }
+                previous = url;
             }
-            Token::Url(_) => {}
+            Token::Url(url) => {
+                if let Some((start, target)) = active_link.take()
+                    && start < chars
+                    && let Some(links) = links.as_deref_mut()
+                {
+                    links.push((start..chars, target.to_owned()));
+                }
+                if previous != *url {
+                    let mut paren = format.clone();
+                    paren.color = MUTED;
+                    push(job, &mut chars, " (", paren.clone());
+                    let start = chars;
+                    if clickable {
+                        format.color = LINK;
+                        format.underline = Stroke::new(1_f32, LINK);
+                    }
+                    push(job, &mut chars, url, format);
+                    if let Some(links) = links.as_deref_mut() {
+                        links.push((start..chars, (*url).to_owned()));
+                    }
+                    push(job, &mut chars, ")", paren);
+                }
+            }
         }
     }
+}
+
+fn inline_with_links(source: &str, size: f32, color: Color32, strong: bool) -> (LayoutJob, Vec<LinkSpan>) {
+    let mut job = LayoutJob::default();
+    let mut links = Vec::new();
+    append_links(&mut job, source, size, color, strong, Some(&mut links));
+    (job, links)
 }
 
 /// One line or paragraph, without lists, code blocks and other structure.
 pub fn inline(source: &str, size: f32, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
-    append(&mut job, source, size, color, false);
+    append_links(&mut job, source, size, color, false, None);
     job
 }
 
@@ -332,7 +508,7 @@ fn table(rows: &[Vec<&str>], size: f32) -> LayoutJob {
         .map(|(row, cells)| {
             let cells = cells.iter().enumerate().map(|(column, cell)| {
                 let mut job = LayoutJob::default();
-                append(&mut job, cell, size, INK, row == 0);
+                append_links(&mut job, cell, size, INK, row == 0, None);
                 let width = job.text.chars().count();
                 if column == widths.len() {
                     widths.push(0);
@@ -379,8 +555,52 @@ pub fn plain(source: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-fn paragraph(ui: &mut Ui, job: LayoutJob) {
-    ui.add(Label::new(job).wrap().selectable(true));
+fn paragraph(ui: &mut Ui, mut job: LayoutJob, links: Vec<LinkSpan>) {
+    if links.is_empty() {
+        ui.add(Label::new(job).wrap().selectable(true));
+        return;
+    }
+    job.wrap.max_width = ui.available_width().max(1.);
+    let galley = ui.painter().layout_job(job);
+    let res = ui.add(Label::new(galley.clone()).selectable(true));
+    let link_at = |pos: Pos2| -> Option<&str> {
+        let rel = pos - res.rect.min;
+        let mut char_offset = 0;
+        for row in &galley.rows {
+            let row_rect = row.rect();
+            if rel.y >= row_rect.top() && rel.y < row_rect.bottom() {
+                for (i, glyph) in row.glyphs.iter().enumerate() {
+                    let left = row.pos.x + glyph.pos.x;
+                    if rel.x >= left && rel.x < left + glyph.advance_width {
+                        let index = char_offset + i;
+                        return links
+                            .iter()
+                            .find(|(range, _)| range.contains(&index))
+                            .map(|(_, url)| url.as_str());
+                    }
+                }
+                return None;
+            }
+            char_offset += row.glyphs.len() + usize::from(row.ends_with_newline);
+        }
+        None
+    };
+    if let Some(url) = res.hover_pos().filter(|_| res.hovered()).and_then(link_at) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        res.clone().on_hover_text(url);
+    }
+    if res.hovered()
+        && ui.input(|i| {
+            i.pointer.primary_clicked()
+                && !i.pointer.button_double_clicked(PointerButton::Primary)
+                && !i.pointer.button_triple_clicked(PointerButton::Primary)
+                && !i.modifiers.shift
+        })
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        && let Some(url) = link_at(pos)
+    {
+        ui.ctx().open_url(OpenUrl::new_tab(url));
+    }
 }
 
 fn boxed(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -412,29 +632,33 @@ pub fn show(ui: &mut Ui, source: &str, size: f32) {
                     ui.separator();
                 }
                 Block::Heading(level, text) => {
-                    let mut job = LayoutJob::default();
-                    append(&mut job, text, size + 4. - level.min(3) as f32, INK, true);
-                    paragraph(ui, job);
+                    let (job, links) = inline_with_links(text, size + 4. - level.min(3) as f32, INK, true);
+                    paragraph(ui, job, links);
                 }
                 Block::Item { indent, marker, text } => {
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().interact_size.y = 0.;
                         ui.add_space(space(indent));
                         ui.label(RichText::new(marker).size(size).color(MUTED));
-                        ui.vertical(|ui| paragraph(ui, inline(text, size, INK)));
+                        ui.vertical(|ui| {
+                            let (job, links) = inline_with_links(text, size, INK, false);
+                            paragraph(ui, job, links);
+                        });
                     });
                 }
                 Block::Quote(text) => {
-                    let quote = Frame::new()
-                        .inner_margin(Margin { left: 10, ..Default::default() })
-                        .show(ui, |ui| paragraph(ui, inline(&text, size, MUTED)));
+                    let quote =
+                        Frame::new().inner_margin(Margin { left: 10, ..Default::default() }).show(ui, |ui| {
+                            let (job, links) = inline_with_links(&text, size, MUTED, false);
+                            paragraph(ui, job, links);
+                        });
                     let r = quote.response.rect;
                     ui.painter().vline(r.left() + 2., r.y_range(), Stroke::new(2_f32, BORDER));
                 }
                 Block::Code { indent, text } => indented(ui, indent, &mut |ui| {
                     boxed(ui, |ui| {
                         let font = FontId::monospace(size);
-                        paragraph(ui, LayoutJob::simple(text.clone(), font, INK, 0.));
+                        paragraph(ui, LayoutJob::simple(text.clone(), font, INK, 0.), Vec::new());
                     });
                 }),
                 Block::Table(rows) => boxed(ui, |ui| {
@@ -445,7 +669,10 @@ pub fn show(ui: &mut Ui, source: &str, size: f32) {
                     });
                 }),
                 Block::Text { indent, text } => {
-                    indented(ui, indent, &mut |ui| paragraph(ui, inline(&text, size, INK)));
+                    indented(ui, indent, &mut |ui| {
+                        let (job, links) = inline_with_links(&text, size, INK, false);
+                        paragraph(ui, job, links);
+                    });
                 }
             }
         }
@@ -557,9 +784,76 @@ mod tests {
     }
 
     #[test]
+    fn links_are_extracted_for_markdown_and_bare_web_urls_only() {
+        let (_, links) = inline_with_links(
+            "See https://docs.github.com/en/copilot/reference/ai-models/supported-models. Also (https://a.b/c) and https://en.wikipedia.org/wiki/Foo_(bar)!",
+            13.,
+            INK,
+            false,
+        );
+        let urls: Vec<&str> = links.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://docs.github.com/en/copilot/reference/ai-models/supported-models",
+                "https://a.b/c",
+                "https://en.wikipedia.org/wiki/Foo_(bar)",
+            ]
+        );
+
+        let (job, links) =
+            inline_with_links("[**docs**](https://a.b/c) and [https://x.y](https://x.y)", 13., INK, false);
+        assert_eq!(job.text, "docs (https://a.b/c) and https://x.y");
+        let spans: Vec<(String, &str)> = links
+            .iter()
+            .map(|(r, u)| (job.text.chars().skip(r.start).take(r.end - r.start).collect(), u.as_str()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("docs".into(), "https://a.b/c"),
+                ("https://a.b/c".into(), "https://a.b/c"),
+                ("https://x.y".into(), "https://x.y"),
+            ]
+        );
+
+        // Code spans, non-HTTP schemes, empty hosts, control and bidi characters never produce clickable links.
+        let (_, safe) = inline_with_links(
+            "`https://code.example` file:///etc/passwd [bad](javascript:alert(1)) foohttps://no.boundary https:// https:/// https://?q https://#h https://a.\u{202e}b [x](https://a.\u{202e}b)",
+            13.,
+            INK,
+            false,
+        );
+        assert!(safe.is_empty(), "{safe:?}");
+
+        // An unclosed `[` whose `]` is consumed by code or escape must not poison later links.
+        let (_, links) = inline_with_links(
+            "[`x](https://a.b)` then https://good.example and [a \\](https://a.b) then https://also.good",
+            13.,
+            INK,
+            false,
+        );
+        let urls: Vec<&str> = links.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(urls, ["https://good.example", "https://a.b", "https://also.good"]);
+    }
+
+    #[test]
     fn hostile_replies_parse_quickly() {
         let started = std::time::Instant::now();
-        for part in ["**a ", "`a ``b ", "[", "[a](http://", "*", "~~a", "> ", "|-\n", "\\"] {
+        for part in [
+            "**a ",
+            "`a ``b ",
+            "[",
+            "[a](http://",
+            "https://",
+            "http:///",
+            "http://a.",
+            "*",
+            "~~a",
+            "> ",
+            "|-\n",
+            "\\",
+        ] {
             let source = part.repeat(64 * 1024 / part.len());
             for block in blocks(&source) {
                 if let Block::Text { text, .. } | Block::Quote(text) = block {
@@ -568,6 +862,8 @@ mod tests {
             }
             tokens(&source);
         }
+        let parens = format!("https://a{}", ")".repeat(65_536));
+        tokens(&parens);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

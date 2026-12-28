@@ -122,6 +122,10 @@ pub struct Agent {
     /// Builds and simulations that start without a click.
     pub auto: runs::Auto,
     pub messages: Vec<(String, String)>,
+    /// Follow-up prompts queued while the assistant is busy.
+    pub queued: Vec<String>,
+    /// True after a stop or error so queued follow-ups wait for the user instead of auto-sending.
+    pub queued_paused: bool,
     /// Suggested terminal commands, by the index of the reply they belong to.
     pub commands: std::collections::BTreeMap<usize, Vec<crate::project::Suggestion>>,
     /// Replies that changed the project, by index. Older saved chats do not say what changed.
@@ -358,9 +362,24 @@ impl Agent {
             job.stop.store(true, Ordering::Relaxed)
         }
     }
+    /// Appends a follow-up prompt to send automatically once the current turn finishes.
+    pub fn queue(&mut self, text: String) {
+        if !text.trim().is_empty() {
+            self.queued.push(text);
+            self.queued_paused = false;
+        }
+    }
+    /// Pauses auto-sending queued follow-ups after a stop, error, or interrupted step.
+    pub fn pause_queue(&mut self) {
+        if !self.queued.is_empty() {
+            self.queued_paused = true;
+        }
+    }
     pub fn reset(&mut self) {
         self.cancel();
         self.messages.clear();
+        self.queued.clear();
+        self.queued_paused = false;
         self.commands.clear();
         self.edits.clear();
         self.builds.clear();
@@ -752,6 +771,7 @@ impl App {
         self.monitor.cancel();
         if self.agent.run.take().is_some() {
             self.agent.status = "Stopped".into();
+            self.agent.pause_queue();
         }
     }
 
@@ -770,6 +790,20 @@ impl App {
             self.notice = format!("Preferences not saved. {e}");
         }
     }
+    /// Sends the first queued follow-up prompt when the assistant is idle.
+    pub fn dispatch_queued(&mut self, ctx: &Context) {
+        if self.ai_disabled || !self.agent.ready() || self.agent.queued.is_empty() {
+            return;
+        }
+        let next = self.agent.queued.remove(0);
+        self.agent.queued_paused = false;
+        if let Err(e) = self.send_agent(&next, ctx.clone()) {
+            self.agent.queued.insert(0, next);
+            self.agent.queued_paused = true;
+            self.agent.status = e.to_string();
+        }
+    }
+
     pub fn poll_agent(&mut self, ctx: &Context) {
         self.poll_keys(ctx);
         if !self.ai_disabled {
@@ -779,46 +813,58 @@ impl App {
         if self.agent.verifying() && !self.monitor.busy() {
             self.hand_back(ctx)
         }
-        let Some(job) = &self.agent.job else { return };
-        // A part that the user moves would jump back.
-        if !job.handle.is_finished() || self.canvas.holds(ctx) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(150));
-            return;
-        }
-        let Some(job) = self.agent.job.take() else {
-            return;
-        };
-        let answer = job.handle.join();
-        if self.ai_disabled {
-            return;
-        }
-        if job.stop.load(Ordering::Relaxed) {
-            if !self.agent.messages.is_empty() {
-                self.agent.status = "Stopped".into()
+        if let Some(job) = &self.agent.job {
+            // A part that the user moves would jump back.
+            if !job.handle.is_finished() || self.canvas.holds(ctx) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                return;
             }
-            return;
-        }
-        let before = self.agent.messages.len();
-        let result = (|| -> Result<()> {
-            let reply = answer.map_err(|_| "Assistant worker failed")??;
-            if job.base.is_none() != self.agent.chat_only
-                || job.base.is_some_and(|(project, board, free)| {
-                    !self.finish_fields()
-                        || project != self.project
-                        || board != self.board()
-                        || free != self.canvas.free
-                })
-            {
-                return Err("Project or board changed. Reply discarded. Send again.".into());
+            let Some(job) = self.agent.job.take() else {
+                return;
+            };
+            let answer = job.handle.join();
+            if self.ai_disabled {
+                return;
             }
-            self.receive_agent(&reply)
-        })();
-        if let Err(e) = result {
-            self.agent.status = e.to_string()
+            if job.stop.load(Ordering::Relaxed) {
+                if !self.agent.messages.is_empty() {
+                    self.agent.status = "Stopped".into()
+                }
+                self.agent.pause_queue();
+                return;
+            }
+            let before = self.agent.messages.len();
+            let result = (|| -> Result<()> {
+                let reply = answer.map_err(|_| "Assistant worker failed")??;
+                if job.base.is_none() != self.agent.chat_only
+                    || job.base.is_some_and(|(project, board, free)| {
+                        !self.finish_fields()
+                            || project != self.project
+                            || board != self.board()
+                            || free != self.canvas.free
+                    })
+                {
+                    return Err("Project or board changed. Reply discarded. Send again.".into());
+                }
+                self.receive_agent(&reply)
+            })();
+            if let Err(e) = result {
+                self.agent.status = e.to_string();
+                self.agent.pause_queue();
+            }
+            if self.agent.messages.len() > before {
+                self.save_chat();
+                self.go_on(ctx);
+            }
         }
-        if self.agent.messages.len() > before {
-            self.save_chat();
-            self.go_on(ctx);
+        if self.agent.ready()
+            && self.agent.build.is_none()
+            && !self.agent.queued.is_empty()
+            && !self.agent.queued_paused
+            && self.dialog.is_none()
+            && !self.ai_disabled
+        {
+            self.dispatch_queued(ctx);
         }
     }
 
@@ -871,12 +917,16 @@ impl App {
         if action != "none" {
             if let Err(e) = embedded_lab::desktop::check_build(self.board().id) {
                 self.agent.status = e.to_string();
+                self.agent.pause_queue();
                 return;
             }
             if action == "upload" {
                 match uploads::possible(&self.project, self.board()) {
                     Ok(()) => self.agent.build = Some((self.project.clone(), self.board(), runs::Action::Upload)),
-                    Err(e) => self.agent.status = e.to_string(),
+                    Err(e) => {
+                        self.agent.status = e.to_string();
+                        self.agent.pause_queue();
+                    }
                 }
                 return;
             }
@@ -884,6 +934,7 @@ impl App {
             let simulate = action == "check" && embedded_lab::desktop::can_simulate(self.board().id);
             if simulate && self.project.standalone_only() {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
+                self.agent.pause_queue();
                 return;
             }
             let wish = if simulate { runs::Action::Simulate } else { runs::Action::Build };

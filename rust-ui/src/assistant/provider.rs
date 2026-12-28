@@ -95,6 +95,8 @@ pub struct Model {
     default_effort: Option<String>,
     /// The provider uses this model unless told otherwise.
     pub preferred: bool,
+    /// Whether this model accepts image attachments.
+    pub vision: bool,
 }
 
 /// Thinking levels SiFlux can ask for, from off/least to most.
@@ -104,7 +106,14 @@ pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 impl<T: Into<String>> From<T> for Model {
     fn from(id: T) -> Self {
-        Self { id: id.into(), label: None, efforts: Vec::new(), default_effort: None, preferred: false }
+        Self {
+            id: id.into(),
+            label: None,
+            efforts: Vec::new(),
+            default_effort: None,
+            preferred: false,
+            vision: false,
+        }
     }
 }
 
@@ -132,6 +141,10 @@ impl Model {
 
     pub fn with_default_effort(self, effort: Option<&str>) -> Self {
         Self { default_effort: effort.map(str::to_owned), ..self }
+    }
+
+    pub fn with_vision(self, vision: bool) -> Self {
+        Self { vision, ..self }
     }
 
     pub fn display(&self) -> String {
@@ -323,6 +336,11 @@ impl Provider {
         }
     }
 
+    /// Whether this backend supports multimodal image attachments in Phase 1.
+    pub fn supports_images(self) -> bool {
+        self.api().is_some()
+    }
+
     /// The fixed package binary of a command-line agent.
     pub fn client(self) -> Option<&'static str> {
         match self {
@@ -442,6 +460,7 @@ impl Provider {
     pub fn request(
         self,
         prompt: &str,
+        images: &[crate::assistant::images::ImagePart],
         choice: &Choice,
         calculate: bool,
         stop: &AtomicBool,
@@ -470,6 +489,7 @@ impl Provider {
             model: &choice.name,
             effort,
             prompt,
+            images,
             calculate,
         };
         api::chat(&request, stop, report)

@@ -30,6 +30,19 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
   up once the reply finishes unless **Edit → Preferences… → Assistant → Keep
   thinking after replies** is on. Links appear with their address and are never
   opened. The copy button in a reply header copies the original text.
+- **Image attachments**: paste (`Ctrl+V`), drag-and-drop, or click the image
+  button in the composer to attach up to 8 images per message (PNG, JPEG or
+  BMP), such as pinout diagrams, datasheet screenshots or breadboard photos.
+  SiFlux decodes, downscales (up to 1568 px on the long edge) and re-encodes
+  images off the UI thread—preferring PNG for crisp diagrams and JPEG (85%) for
+  large photos over 500 KB—stripping EXIF/GPS metadata. Click any thumbnail in
+  the composer or chat history to inspect it at full resolution. Images are
+  supported on vision-capable models on Anthropic, OpenAI, Gemini, OpenRouter,
+  Ollama and LM Studio (CLI backends do not support images yet). Earlier images
+  stay available in follow-up turns within the request limit, and switching to a
+  text-only model omits earlier images gracefully with a placeholder. Images are
+  never scanned for passwords or keys, and photos never prove measured
+  electrical behavior.
 - Typing `/` in the composer opens local commands: `/usage` (dismissible card
   showing live account limits and usage while open for Codex, Claude Code,
   Antigravity, OpenCode and OpenRouter, refreshed silently every 30 s, or
@@ -389,7 +402,10 @@ Chats are plain text in `.siflux-chats/<project>/` in the sketchbook, never in
 the project. SiFlux keeps the last 128 of each project plus pinned ones. Each
 reply also keeps what it changed and whether exactly that version was built,
 with the first error. Assistants never receive this. Complete project files,
-keys and approvals are not stored. Turn saving off in Preferences.
+keys and approvals are not stored. Attached images are stored as deduplicated
+sidecar files under `.siflux-chats/<project>/images/<sha256>.<ext>` (only
+lightweight metadata is saved in the chat file) and unreferenced image files are
+removed when chats are deleted or pruned. Turn saving off in Preferences.
 
 Projects that were never saved share one list. **File → New sketch** and **New
 circuit** delete it, except pinned chats. Saving a project first keeps its chats.

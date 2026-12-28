@@ -18,6 +18,7 @@ fn message(role: &str, text: &str) -> Message {
         chat_only: None,
         thinking: None,
         thinking_secs: None,
+        images: vec![],
     }
 }
 
@@ -109,17 +110,18 @@ fn limit_removes_the_oldest_and_never_pinned_or_open_chats() {
         store(&book, "Lights", &format!("chat {n}"), 10 + n, false);
     }
     store(&book, "Other", "other project", 1, false);
-    book.prune_chats("Lights", Some(open)).unwrap();
+    let none = std::collections::BTreeSet::new();
+    book.prune_chats("Lights", Some(open), &none).unwrap();
     assert_eq!(book.chats("Lights").unwrap().entries.len(), LIMIT + 2);
     store(&book, "Lights", "newest", 1000, false);
-    book.prune_chats("Lights", None).unwrap();
+    book.prune_chats("Lights", None, &none).unwrap();
     let left = titles(&book, "Lights");
     assert_eq!(left.len(), LIMIT + 1);
     assert_eq!(left[..2], ["pinned", "newest"]);
     assert_eq!(left.last().unwrap(), "chat 1");
     assert_eq!(titles(&book, "Other"), ["other project"]);
     book.pin_chat("Lights", pinned, false).unwrap();
-    book.prune_chats("Lights", None).unwrap();
+    book.prune_chats("Lights", None, &none).unwrap();
     assert!(!titles(&book, "Lights").contains(&"pinned".into()));
 }
 
@@ -141,7 +143,7 @@ fn damaged_newer_and_linked_chats_are_reported_and_left_alone() {
     assert_eq!((list.entries.len(), list.unreadable), (2, 3));
     assert!(book.chat("Lights", cut).unwrap_err().to_string().contains("damaged"));
     assert!(book.pin_chat("Lights", cut, true).is_err(), "a shortened chat is never rewritten");
-    book.prune_chats("Lights", None).unwrap();
+    book.prune_chats("Lights", None, &std::collections::BTreeSet::new()).unwrap();
     assert_eq!(files(&root).len(), 6);
     for bad in ["../Lights", "Lights/..", "", "."] {
         assert!(book.chats(bad).is_err() && book.delete_chat(bad, good).is_err(), "{bad}");

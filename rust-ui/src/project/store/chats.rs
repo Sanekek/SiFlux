@@ -3,11 +3,13 @@
 use super::{Book, open, private_child};
 use crate::{
     Result,
+    assistant::images::{Attachment, MAX_ENCODED_BYTES},
     project::{Edit, Suggestion, check_name},
 };
 use embedded_lab::platform::{Dir, open_own_file};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{BufRead, BufReader, ErrorKind, Read},
 };
@@ -75,6 +77,9 @@ pub struct Message {
     /// Whole seconds spent thinking, when kept with a reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_secs: Option<u64>,
+    /// Normalized image attachments stored as sidecar files under `images/<hash>.<ext>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Attachment>,
 }
 
 /// The last build of a reply's changes, with a short detail for the user.
@@ -102,6 +107,25 @@ pub struct List {
 
 fn file_name(id: u64) -> String {
     format!("{id}.jsonl")
+}
+
+/// Loads a normalized image sidecar from a pinned sketchbook `Dir` off the UI thread,
+/// pinning every directory level so symlinks are never followed.
+pub fn load_chat_image_from(book_root: &Dir, folder: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+    if folder != UNSAVED {
+        check_name(folder)?;
+    }
+    let name = attachment.file_name().ok_or("Invalid image attachment metadata")?;
+    let root = open(&book_root.join(ROOT))?;
+    let chat_dir = open(&root.join(folder))?;
+    let img_dir = open(&chat_dir.join("images"))?;
+    let file = open_own_file(&img_dir.join(&name))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_ENCODED_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_ENCODED_BYTES {
+        return Err("Stored image exceeds size limit".into());
+    }
+    Ok(bytes)
 }
 
 fn header(reader: &mut impl BufRead) -> Result<Header> {
@@ -191,6 +215,93 @@ impl Book {
         self.save_chat(folder, Some(id), &header, &messages)?;
         Ok(())
     }
+    fn images_folder(&self, folder: &str, create: bool) -> Result<Option<Dir>> {
+        let Some(chat_dir) = self.chat_folder(folder, create)? else { return Ok(None) };
+        if create {
+            return private_child(&chat_dir, "images").map(Some);
+        }
+        let path = chat_dir.join("images");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+            Ok(_) => open(&path).map(Some),
+        }
+    }
+
+    /// Saves a content-addressed normalized image sidecar under `.siflux-chats/<folder>/images/<sha256>.<ext>`.
+    pub fn save_chat_image(&self, folder: &str, attachment: &Attachment, bytes: &[u8]) -> Result<()> {
+        let name = attachment.file_name().ok_or("Invalid image attachment metadata")?;
+        if bytes.is_empty() || bytes.len() > MAX_ENCODED_BYTES {
+            return Err("Image attachment size out of bounds".into());
+        }
+        let dir = self.images_folder(folder, true)?.ok_or("Missing chat images folder")?;
+        let target = dir.join(&name);
+        if target.symlink_metadata().is_ok() {
+            return Ok(());
+        }
+        self.replace_record(".siflux-img.tmp", &target, bytes)?;
+        dir.sync()?;
+        Ok(())
+    }
+
+    /// Clones the pinned sketchbook directory handle for off-thread sidecar image loading.
+    pub fn chat_image_root(&self) -> Result<Dir> {
+        self.0.try_clone().map_err(Into::into)
+    }
+
+    /// Loads a normalized image sidecar without following symlinks.
+    pub fn load_chat_image(&self, folder: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+        load_chat_image_from(&self.0, folder, attachment)
+    }
+
+    /// Copies referenced image sidecars from `from` to `to` (best-effort for missing files).
+    pub fn copy_chat_images(&self, from: &str, to: &str, attachments: &[Attachment]) -> Result<()> {
+        if from == to || attachments.is_empty() {
+            return Ok(());
+        }
+        for att in attachments {
+            if let Ok(bytes) = self.load_chat_image(from, att) {
+                self.save_chat_image(to, att, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes sidecar image files no longer referenced by any readable chat in `folder`
+    /// (nor listed in `keep_hashes`). Skips deletion if any chat file is unreadable.
+    pub fn gc_chat_images(&self, folder: &str, keep_hashes: &BTreeSet<String>) -> Result<()> {
+        let Some(img_dir) = self.images_folder(folder, false)? else { return Ok(()) };
+        let list = self.chats(folder)?;
+        if list.unreadable > 0 {
+            return Ok(());
+        }
+        let mut referenced: BTreeSet<String> = BTreeSet::new();
+        for entry in &list.entries {
+            let Ok((_, messages)) = self.chat(folder, entry.id) else {
+                return Ok(());
+            };
+            for msg in messages {
+                for att in msg.images {
+                    if let Some(name) = att.file_name() {
+                        referenced.insert(name);
+                    }
+                }
+            }
+        }
+        for item in fs::read_dir(img_dir.path())? {
+            let name = item?.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            let Some((hash, ext)) = name_str.rsplit_once('.') else { continue };
+            if !Attachment::valid_hash(hash) || !matches!(ext, "png" | "jpg") {
+                continue;
+            }
+            if !referenced.contains(name_str) && !keep_hashes.contains(hash) {
+                let _ = fs::remove_file(img_dir.join(name_str));
+            }
+        }
+        Ok(())
+    }
+
     pub fn delete_chat(&self, folder: &str, id: u64) -> Result<()> {
         let Some(dir) = self.chat_folder(folder, false)? else { return Ok(()) };
         match fs::remove_file(dir.join(file_name(id))) {
@@ -203,33 +314,52 @@ impl Book {
         for old in self.chats(UNSAVED)?.entries.iter().filter(|e| !e.header.pinned) {
             self.delete_chat(UNSAVED, old.id)?;
         }
+        let _ = self.gc_chat_images(UNSAVED, &BTreeSet::new());
         Ok(())
     }
     /// Removes the least recently used chats over the limit. Pinned and open chats stay.
-    pub fn prune_chats(&self, folder: &str, current: Option<u64>) -> Result<()> {
+    pub fn prune_chats(&self, folder: &str, current: Option<u64>, keep_hashes: &BTreeSet<String>) -> Result<()> {
         let list = self.chats(folder)?;
         let recent = list.entries.iter().filter(|e| !e.header.pinned);
+        let mut deleted = false;
         for old in recent.skip(LIMIT).filter(|e| Some(e.id) != current) {
             self.delete_chat(folder, old.id)?;
+            deleted = true;
+        }
+        if deleted {
+            let _ = self.gc_chat_images(folder, keep_hashes);
         }
         Ok(())
     }
     /// Gives an unsaved project's own chats to its first saved folder. Returns the open chat's ID there.
-    pub fn adopt_chats(&self, folder: &str, opened: u64, current: Option<u64>) -> Result<Option<u64>> {
+    pub fn adopt_chats(
+        &self,
+        folder: &str,
+        opened: u64,
+        current: Option<u64>,
+        keep_hashes: &BTreeSet<String>,
+    ) -> Result<Option<u64>> {
         let mut moved = None;
+        let mut any = false;
         for entry in self.chats(UNSAVED)?.entries.iter().filter(|e| e.header.opened == opened) {
             let (header, messages) = self.chat(UNSAVED, entry.id)?;
+            let attachments: Vec<_> = messages.iter().flat_map(|m| m.images.iter().cloned()).collect();
+            self.copy_chat_images(UNSAVED, folder, &attachments)?;
             // Same ID unless the folder already has it, for example from an earlier project.
             let taken = self
                 .chat_folder(folder, false)?
                 .is_some_and(|dir| dir.join(file_name(entry.id)).symlink_metadata().is_ok());
             let id = self.save_chat(folder, (!taken).then_some(entry.id), &header, &messages)?;
             self.delete_chat(UNSAVED, entry.id)?;
+            any = true;
             if current == Some(entry.id) {
                 moved = Some(id);
             }
         }
-        self.prune_chats(folder, moved)?;
+        if any {
+            let _ = self.gc_chat_images(UNSAVED, keep_hashes);
+        }
+        self.prune_chats(folder, moved, keep_hashes)?;
         Ok(moved)
     }
 }

@@ -63,6 +63,9 @@ impl Default for Pane {
 }
 
 impl Pane {
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
     pub fn project_opened(&mut self, project: &Project, saved: bool) {
         *self = Self::default();
         if saved {
@@ -86,7 +89,19 @@ impl App {
         let Some((_, first)) = self.agent.messages.first().filter(|_| self.save_chats) else { return };
         let (id, header) = match &self.agent.chat {
             Some(chat) => (Some(chat.id), chat.header.clone()),
-            None => (None, Header::new(first)),
+            None => {
+                let title = if first.trim().is_empty() {
+                    self.agent
+                        .attachments
+                        .get(&0)
+                        .and_then(|v| v.first())
+                        .map(|a| a.display_name())
+                        .unwrap_or("Image")
+                } else {
+                    first.as_str()
+                };
+                (None, Header::new(title))
+            }
         };
         self.write_chat(id, header);
     }
@@ -113,14 +128,23 @@ impl App {
                     chat_only: (role == "You").then(|| agent.chat_questions.contains(&index)),
                     thinking: thought.map(|t| t.text.clone()),
                     thinking_secs: thought.and_then(|t| t.seconds),
+                    images: agent.attachments.get(&index).cloned().unwrap_or_default(),
                 }
             })
             .collect();
         let folder = &self.chats.folder;
+        for msg in &messages {
+            for att in &msg.images {
+                if let Some(bytes) = agent.images.memory.get(&att.hash) {
+                    let _ = self.book.save_chat_image(folder, att, bytes);
+                }
+            }
+        }
+        let keep = agent.keep_image_hashes();
         let result = self.book.save_chat(folder, id, &header, &messages).and_then(|saved| {
             agent.chat = Some(crate::project::store::chats::Entry { id: saved, header });
             // Only a new chat can go over the limit.
-            if id.is_none() { self.book.prune_chats(folder, Some(saved)) } else { Ok(()) }
+            if id.is_none() { self.book.prune_chats(folder, Some(saved), &keep) } else { Ok(()) }
         });
         if let Err(e) = result {
             self.notice = format!("Chat not saved. {e}");
@@ -133,8 +157,10 @@ impl App {
         }
         let old = std::mem::replace(&mut self.chats.folder, self.project.name.clone());
         let current = self.agent.chat.as_ref().map(|c| c.id);
+        let keep = self.agent.keep_image_hashes();
+        self.agent.images.folder_changed();
         if old == UNSAVED {
-            match self.book.adopt_chats(&self.chats.folder, self.chats.opened, current) {
+            match self.book.adopt_chats(&self.chats.folder, self.chats.opened, current, &keep) {
                 Ok(Some(id)) => {
                     if let Some(chat) = &mut self.agent.chat {
                         chat.id = id;
@@ -145,10 +171,12 @@ impl App {
                 Err(e) => self.notice = format!("Saved. Some chats stayed with unsaved projects. {e}"),
             }
         }
-        if let Some(chat) = self.agent.chat.take()
-            && self.save_chats
-        {
-            self.write_chat(None, chat.header);
+        if self.save_chats {
+            let all_att: Vec<_> = self.agent.attachments.values().flatten().cloned().collect();
+            let _ = self.book.copy_chat_images(&old, &self.chats.folder, &all_att);
+            if let Some(chat) = self.agent.chat.take() {
+                self.write_chat(None, chat.header);
+            }
         }
     }
     pub fn open_chat(&mut self, id: u64) -> Result<()> {
@@ -182,6 +210,9 @@ impl App {
             if let Some(thinking) = message.thinking.filter(|t| !t.trim().is_empty()) {
                 agent.thoughts.insert(index, super::Thought { text: thinking, seconds: message.thinking_secs });
             }
+            if !message.images.is_empty() {
+                agent.attachments.insert(index, message.images);
+            }
             agent.messages.push((message.role, message.text));
         }
         if agent.messages.last().is_some_and(|(role, _)| super::asks(role)) {
@@ -212,7 +243,8 @@ impl App {
                     chat.header.pinned = pinned;
                 }
                 if !pinned {
-                    self.book.prune_chats(&folder, current)?;
+                    let keep = self.agent.keep_image_hashes();
+                    self.book.prune_chats(&folder, current, &keep)?;
                 }
             }
             Action::Delete(id) => {
@@ -220,12 +252,16 @@ impl App {
                 if current == Some(id) {
                     self.agent.reset();
                 }
+                let keep = self.agent.keep_image_hashes();
+                let _ = self.book.gc_chat_images(&folder, &keep);
             }
             Action::DeleteAll => {
                 for entry in &self.chats.list.entries {
                     self.book.delete_chat(&folder, entry.id)?;
                 }
                 self.agent.reset();
+                let keep = self.agent.keep_image_hashes();
+                let _ = self.book.gc_chat_images(&folder, &keep);
             }
         }
         self.refresh_chats()

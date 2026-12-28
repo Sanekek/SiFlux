@@ -4,6 +4,7 @@
 use crate::{
     Result,
     assistant::{
+        images::{ImagePart, base64_encode},
         provider::{EFFORTS, Model, Progress, Report},
         stream::ReplyStream,
     },
@@ -249,6 +250,69 @@ fn gemini_text(id: &str) -> bool {
     id.starts_with("gemini-") && !OTHER.iter().any(|word| id.contains(word))
 }
 
+/// Whether an OpenAI chat model accepts image inputs.
+fn openai_vision(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    if id.starts_with("gpt-3.5")
+        || id.starts_with("o1-mini")
+        || id.starts_with("o1-preview")
+        || id.starts_with("o3-mini")
+    {
+        return false;
+    }
+    id.starts_with("gpt-4o")
+        || id.starts_with("gpt-4-turbo")
+        || id.starts_with("gpt-4.1")
+        || id.starts_with("gpt-4.5")
+        || id.starts_with("gpt-5")
+        || id.starts_with("gpt-6")
+        || id.starts_with("chatgpt-")
+        || id.starts_with("o1")
+        || id.starts_with("o3")
+        || id.starts_with("o4")
+}
+
+/// Whether an LM Studio model entry reports or indicates vision support.
+fn lmstudio_vision(model: &Value, id: &str) -> bool {
+    if model["capabilities"]["vision"] == true || model["type"].as_str() == Some("vlm") {
+        return true;
+    }
+    let id = id.to_ascii_lowercase();
+    [
+        "-vl",
+        "vl-",
+        "vision",
+        "llava",
+        "pixtral",
+        "gemma-3",
+        "gemma3",
+        "minicpm-v",
+        "internvl",
+        "moondream",
+        "molmo",
+        "qwen2-vl",
+        "qwen2.5-vl",
+        "qwen3-vl",
+    ]
+    .iter()
+    .any(|hint| id.contains(hint))
+}
+
+/// Whether an OpenRouter model entry accepts image inputs.
+fn openrouter_vision(model: &Value) -> bool {
+    model["architecture"]["input_modalities"]
+        .as_array()
+        .is_some_and(|mods| mods.iter().any(|m| m.as_str() == Some("image")))
+}
+
+/// Whether Ollama's `POST /api/show` reports vision support.
+fn ollama_vision(body: &[u8]) -> bool {
+    let Ok(data) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    data["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("vision")))
+}
+
 /// The thinking levels Anthropic reports for a model. Another level is an error.
 fn anthropic_efforts(model: &Value) -> Vec<&'static str> {
     let effort = &model["capabilities"]["effort"];
@@ -315,8 +379,12 @@ fn parse_models(api: Api, body: &[u8]) -> Option<Vec<Model>> {
                 }
         })
         .map(|(m, name)| match api {
-            Api::Anthropic => Model::from(name).with_efforts(&anthropic_efforts(m)),
-            _ => name.into(),
+            Api::Anthropic => Model::from(name).with_efforts(&anthropic_efforts(m)).with_vision(true),
+            Api::Gemini => Model::from(name).with_vision(true),
+            Api::OpenAi => Model::from(name).with_vision(openai_vision(name)),
+            Api::OpenRouter => Model::from(name).with_vision(openrouter_vision(m)),
+            Api::LmStudio => Model::from(name).with_vision(lmstudio_vision(m, name)),
+            Api::Ollama => Model::from(name),
         })
         .collect::<Vec<_>>();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -342,14 +410,14 @@ pub fn models(api: Api, host: Host, key: Option<&str>, stop: &AtomicBool) -> Res
     let mut models =
         parse_models(api, &body).ok_or_else(|| format!("{} sent an invalid model list.", api.name()))?;
     if api == Api::Ollama {
-        probe_ollama_thinking(host, &mut models, stop);
+        probe_ollama_capabilities(host, &mut models, stop);
     }
     Ok(models)
 }
 
-/// Enriches detected Ollama models with thinking levels via `POST /api/show`.
+/// Enriches detected Ollama models with thinking levels and vision support via `POST /api/show`.
 /// Failures are ignored so model detection still succeeds on older or busy servers.
-fn probe_ollama_thinking(host: Host, models: &mut [Model], stop: &AtomicBool) {
+fn probe_ollama_capabilities(host: Host, models: &mut [Model], stop: &AtomicBool) {
     for model in models.iter_mut().take(SHOW_PROBES) {
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             break;
@@ -360,9 +428,12 @@ fn probe_ollama_thinking(host: Host, models: &mut [Model], stop: &AtomicBool) {
             Ok(mut res) if res.status == 200 => {
                 if let Ok(body) = http::read_all(&mut res.body, 1 << 20) {
                     let (efforts, default) = ollama_thinking(&body);
+                    let vision = ollama_vision(&body);
+                    let mut updated = model.clone().with_vision(vision);
                     if !efforts.is_empty() {
-                        *model = model.clone().with_efforts(&efforts).with_default_effort(default);
+                        updated = updated.with_efforts(&efforts).with_default_effort(default);
                     }
+                    *model = updated;
                 }
             }
             Err(e)
@@ -418,19 +489,42 @@ pub fn schema(calculate: bool) -> Value {
     schema
 }
 
-pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate: bool) -> Value {
+pub fn body(
+    api: Api,
+    model: &str,
+    effort: Option<&str>,
+    prompt: &str,
+    images: &[ImagePart],
+    calculate: bool,
+) -> Value {
     let schema = schema(calculate);
-    let messages = json!([{"role": "user", "content": prompt}]);
+    let openai_content = if images.is_empty() {
+        json!(prompt)
+    } else {
+        let mut parts = Vec::with_capacity(images.len() + 1);
+        parts.push(json!({"type": "text", "text": prompt}));
+        for img in images {
+            let url = format!("data:{};base64,{}", img.mime, base64_encode(&img.bytes));
+            parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+        }
+        json!(parts)
+    };
+    let openai_messages = json!([{"role": "user", "content": openai_content}]);
     let openai_format = json!({"type": "json_schema",
         "json_schema": {"name": "siflux_reply", "strict": true, "schema": schema}});
     match api {
         Api::Ollama => {
             // Ollama truncates prompts beyond its default context window. Leave extra headroom
-            // when thinking is active so reasoning tokens and the JSON reply both fit.
+            // when thinking is active or images are attached so reasoning tokens and reply both fit.
             let headroom = if effort.is_some_and(|level| level != "off") { 16384 } else { 8192 };
-            let tokens = prompt.len() / 3 + headroom;
+            let tokens = prompt.len() / 3 + images.len() * 1024 + headroom;
             let context = tokens.div_ceil(4096).saturating_mul(4096).clamp(8192, 131072);
-            let mut body = json!({"model": model, "messages": messages, "stream": true, "format": schema,
+            let mut msg = json!({"role": "user", "content": prompt});
+            if !images.is_empty() {
+                let encoded: Vec<_> = images.iter().map(|img| base64_encode(&img.bytes)).collect();
+                msg["images"] = json!(encoded);
+            }
+            let mut body = json!({"model": model, "messages": [msg], "stream": true, "format": schema,
                    "options": {"temperature": 0, "num_ctx": context}});
             match effort {
                 Some("off") => body["think"] = json!(false),
@@ -440,14 +534,32 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate
             }
             body
         }
-        Api::LmStudio => json!({"model": model, "messages": messages, "stream": true, "temperature": 0,
+        Api::LmStudio => json!({"model": model, "messages": openai_messages, "stream": true, "temperature": 0,
             "response_format": openai_format}),
         // Reasoning models reject sampling parameters; keep provider defaults.
-        Api::OpenAi => json!({"model": model, "messages": messages, "stream": true,
+        Api::OpenAi => json!({"model": model, "messages": openai_messages, "stream": true,
             "response_format": openai_format}),
-        Api::OpenRouter => json!({"model": model, "messages": messages, "stream": true,
+        Api::OpenRouter => json!({"model": model, "messages": openai_messages, "stream": true,
             "response_format": openai_format, "provider": {"require_parameters": true}}),
         Api::Anthropic => {
+            let content = if images.is_empty() {
+                json!(prompt)
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                parts.push(json!({"type": "text", "text": prompt}));
+                for img in images {
+                    parts.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.mime,
+                            "data": base64_encode(&img.bytes)
+                        }
+                    }));
+                }
+                json!(parts)
+            };
+            let messages = json!([{"role": "user", "content": content}]);
             let mut body = json!({"model": model, "max_tokens": 64000, "stream": true, "messages": messages,
                 "output_config": {"format": {"type": "json_schema", "schema": schema}}});
             if let Some(effort) = effort {
@@ -460,7 +572,21 @@ pub fn body(api: Api, model: &str, effort: Option<&str>, prompt: &str, calculate
         }
         Api::Gemini => {
             // Google keeps requests for later turns unless told not to.
-            let mut body = json!({"model": model, "input": prompt, "stream": true, "store": false,
+            let input = if images.is_empty() {
+                json!(prompt)
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                parts.push(json!({"type": "text", "text": prompt}));
+                for img in images {
+                    parts.push(json!({
+                        "type": "image",
+                        "data": base64_encode(&img.bytes),
+                        "mime_type": img.mime
+                    }));
+                }
+                json!(parts)
+            };
+            let mut body = json!({"model": model, "input": input, "stream": true, "store": false,
                 "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}});
             if let Some(effort) = effort {
                 body["generation_config"] = json!({"thinking_level": effort});
@@ -721,6 +847,7 @@ pub struct Request<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub prompt: &'a str,
+    pub images: &'a [ImagePart],
     /// The reply may ask for a calculation.
     pub calculate: bool,
 }
@@ -745,11 +872,11 @@ fn openrouter_usage_at(host: Host, key: &str, stop: &AtomicBool) -> Result<Strin
 }
 
 pub fn chat(request: &Request<'_>, stop: &AtomicBool, report: Report<'_>) -> Result<String> {
-    let Request { api, host, key, model, effort, prompt, calculate } = *request;
+    let Request { api, host, key, model, effort, prompt, images, calculate } = *request;
     if api.remote() && key.is_none() {
         return Err(format!("Add your {} API key first.", api.name()).into());
     }
-    let body = serde_json::to_vec(&body(api, model, effort, prompt, calculate))?;
+    let body = serde_json::to_vec(&body(api, model, effort, prompt, images, calculate))?;
     let mut headers = api.headers(key);
     if api == Api::Anthropic && FALLBACKS.contains(&model) {
         headers.push(("anthropic-beta", Zeroizing::new("server-side-fallback-2026-07-01".into())));
@@ -817,7 +944,16 @@ mod tests {
     }
 
     fn request<'a>(api: Api, port: u16, key: Option<&'a str>, model: &'a str) -> Request<'a> {
-        Request { api, host: Host::Loopback(port), key, model, effort: None, prompt: "hello", calculate: false }
+        Request {
+            api,
+            host: Host::Loopback(port),
+            key,
+            model,
+            effort: None,
+            prompt: "hello",
+            images: &[],
+            calculate: false,
+        }
     }
 
     // Remote dialects are exercised over loopback; TLS is covered in http.rs.
@@ -927,7 +1063,7 @@ mod tests {
         let (port, server) = serve(ok(r#"{"models":[{"name":"models/gemini-helium"}]}"#));
         assert_eq!(
             models(Api::Gemini, Host::Loopback(port), Some("k-123"), &stop).unwrap(),
-            ["gemini-helium".into()]
+            [Model::from("gemini-helium").with_vision(true)]
         );
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(
@@ -959,26 +1095,26 @@ mod tests {
         let schema = schema(true);
         assert!(!schema.to_string().contains("$ref") && schema.get("$defs").is_none());
         assert_eq!(schema["properties"]["connect"]["items"]["required"], json!(["a", "b"]));
-        let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000), true);
+        let ollama = body(Api::Ollama, "smollm:135m", None, &"x".repeat(300_000), &[], true);
         assert_eq!((&ollama["model"], &ollama["stream"]), (&json!("smollm:135m"), &json!(true)));
         assert_eq!(ollama["format"], schema);
         assert!(ollama.get("think").is_none());
         assert_eq!(ollama["options"]["num_ctx"], 110592);
-        assert_eq!(body(Api::Ollama, "m", None, "hi", true)["options"]["num_ctx"], 8192);
-        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", true)["think"], false);
-        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", true)["options"]["num_ctx"], 8192);
-        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", true)["think"], true);
-        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", true)["options"]["num_ctx"], 16384);
-        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", true)["think"], "high");
-        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", true)["options"]["num_ctx"], 16384);
-        let lmstudio = body(Api::LmStudio, "qwen", None, "hi", true);
+        assert_eq!(body(Api::Ollama, "m", None, "hi", &[], true)["options"]["num_ctx"], 8192);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", &[], true)["think"], false);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("off"), "hi", &[], true)["options"]["num_ctx"], 8192);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", &[], true)["think"], true);
+        assert_eq!(body(Api::Ollama, "qwen3", Some("on"), "hi", &[], true)["options"]["num_ctx"], 16384);
+        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", &[], true)["think"], "high");
+        assert_eq!(body(Api::Ollama, "gpt-oss", Some("high"), "hi", &[], true)["options"]["num_ctx"], 16384);
+        let lmstudio = body(Api::LmStudio, "qwen", None, "hi", &[], true);
         assert_eq!(lmstudio["response_format"]["json_schema"]["schema"], schema);
         assert_eq!(lmstudio["messages"][0], json!({"role": "user", "content": "hi"}));
-        let openai = body(Api::OpenAi, "gpt-6.3-astra", None, "hi", true);
+        let openai = body(Api::OpenAi, "gpt-6.3-astra", None, "hi", &[], true);
         assert_eq!(openai["response_format"]["json_schema"]["strict"], true);
         assert!(openai.get("temperature").is_none() && openai.get("provider").is_none());
-        assert_eq!(body(Api::OpenRouter, "a/b", None, "hi", true)["provider"]["require_parameters"], true);
-        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi", true);
+        assert_eq!(body(Api::OpenRouter, "a/b", None, "hi", &[], true)["provider"]["require_parameters"], true);
+        let claude = body(Api::Anthropic, "claude-opus-5-6", Some("high"), "hi", &[], true);
         assert_eq!(
             claude["output_config"],
             json!({"format": {"type": "json_schema", "schema": schema}, "effort": "high"})
@@ -988,21 +1124,82 @@ mod tests {
             (&json!(64000), &json!(true), &json!("default"))
         );
         assert!(claude.get("temperature").is_none() && claude.get("thinking").is_none());
-        let other = body(Api::Anthropic, "claude-haiku-5-5", None, "hi", true);
+        let other = body(Api::Anthropic, "claude-haiku-5-5", None, "hi", &[], true);
         assert!(other.get("fallbacks").is_none() && other["output_config"].get("effort").is_none());
-        let gemini = body(Api::Gemini, "gemini-helium", None, "hi", true);
+        let gemini = body(Api::Gemini, "gemini-helium", None, "hi", &[], true);
         assert_eq!(
             gemini,
             json!({"model": "gemini-helium", "input": "hi", "stream": true, "store": false,
                 "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}})
         );
-        let gemini = body(Api::Gemini, "gemini-helium", Some("xhigh"), "hi", true);
+        let gemini = body(Api::Gemini, "gemini-helium", Some("xhigh"), "hi", &[], true);
         assert_eq!(gemini["generation_config"], json!({"thinking_level": "xhigh"}));
         // The last request of a message offers no further calculation.
-        let last = &body(Api::Ollama, "m", None, "hi", false)["format"];
+        let last = &body(Api::Ollama, "m", None, "hi", &[], false)["format"];
         assert!(schema["properties"]["calculate"].is_object() && last["properties"]["calculate"].is_null());
         assert_eq!(last["required"].as_array().unwrap().len() + 1, schema["required"].as_array().unwrap().len());
         assert!(!last.to_string().contains("calculate"));
+    }
+
+    #[test]
+    fn multimodal_bodies_and_vision_detection_match_each_backend() {
+        let img = ImagePart { mime: "image/png".into(), bytes: b"PNG".to_vec() };
+        let b64 = base64_encode(b"PNG");
+        let parts = [img];
+
+        let anthropic = body(Api::Anthropic, "claude-opus-5-6", None, "check pinout", &parts, false);
+        assert_eq!(
+            anthropic["messages"][0]["content"],
+            json!([
+                {"type": "text", "text": "check pinout"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}
+            ])
+        );
+
+        for api in [Api::OpenAi, Api::OpenRouter, Api::LmStudio] {
+            let req = body(api, "model", None, "check pinout", &parts, false);
+            assert_eq!(
+                req["messages"][0]["content"],
+                json!([
+                    {"type": "text", "text": "check pinout"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{b64}")}}
+                ])
+            );
+        }
+
+        let gemini = body(Api::Gemini, "gemini-helium", None, "check pinout", &parts, false);
+        assert_eq!(
+            gemini["input"],
+            json!([
+                {"type": "text", "text": "check pinout"},
+                {"type": "image", "data": b64, "mime_type": "image/png"}
+            ])
+        );
+
+        let ollama = body(Api::Ollama, "qwen2.5-vl:7b", None, "check pinout", &parts, false);
+        assert_eq!(ollama["messages"][0], json!({"role": "user", "content": "check pinout", "images": [b64]}));
+
+        // Vision capability detection across providers.
+        let or_json = json!({"data": [
+            {"id": "a/text-only", "architecture": {"input_modalities": ["text"]}},
+            {"id": "b/vision", "architecture": {"input_modalities": ["text", "image"]}}
+        ]});
+        let or_models = parse_models(Api::OpenRouter, or_json.to_string().as_bytes()).unwrap();
+        assert!(!or_models[0].vision && or_models[1].vision);
+
+        let lm_json = json!({"data": [
+            {"id": "llama-3.1-8b"},
+            {"id": "qwen2.5-vl-7b"},
+            {"id": "custom-model", "capabilities": {"vision": true}}
+        ]});
+        let lm_models = parse_models(Api::LmStudio, lm_json.to_string().as_bytes()).unwrap();
+        assert!(lm_models.iter().find(|m| m.id == "custom-model").unwrap().vision);
+        assert!(!lm_models.iter().find(|m| m.id == "llama-3.1-8b").unwrap().vision);
+        assert!(lm_models.iter().find(|m| m.id == "qwen2.5-vl-7b").unwrap().vision);
+
+        assert!(ollama_vision(br#"{"capabilities":["completion","vision"]}"#));
+        assert!(!ollama_vision(br#"{"capabilities":["completion","thinking"]}"#));
+        assert!(openai_vision("gpt-6.3-astra") && !openai_vision("o3-mini"));
     }
 
     #[test]
@@ -1202,6 +1399,7 @@ mod tests {
             model: &model,
             effort: None,
             prompt,
+            images: &[],
             calculate: false,
         };
         let reply: Value = serde_json::from_str(&chat(&request, &stop, &|_| {}).unwrap()).unwrap();
@@ -1229,6 +1427,7 @@ mod tests {
             model: "gemini-helium",
             effort: None,
             prompt: "hello",
+            images: &[],
             calculate: false,
         };
         let error = chat(&wrong, &stop, &|_| {}).unwrap_err().to_string();

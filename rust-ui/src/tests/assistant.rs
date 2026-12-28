@@ -1602,3 +1602,143 @@ fn live_streaming_thinking_cleanup_and_keep_thinking_preference() {
     drop(app);
     assert!(fixture.app().agent.keep_thinking, "keep_thinking preference is persisted");
 }
+
+#[test]
+fn chat_image_attachments_preview_persistence_gc_and_text_only_fallback() {
+    use crate::assistant::{
+        images::{self, Attachment, MAX_PER_PROMPT},
+        provider::{Model, Provider},
+    };
+    use image::ImageEncoder;
+    let (fixture, mut app, ctx) = desktop();
+    // Switch to an API provider with one vision model and one text-only model.
+    app.agent.select(Provider::OpenRouter);
+    app.agent.keys.hold(Provider::OpenRouter, "sk-or-test-key");
+    app.agent.catalog.scripted = Some(Ok(vec![
+        Model::from("anthropic/claude-opus-5-6").with_vision(true),
+        Model::from("meta/text-only-8b").with_vision(false),
+    ]));
+    app.agent.refresh_models(&ctx);
+    while app.agent.catalog.loading() {
+        app.agent.poll_models(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.agent.model = 0;
+    assert!(app.agent.current_model_supports_images());
+
+    // Build a valid tiny PNG in memory.
+    let mut png = Vec::new();
+    {
+        let img = [40u8, 180, 140, 255].repeat(16 * 16);
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&img, 16, 16, image::ExtendedColorType::Rgba8)
+            .unwrap();
+    }
+    let prepared = images::normalize_bytes(&png, Some("pinout.png".into())).unwrap();
+    let hash = prepared.meta.hash.clone();
+    let ext = prepared.meta.ext().unwrap();
+
+    // Drag-and-drop onto chat panel decodes off-thread and shows thumbnail in composer.
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1362., 822.))),
+            dropped_files: vec![DroppedFile {
+                name: "pinout.png".into(),
+                bytes: Some(std::sync::Arc::from(png.clone())),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        |ctx| app.layout(ctx),
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.agent.images.pending.is_empty() {
+        app.poll_agent(&ctx);
+        assert!(Instant::now() < deadline, "dropped image did not finish decoding");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.agent.images.pending.len(), 1);
+    assert_eq!(app.agent.images.pending[0].meta.hash, hash);
+
+    // Clicking the preview opens the full-res overlay, and Escape closes it.
+    app.agent.images.open_preview(prepared.meta.clone(), &app.book, app.chats.folder(), &ctx);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app.agent.images.preview.as_ref().is_some_and(|p| p.texture.is_none()) {
+        app.poll_agent(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let overlay = dialog_labels(&mut app, &ctx);
+    assert!(overlay.contains("pinout.png") && overlay.contains("16 × 16"), "{overlay}");
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.agent.images.preview.is_none());
+
+    // Sending a message with the attached image persists sidecar (never inline base64) and shows privacy note.
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("Check this pinout", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert!(app.agent.images.pending.is_empty());
+    assert_eq!(app.agent.attachments.get(&0).map(Vec::len), Some(1));
+    assert!(
+        app.agent.notes.get(&0).and_then(Option::as_deref).is_some_and(|n| n.contains("not scanned")),
+        "{:?}",
+        app.agent.notes
+    );
+    let chat_id = app.agent.chat.as_ref().expect("chat saved").id;
+    let sidecar =
+        fixture.root().join(".siflux-chats").join(".unsaved").join("images").join(format!("{hash}.{ext}"));
+    assert!(sidecar.exists(), "sidecar image must be written on disk");
+    let chat_jsonl = std::fs::read_to_string(
+        fixture.root().join(".siflux-chats").join(".unsaved").join(format!("{chat_id}.jsonl")),
+    )
+    .unwrap();
+    assert!(chat_jsonl.contains(&hash) && !chat_jsonl.contains("data:image/"), "{chat_jsonl}");
+
+    // Reopening the saved chat restores attachment metadata and allows follow-up turns.
+    app.agent.reset();
+    app.open_chat(chat_id).unwrap();
+    assert_eq!(app.agent.attachments.get(&0).map(Vec::len), Some(1));
+
+    // Switching to a text-only model mid-chat blocks new attachments but lets text follow-ups continue gracefully.
+    app.agent.model = 1;
+    assert!(!app.agent.current_model_supports_images());
+    assert!(app.agent.image_disabled_reason().is_some());
+    app.agent.images.stage_prepared(prepared.clone(), &ctx);
+    assert!(app.send_agent("New image on text-only", ctx.clone()).is_err());
+    app.agent.images.clear_pending();
+    app.agent.scripted = Some(answer().to_string());
+    app.send_agent("Follow-up without new image", ctx.clone()).unwrap();
+    finish_reply(&mut app, &ctx);
+    assert_eq!(app.agent.messages.len(), 4);
+
+    // Chat-only isolation excludes Agent-mode turns and their images.
+    app.agent.model = 0;
+    app.agent.set_chat_only(true);
+    let (chat_prompt, chat_parts) = app
+        .agent
+        .prompt_with_images_for_test(
+            &app.project,
+            app.board(),
+            "General question",
+            &[],
+            true,
+            &app.book,
+            app.chats.folder(),
+        )
+        .unwrap();
+    assert!(chat_parts.is_empty() && !chat_prompt.contains("pinout.png"), "{chat_prompt}");
+
+    // Cap at MAX_PER_PROMPT (8) images per prompt.
+    for _ in 0..MAX_PER_PROMPT {
+        app.agent.images.stage_prepared(prepared.clone(), &ctx);
+    }
+    assert_eq!(app.agent.images.pending.len(), MAX_PER_PROMPT);
+    assert!(app.agent.images.attach(vec![images::ImageInput::Bytes { bytes: png, name: None }], &ctx).is_some());
+    app.agent.images.clear_pending();
+
+    // Deleting the chat garbage-collects the unreferenced sidecar image.
+    app.book.delete_chat(".unsaved", chat_id).unwrap();
+    app.book.gc_chat_images(".unsaved", &std::collections::BTreeSet::new()).unwrap();
+    assert!(!sidecar.exists(), "unreferenced sidecar image must be garbage-collected");
+    let _ = Attachment::valid_hash(&hash);
+}

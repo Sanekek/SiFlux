@@ -130,7 +130,7 @@ fn placement_circuits() {
                     let prompt = agent.prompt(&project, named("uno"), &text, None, false).unwrap();
                     let choice = Choice { effort: None, name: model.clone(), key: None, session: Arc::default() };
                     let start = Instant::now();
-                    let reply = provider.request(&prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                    let reply = provider.request(&prompt, &[], &choice, false, &AtomicBool::default(), &|_| {});
                     let seconds = start.elapsed().as_secs();
                     match reply {
                         Ok(reply) => {
@@ -168,7 +168,8 @@ fn placement_replies() {
                     asked = format!("asked with {} bytes; ", prompt.len());
                     std::fs::write(file("prompt"), prompt).unwrap();
                     let answer = if let Some((provider, choice)) = assistant() {
-                        let answer = provider.request(prompt, &choice, false, &AtomicBool::default(), &|_| {});
+                        let answer =
+                            provider.request(prompt, &[], &choice, false, &AtomicBool::default(), &|_| {});
                         let answer = answer.map_err(|error| error.to_string())?;
                         std::fs::write(file("correction"), &answer).unwrap();
                         answer

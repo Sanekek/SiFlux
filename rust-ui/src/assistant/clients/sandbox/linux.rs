@@ -7,7 +7,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{FileExt, MetadataExt, PermissionsExt},
+        fs::{FileExt, FileTypeExt, MetadataExt, PermissionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -89,8 +89,90 @@ fn executables(binary: &str) -> Result<Vec<PathBuf>> {
 pub struct Confinement {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
+    /// Unix sockets outside the sandbox the client may connect to.
+    pub connect: Vec<PathBuf>,
     /// Private temporary directory, passed as TMPDIR.
     pub tmp: PathBuf,
+    /// Session D-Bus socket to expose through DBUS_SESSION_BUS_ADDRESS.
+    bus: Option<PathBuf>,
+}
+
+/// Resolves the user's session D-Bus Unix socket, if one exists.
+fn session_bus_socket() -> Option<PathBuf> {
+    let address = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    session_bus_from(address.as_deref(), runtime.as_deref(), uid)
+}
+
+/// Percent-decodes a D-Bus address value.
+fn dbus_unescape(raw: &[u8]) -> Option<Vec<u8>> {
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let hi = hex(*raw.get(i + 1)?)?;
+            let lo = hex(*raw.get(i + 2)?)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Formats `unix:path=...` with D-Bus address percent-escaping.
+fn dbus_unix_address(path: &Path) -> String {
+    let mut out = String::from("unix:path=");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.' | b'\\') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02x}"));
+        }
+    }
+    out
+}
+
+fn session_bus_from(
+    address: Option<&std::ffi::OsStr>,
+    runtime: Option<&std::ffi::OsStr>,
+    uid: u32,
+) -> Option<PathBuf> {
+    let valid = |path: PathBuf| -> Option<PathBuf> {
+        if !path.is_absolute() {
+            return None;
+        }
+        let target = fs::canonicalize(&path).ok()?;
+        fs::metadata(&target).ok()?.file_type().is_socket().then_some(target)
+    };
+    if let Some(address) = address {
+        for part in address.as_bytes().split(|&b| b == b';') {
+            let Some(rest) = part.strip_prefix(b"unix:") else { continue };
+            for field in rest.split(|&b| b == b',') {
+                if let Some(socket) = field
+                    .strip_prefix(b"path=")
+                    .and_then(dbus_unescape)
+                    .and_then(|bytes| valid(PathBuf::from(std::ffi::OsString::from_vec(bytes))))
+                {
+                    return Some(socket);
+                }
+            }
+        }
+    }
+    if let Some(socket) = runtime.and_then(|dir| valid(PathBuf::from(dir).join("bus"))) {
+        return Some(socket);
+    }
+    valid(PathBuf::from(format!("/run/user/{uid}/bus")))
 }
 
 impl Confinement {
@@ -108,7 +190,7 @@ impl Confinement {
         // Landlock checks a link's target. systemd-resolved links resolv.conf into /run, and
         // clients with their own resolver, such as the static Codex, need that one file.
         read.extend(fs::canonicalize("/etc/resolv.conf"));
-        Ok(Self { read, write: vec![work.into(), "/dev/null".into()], tmp })
+        Ok(Self { read, write: vec![work.into(), "/dev/null".into()], connect: Vec::new(), tmp, bus: None })
     }
 
     /// The client's own directories or files under HOME, such as its sign-in and state.
@@ -116,6 +198,15 @@ impl Confinement {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME")?);
         self.write.extend(write.iter().map(|path| home.join(path)));
         Ok(self)
+    }
+
+    /// Allows connecting to the user's session D-Bus socket, e.g. for keyring-backed sign-in.
+    pub fn session_bus(mut self) -> Self {
+        if let Some(socket) = session_bus_socket() {
+            self.connect.push(socket.clone());
+            self.bus = Some(socket);
+        }
+        self
     }
 }
 
@@ -133,6 +224,9 @@ pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(bus) = &files.bus {
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", dbus_unix_address(bus));
+    }
     let parent = std::process::id() as i32;
     if !limit::supported() {
         return Err("Assistant clients need Linux 6.2 or newer with Landlock.".into());
@@ -146,6 +240,9 @@ pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result
     }
     for path in &files.write {
         allowed.allow(path, limit::WRITE)?;
+    }
+    for path in &files.connect {
+        allowed.allow(path, limit::CONNECT)?;
     }
     allowed.limit(&mut cmd);
     // SAFETY: only system calls after fork.
@@ -331,7 +428,9 @@ mod tests {
                 let files = Confinement {
                     read: vec!["/usr".into(), "/proc".into()],
                     write: vec![work.into()],
+                    connect: Vec::new(),
                     tmp: work.into(),
+                    bus: None,
                 };
                 let target = if path.is_relative() { work.join(path) } else { path.into() };
                 let out = confined("/usr/bin/cat", work, &files)?.arg(target).output()?;
@@ -365,5 +464,40 @@ mod tests {
         assert!(loader.is_absolute());
         assert_eq!(executables(me.to_str().unwrap()).unwrap().len(), 2);
         assert!(interpreter("/etc/hostname").is_err() || interpreter("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn session_bus_accepts_only_real_unix_sockets() {
+        workspace(|work| {
+            let sock = work.join("bus");
+            let _listener = std::os::unix::net::UnixListener::bind(&sock)?;
+            let regular = work.join("file");
+            fs::write(&regular, "not a socket")?;
+
+            let addr = format!("unix:path={},guid=123", sock.display());
+            assert_eq!(session_bus_from(Some(addr.as_ref()), None, u32::MAX), Some(sock.clone()));
+
+            // Non-sockets and relative paths are skipped in favour of a later valid socket.
+            let mixed =
+                format!("unix:path={};unix:path=relative/bus;unix:path={}", regular.display(), sock.display());
+            assert_eq!(session_bus_from(Some(mixed.as_ref()), None, u32::MAX), Some(sock.clone()));
+
+            // Falls back to XDG_RUNTIME_DIR/bus when DBUS_SESSION_BUS_ADDRESS has no valid socket.
+            let bad = format!("unix:path={}", regular.display());
+            assert_eq!(session_bus_from(Some(bad.as_ref()), Some(work.as_os_str()), u32::MAX), Some(sock));
+
+            // Directories and non-sockets alone yield nothing.
+            let dir_addr = format!("unix:path={}", work.display());
+            assert_eq!(session_bus_from(Some(dir_addr.as_ref()), None, u32::MAX), None);
+
+            // Escaped paths with spaces round-trip cleanly.
+            let spaced = work.join("my bus");
+            let _spaced_listener = std::os::unix::net::UnixListener::bind(&spaced)?;
+            let encoded = dbus_unix_address(&spaced);
+            assert!(encoded.contains("my%20bus"), "{encoded}");
+            assert_eq!(session_bus_from(Some(encoded.as_ref()), None, u32::MAX), Some(spaced));
+            Ok(())
+        })
+        .unwrap();
     }
 }

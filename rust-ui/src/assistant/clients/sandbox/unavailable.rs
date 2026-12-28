@@ -22,6 +22,7 @@ pub fn trusted(_: &str) -> bool {
 pub struct Confinement {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
+    pub connect: Vec<PathBuf>,
     pub tmp: PathBuf,
 }
 
@@ -31,6 +32,9 @@ impl Confinement {
     }
     pub fn home(self, _: &[&str]) -> Result<Self> {
         unavailable()
+    }
+    pub fn session_bus(self) -> Self {
+        self
     }
 }
 

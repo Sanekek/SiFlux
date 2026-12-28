@@ -306,7 +306,7 @@ restricted. A failed request never retries with weaker restrictions.
 | Read and write | The private directory and `/dev/null` |
 | Codex | `~/.codex` |
 | Claude Code | `~/.claude`, `~/.claude.json`, an absolute `CLAUDE_CONFIG_DIR` |
-| Antigravity | `~/.gemini` |
+| Antigravity | `~/.gemini`, and connects to the session D-Bus socket for its keyring sign-in |
 | OpenCode | Read `~/.config/opencode`; write its data, cache and state directories |
 
 - **Claude Code** runs without tools, settings, MCP servers or saved sessions.

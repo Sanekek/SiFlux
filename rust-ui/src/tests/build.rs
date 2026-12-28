@@ -109,14 +109,20 @@ fn a_build_asks_for_what_its_board_needs() {
     for expected in [
         "ESP32 boards",
         "Install for ESP32",
-        "SiFlux downloads 1.5 GB from Arduino and GitHub and needs 5.6 GB of space. This includes the Arduino compiler.",
+        "1.5 GB",
+        "5.6 GB",
+        "Arduino & GitHub",
+        "Includes the Arduino AVR compiler.",
     ] {
         assert!(text.contains(expected), "{expected} missing from {text}");
     }
     let root = fixture.install_tools();
     fs::remove_dir_all(root.join("esp32")).unwrap();
     let text = asked(&mut app);
-    assert!(text.contains("SiFlux downloads 1.4 GB from GitHub and needs 5.2 GB of space."), "{text}");
+    for expected in ["1.4 GB", "5.2 GB", "GitHub"] {
+        assert!(text.contains(expected), "{expected} missing from {text}");
+    }
+    assert!(!text.contains("Includes the Arduino AVR compiler."), "{text}");
     // An AVR board needs less.
     app.select_board(named("uno")).unwrap();
     assert!(asked(&mut app).contains("Trust this project?"));

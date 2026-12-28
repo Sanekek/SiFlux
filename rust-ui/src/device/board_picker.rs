@@ -165,7 +165,7 @@ impl Picker {
             search.request_focus();
             self.focus = ui.is_sizing_pass();
         }
-        let (filter_changed, open_more) = self.subbar(ui, app.project.graph.is_none());
+        let (filter_changed, open_more) = self.subbar(ui, app.project.graph.is_some());
         if open_more {
             crate::more_boards::open(app, ui.ctx());
             return false;
@@ -286,7 +286,7 @@ impl Picker {
     }
 
     /// Quiet underline family tabs on the left and `More boards…` on the right.
-    fn subbar(&mut self, ui: &mut Ui, allow_more: bool) -> (bool, bool) {
+    fn subbar(&mut self, ui: &mut Ui, has_wiring: bool) -> (bool, bool) {
         let old = self.family;
         let (bar, _) = ui.allocate_exact_size(vec2(WIDTH, SUBBAR_HEIGHT), Sense::hover());
         let p = ui.painter();
@@ -326,24 +326,25 @@ impl Picker {
             x += text_w + 14.;
         }
 
-        let mut open_more = false;
-        if allow_more {
-            let label = "More boards…";
-            let w = p.layout_no_wrap(label.into(), FontId::monospace(11.), INK).size().x + 14.;
-            let rect =
-                Align2::RIGHT_CENTER.anchor_size(pos2(bar.right() - 10., bar.center().y), vec2(w.ceil(), 22.));
-            let res = ui
-                .interact(rect, ui.id().with("more-boards"), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-            let hot = res.hovered() || res.has_focus();
-            if hot {
-                p.rect_filled(rect, 2., rgb(0x25272b));
-            }
-            text(p, rect.center(), Align2::CENTER_CENTER, label, 11., if hot { INK } else { DETAIL });
-            open_more = res.clicked();
+        let label = "More boards…";
+        let hint = if has_wiring {
+            "Add board packages (for code-only sketches)"
+        } else {
+            "Add board packages from Arduino or a maker link"
+        };
+        let w = p.layout_no_wrap(label.into(), FontId::monospace(11.), INK).size().x + 14.;
+        let rect = Align2::RIGHT_CENTER.anchor_size(pos2(bar.right() - 10., bar.center().y), vec2(w.ceil(), 22.));
+        let res = ui
+            .interact(rect, ui.id().with("more-boards"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(hint);
+        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let hot = res.hovered() || res.has_focus();
+        if hot {
+            p.rect_filled(rect, 2., rgb(0x25272b));
         }
-        (old != self.family, open_more)
+        text(p, rect.center(), Align2::CENTER_CENTER, label, 11., if hot { INK } else { DETAIL });
+        (old != self.family, res.clicked())
     }
 
     fn list(&self, ui: &mut Ui, current: &str, reveal: bool) -> Option<usize> {

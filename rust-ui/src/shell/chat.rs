@@ -935,10 +935,16 @@ impl App {
         let body_rect = Rect::from_min_max(pos2(panel.left(), header_rect.bottom() + 1.), panel.max);
         ui.painter().rect_filled(body_rect, 0., PAPER);
 
+        let queued_h =
+            if self.agent.queued.is_empty() { 0. } else { self.agent.queued.len().min(3) as f32 * 26. + 10. };
         let composer_height = (panel.height() - 150.).clamp(132., 146.);
         let composer_rect = Rect::from_min_max(panel.left_bottom() - vec2(0., composer_height), panel.max);
+        let queue_rect = Rect::from_min_max(
+            pos2(panel.left() + 10., (composer_rect.top() - queued_h).max(body_rect.top())),
+            pos2(panel.right() - 10., composer_rect.top() - if queued_h > 0. { 2. } else { 0. }),
+        );
 
-        let stream_rect = Rect::from_min_max(body_rect.min, pos2(panel.right(), composer_rect.top()));
+        let stream_rect = Rect::from_min_max(body_rect.min, pos2(panel.right(), queue_rect.top()));
         let mut history = pane(ui, stream_rect.shrink2(vec2(10., 2.)), "conversation");
         if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
             self.panes.close_changes();
@@ -951,6 +957,111 @@ impl App {
             .show(&mut history, |ui| {
                 focus_prompt = self.conversation(ui, stream_h);
             });
+
+        // Queued follow-up prompts shown cleanly above the composer card.
+        if !self.agent.queued.is_empty() && queue_rect.height() >= 20. {
+            ui.painter().rect(
+                queue_rect,
+                4.,
+                rgb(0x181a1d),
+                Stroke::new(1_f32, rgb(0x2b2d32)),
+                StrokeKind::Inside,
+            );
+            let mut qpane = pane(ui, queue_rect.shrink2(vec2(6., 4.)), "queued-prompts");
+            let mut send_now = false;
+            let mut edit_idx = None;
+            let mut drop_idx = None;
+            let paused = self.agent.queued_paused || self.agent.build.is_some();
+            let ready = self.agent.ready();
+            ScrollArea::vertical().id_salt("queued-prompts-scroll").auto_shrink([false, false]).show(
+                &mut qpane,
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    for (idx, item) in self.agent.queued.iter().enumerate() {
+                        let (row_rect, _) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+                        let mut row = pane(ui, row_rect, &format!("queued-row-{idx}"));
+                        row.horizontal_centered(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.;
+                            let (badge, color) = if paused { ("Paused", AMBER) } else { ("Queued", SIM) };
+                            ui.label(RichText::new(badge).size(10.5).color(color));
+                            let mut right_w = 74.;
+                            if idx == 0 && paused && ready {
+                                right_w += 42.;
+                            }
+                            let preview_w = (ui.available_width() - right_w).max(24.);
+                            let one_line = item.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let font = FontId::monospace(11.5);
+                            let fitted = fit_label(ui.painter(), &one_line, &font, preview_w);
+                            let (trect, tres) = ui.allocate_exact_size(vec2(preview_w, 20.), Sense::hover());
+                            text(
+                                ui.painter(),
+                                pos2(trect.left(), trect.center().y),
+                                Align2::LEFT_CENTER,
+                                &fitted,
+                                11.5,
+                                INK,
+                            );
+                            tres.on_hover_text(item);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.;
+                                let del =
+                                    chat_footer_button(ui, "×", ChatBtnStyle::Quiet, true, 20., None, false, None);
+                                if del.on_hover_text("Remove queued follow-up").clicked() {
+                                    drop_idx = Some(idx);
+                                }
+                                let edit = chat_footer_button(
+                                    ui,
+                                    "Edit",
+                                    ChatBtnStyle::Quiet,
+                                    true,
+                                    20.,
+                                    None,
+                                    false,
+                                    None,
+                                );
+                                if edit.on_hover_text("Move back to prompt box").clicked() {
+                                    edit_idx = Some(idx);
+                                }
+                                if idx == 0 && paused && ready {
+                                    let go = chat_footer_button(
+                                        ui,
+                                        "Send",
+                                        ChatBtnStyle::Blue,
+                                        true,
+                                        20.,
+                                        None,
+                                        false,
+                                        None,
+                                    );
+                                    if go.on_hover_text("Send queued follow-up now").clicked() {
+                                        send_now = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                },
+            );
+            if let Some(idx) = drop_idx {
+                self.agent.queued.remove(idx);
+                if self.agent.queued.is_empty() {
+                    self.agent.queued_paused = false;
+                }
+            } else if let Some(idx) = edit_idx {
+                let text = self.agent.queued.remove(idx);
+                let prev = std::mem::replace(&mut self.panes.draft, text);
+                if !prev.trim().is_empty() {
+                    self.agent.queued.insert(idx, prev);
+                }
+                if self.agent.queued.is_empty() {
+                    self.agent.queued_paused = false;
+                }
+                focus_prompt = true;
+            } else if send_now {
+                self.dispatch_queued(ui.ctx());
+            }
+        }
 
         // Unified card: [context strip] [prompt textarea] [Agent|Chat · model · Auto · Send]
         let card_rect = Rect::from_min_max(
@@ -1113,16 +1224,24 @@ impl App {
         if enter && !slash_matches.is_empty() {
             slash_run = Some(slash_matches[self.panes.slash_index].name);
         }
+        let hint_text = if enabled {
+            format!("Ask {}…", self.agent.provider.label())
+        } else {
+            "Queue a follow-up…".into()
+        };
         let draft = ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
                 TextEdit::multiline(&mut self.panes.draft)
                     .id(id)
-                    .hint_text(format!("Ask {}…", self.agent.provider.label()))
+                    .hint_text(hint_text)
                     .frame(false)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2),
             )
         });
+        if focus_prompt {
+            input.memory_mut(|m| m.request_focus(id));
+        }
         let hover_rect = Rect::from_min_max(
             pos2(card_rect.left() + 1., ctx_rect.bottom() + 1.),
             pos2(card_rect.right() - 1., footer_rect.top()),
@@ -1148,7 +1267,8 @@ impl App {
         if !slash_matches.is_empty() {
             let menu_w = card_rect.width().max(220.);
             let menu_h = slash_matches.len() as f32 * 26. + 2.;
-            let menu_y = (card_rect.top() - 6. - menu_h).max(header_rect.bottom() + 4.);
+            let menu_anchor = if self.agent.queued.is_empty() { card_rect.top() } else { queue_rect.top() };
+            let menu_y = (menu_anchor - 6. - menu_h).max(header_rect.bottom() + 4.);
             Area::new(Id::new("chat-slash-menu"))
                 .order(Order::Foreground)
                 .fixed_pos(pos2(card_rect.left(), menu_y))
@@ -1232,8 +1352,14 @@ impl App {
 
         let mut controls = pane(ui, footer_rect, "chat-controls");
         let busy = !self.agent.ready();
-        let can_send = self.agent.ready() && !self.panes.draft.trim().is_empty();
-        let mut send = enter;
+        let draft_non_empty = !self.panes.draft.trim().is_empty();
+        let can_send = self.agent.ready() && draft_non_empty;
+        let can_queue = busy && draft_non_empty && !self.panes.draft.trim_start().starts_with('/');
+        if enter && busy && self.panes.draft.trim_start().starts_with('/') {
+            self.agent.status = "Finish or stop the current request before running slash commands.".into();
+        }
+        let mut send = enter && !busy;
+        let mut queue = enter && can_queue && slash_run.is_none();
         controls.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 3.;
             let mut chat = self.agent.chat_only;
@@ -1315,7 +1441,7 @@ impl App {
                 let width = ui.painter().layout_no_wrap(name.to_owned(), FontId::monospace(11.5), INK).size().x;
                 (width + 27.).min(BOARD_WIDTH) + 3.
             });
-            let send_w = 27. + board_w;
+            let send_w = 27. + board_w + if can_queue { 27. } else { 0. };
             let model_max_w = (ui.available_width() - auto_w - send_w - 4.).max(64.);
 
             if models.is_empty() {
@@ -1543,6 +1669,7 @@ impl App {
                 };
                 if send_btn.clicked() {
                     if busy {
+                        self.agent.queued_paused = !self.agent.queued.is_empty();
                         if self.agent.verifying() {
                             self.cancel_run();
                         } else if self.agent.uploads.busy() {
@@ -1552,6 +1679,23 @@ impl App {
                         }
                     } else {
                         send = true;
+                    }
+                }
+                if can_queue {
+                    let q_btn = chat_footer_button_id(
+                        ui,
+                        Id::new(("chat", "queue")),
+                        "",
+                        ChatBtnStyle::Blue,
+                        true,
+                        24.,
+                        Some(ChatIcon::Send),
+                        false,
+                        None,
+                    );
+                    q_btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Queue follow-up"));
+                    if q_btn.on_hover_text("Queue follow-up · Enter queues · Shift+Enter adds a line").clicked() {
+                        queue = true;
                     }
                 }
                 if !chat {
@@ -1609,6 +1753,12 @@ impl App {
             self.panes.slash_index = 0;
             self.panes.slash_dismissed = None;
             self.execute_slash_command(&format!("/{cmd}"), ui.ctx());
+            ui.memory_mut(|m| m.request_focus(id));
+        } else if queue && can_queue {
+            let text = std::mem::take(&mut self.panes.draft);
+            self.panes.slash_index = 0;
+            self.panes.slash_dismissed = None;
+            self.agent.queue(text);
             ui.memory_mut(|m| m.request_focus(id));
         } else if send && can_send {
             let text = std::mem::take(&mut self.panes.draft);

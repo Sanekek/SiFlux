@@ -159,6 +159,7 @@ impl App {
             && let Err(e) = self.advance(ctx)
         {
             self.agent.status = e.to_string();
+            self.agent.pause_queue();
         }
     }
 
@@ -215,14 +216,17 @@ impl App {
         let counted = std::mem::take(&mut self.agent.counted);
         if self.agent.run.take() != Some(self.monitor.number()) {
             self.agent.status = "Another run took the place of this one. Ask the assistant again.".into();
+            self.agent.pause_queue();
             return;
         }
         if !self.finish_fields() || self.stale() {
             self.agent.status = "Stopped, because the project changed during the run.".into();
+            self.agent.pause_queue();
             return;
         }
         let Some(mut report) = self.monitor.report() else {
             self.agent.status = "The run left no result. See Output.".into();
+            self.agent.pause_queue();
             return;
         };
         if upload {
@@ -249,6 +253,7 @@ impl App {
                 Kind::Upload => format!("{} {changed}", report.short),
                 _ => changed.into(),
             };
+            self.agent.pause_queue();
             return;
         }
         self.agent.auto.note(report.outcome(self.project.graph.as_ref()));
@@ -259,6 +264,7 @@ impl App {
         }
         if let Err(e) = self.send_result(report, ctx) {
             self.agent.status = e.to_string();
+            self.agent.pause_queue();
         }
     }
 

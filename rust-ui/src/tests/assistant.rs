@@ -1304,3 +1304,123 @@ fn hidden_passwords_come_back_with_the_reply() {
     drop(app);
     assert!(!fixture.app().agent.hides_secrets(), "the choice is remembered");
 }
+
+#[test]
+fn chat_links_open_copy_icon_is_muted_and_follow_ups_queue_while_busy() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let ctx = Context::default();
+    app.agent.catalog.models = vec!["gpt-6.3-astra".into()];
+    let find_text = |out: FullOutput, needle: &str| {
+        text_shapes(out)
+            .find(|(text, _, _)| text == needle)
+            .map(|(_, rect, _)| rect)
+            .unwrap_or_else(|| panic!("missing text {needle:?}"))
+    };
+
+    // 1. Bare and markdown web links in assistant replies open on click, and the copy icon is muted at rest.
+    app.agent.messages = vec![
+        ("You".into(), "Where are the docs?".into()),
+        (
+            "Codex".into(),
+            "See https://docs.github.com/en/copilot/reference/ai-models/supported-models. Also [guide](https://a.b/guide)."
+                .into(),
+        ),
+    ];
+    let out = frame(&mut app, &ctx, vec![]);
+    let copy_stroke = out
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            Shape::Rect(r) if (r.rect.size() - vec2(7., 8.5)).length() < 0.5 => Some(r.stroke.color),
+            _ => None,
+        })
+        .expect("missing copy button stroke");
+    assert_eq!(copy_stroke, theme::rgb(0x5c6068), "copy icon should be darker at rest");
+
+    let bare_rect = text_shapes(out.clone())
+        .find(|(text, _, _)| text.contains("https://docs.github.com/"))
+        .map(|(_, rect, _)| rect)
+        .expect("missing bare link in reply");
+    let [moved, press, release] = click_events(bare_rect.center());
+    frame(&mut app, &ctx, vec![moved]);
+    frame(&mut app, &ctx, vec![press]);
+    let out = frame(&mut app, &ctx, vec![release]);
+    assert!(
+        out.platform_output.commands.contains(&OutputCommand::OpenUrl(OpenUrl::new_tab(
+            "https://docs.github.com/en/copilot/reference/ai-models/supported-models"
+        ))),
+        "{:?}",
+        out.platform_output.commands
+    );
+
+    // 2. Follow-up prompts can be queued while the assistant is busy, edited/removed, and auto-dispatched.
+    let answer = |summary: &str| {
+        json!({
+            "summary": summary,
+            "files": [],
+            "action": "none",
+            "contact": 0,
+            "parts": [],
+            "remove": [],
+            "disconnect": [],
+            "connect": [],
+            "commands": []
+        })
+        .to_string()
+    };
+    app.agent.scripted = Some(answer("First reply"));
+    app.send_agent("First prompt", ctx.clone()).unwrap();
+    assert!(app.agent.busy());
+
+    // Focus the composer, type a follow-up while busy, and queue it via the Queue button.
+    let hint_rect = find_text(frame(&mut app, &ctx, vec![]), "Queue a follow-up…");
+    click(&mut app, &ctx, hint_rect.center());
+    frame(&mut app, &ctx, vec![Event::Text("Follow-up question".into())]);
+    assert_eq!(app.panes.draft(), "Follow-up question");
+    let queue_btn = ctx.read_response(Id::new(("chat", "queue"))).expect("missing Queue button while busy").rect;
+    click(&mut app, &ctx, queue_btn.center());
+    assert_eq!(app.agent.queued, ["Follow-up question"]);
+    assert!(app.panes.draft().is_empty());
+
+    // Edit moves it back to the composer draft; pressing Enter while busy queues it again.
+    let edit_btn = text_shapes(frame(&mut app, &ctx, vec![]))
+        .filter(|(text, rect, _)| text == "Edit" && rect.top() > 100.)
+        .map(|(_, rect, _)| rect)
+        .last()
+        .expect("missing queued Edit button");
+    click(&mut app, &ctx, edit_btn.center());
+    assert!(app.agent.queued.is_empty());
+    assert_eq!(app.panes.draft(), "Follow-up question");
+    frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(app.agent.queued, ["Follow-up question"]);
+    assert!(app.panes.draft().is_empty());
+
+    app.agent.scripted = Some(answer("Second reply"));
+    // First turn finishes and automatically starts the queued follow-up.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.agent.messages.iter().all(|(_, text)| text != "Second reply") {
+        app.poll_agent(&ctx);
+        frame(&mut app, &ctx, vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "queued follow-up did not finish: {:?}", app.agent.messages);
+    }
+    assert!(app.agent.queued.is_empty());
+    assert!(app.agent.messages.iter().any(|(r, t)| r == "You" && t == "Follow-up question"));
+    assert!(app.agent.messages.iter().any(|(_, t)| t == "Second reply"));
+
+    // Stopping a turn pauses queued follow-ups instead of auto-sending them.
+    app.agent.scripted = Some(answer("Cancelled turn"));
+    app.send_agent("Third prompt", ctx.clone()).unwrap();
+    app.agent.queue("Wait after stop".into());
+    app.agent.cancel();
+    while app.agent.busy() {
+        app.poll_agent(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.agent.queued_paused);
+    assert_eq!(app.agent.queued, ["Wait after stop"]);
+    let paused_ui = labels(frame(&mut app, &ctx, vec![]));
+    assert!(paused_ui.contains("Paused"), "{paused_ui}");
+    assert!(paused_ui.contains("Send"), "{paused_ui}");
+}

@@ -454,6 +454,7 @@ impl App {
         }
         self.agent.extra = Some((self.monitor.number(), Report::upload_failed(reason)));
         self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));
+        self.agent.pause_queue();
     }
 
     /// The program is on the board. Reads what it prints.
@@ -531,6 +532,7 @@ impl App {
                 }
                 self.agent.counted = false;
                 self.agent.status = "Stopped".into();
+                self.agent.pause_queue();
             }
         }
     }
@@ -546,6 +548,7 @@ impl App {
         self.agent.counted = false;
         self.agent.status = format!("Stopped. {}", report.short);
         self.agent.extra = Some((self.monitor.number(), report));
+        self.agent.pause_queue();
     }
 
     /// What the board printed so far. Closes the port.
@@ -584,6 +587,7 @@ impl App {
                     // The user closed the window with the details, or changed the project.
                     self.agent.counted = false;
                     self.agent.status = "Nothing was uploaded.".into();
+                    self.agent.pause_queue();
                 }
             }
             Step::Reading(mut reading) => {
@@ -621,6 +625,7 @@ impl App {
             }
             self.agent.counted = false;
             self.agent.status = "Stopped, because the project changed.".into();
+            self.agent.pause_queue();
             return;
         };
         let refused = match found {

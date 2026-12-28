@@ -1143,7 +1143,22 @@ pub fn chat_message(ui: &mut Ui, role: &str, body: &str) {
             }
             ui.label(RichText::new(role).size(12.).color(MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let copy = chat_button(ui, "", ChatBtnStyle::Quiet, true, 22., Some(ChatIcon::Copy), false, None);
+                let (rect, copy) = ui.allocate_exact_size(vec2(28., 22.), Sense::click());
+                let copy = copy.on_hover_cursor(CursorIcon::PointingHand);
+                let hovered = copy.hovered() || copy.has_focus();
+                let pressed = copy.is_pointer_button_down_on();
+                if hovered || pressed {
+                    let fill = if pressed { rgb(0x282a30) } else { rgb(0x212328) };
+                    ui.painter().rect_filled(rect, 2., fill);
+                }
+                let fg = if pressed {
+                    INK
+                } else if hovered {
+                    MUTED
+                } else {
+                    rgb(0x5c6068)
+                };
+                paint_chat_icon(ui.painter(), rect.center(), ChatIcon::Copy, fg);
                 copy.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Copy reply"));
                 if copy.on_hover_text("Copy reply").clicked() {
                     ui.ctx().copy_text(body.to_owned());

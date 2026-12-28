@@ -150,14 +150,29 @@ struct Client<'a, R: Read, W: Write> {
     input: BufReader<io::Take<R>>,
     output: W,
     calls: u64,
+    /// Private copy path, used to strip host temp paths from live streamed text.
+    project: PathBuf,
     /// Text since the last tool call: the final answer once the turn ends.
     text: String,
+    /// Sanitized reply text already emitted to the UI.
+    emitted_reply: String,
+    /// Bounded streaming path sanitizer for live thinking chunks.
+    thought: SanitizedStream,
     report: Report<'a>,
 }
 
 impl<'a, R: Read, W: Write> Client<'a, R, W> {
-    fn new(input: R, output: W, report: Report<'a>) -> Self {
-        Self { input: BufReader::new(input.take(STREAM)), output, calls: 0, text: String::new(), report }
+    fn new(input: R, output: W, project: &Path, report: Report<'a>) -> Self {
+        Self {
+            input: BufReader::new(input.take(STREAM)),
+            output,
+            calls: 0,
+            project: project.to_path_buf(),
+            text: String::new(),
+            emitted_reply: String::new(),
+            thought: SanitizedStream::new(project),
+            report,
+        }
     }
 
     fn send(&mut self, message: Value) -> io::Result<()> {
@@ -227,20 +242,48 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
 
     fn update(&mut self, update: &Value) -> io::Result<()> {
         match update["sessionUpdate"].as_str() {
-            Some("agent_thought_chunk") => (self.report)(Progress::Stage("Thinking")),
+            Some("agent_thought_chunk") => {
+                (self.report)(Progress::Stage("Thinking"));
+                if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
+                    let report = self.report;
+                    self.thought.push(text, |safe| report(Progress::Thinking(safe)));
+                }
+            }
             Some("agent_message_chunk") => {
+                let report = self.report;
+                self.thought.flush(|safe| report(Progress::Thinking(safe)));
                 let text = update["content"]["text"].as_str().unwrap_or_default();
                 if self.text.len() + text.len() > REPLY {
                     return Err(io::Error::other("Antigravity reply exceeded 256 KiB. Ask for a smaller change."));
                 }
                 self.text.push_str(text);
                 (self.report)(Progress::Stage("Writing reply"));
+                let next = live_sanitized(&self.text, &self.project);
+                if next.starts_with(&self.emitted_reply) {
+                    let delta = &next[self.emitted_reply.len()..];
+                    if !delta.is_empty() {
+                        (self.report)(Progress::Reply(delta));
+                    }
+                } else {
+                    (self.report)(Progress::ResetReply);
+                    if !next.is_empty() {
+                        (self.report)(Progress::Reply(&next));
+                    }
+                }
+                self.emitted_reply = next;
             }
             Some("tool_call") => {
+                let report = self.report;
+                self.thought.flush(|safe| report(Progress::Thinking(safe)));
                 // Text before a tool call is progress, not the answer.
                 if !self.text.trim().is_empty() {
-                    (self.report)(Progress::Commentary(&self.text));
+                    let commentary = local_names(&self.text, &self.project);
+                    (self.report)(Progress::Commentary(&commentary));
                     self.text.clear();
+                }
+                if !self.emitted_reply.is_empty() {
+                    self.emitted_reply.clear();
+                    (self.report)(Progress::ResetReply);
                 }
                 (self.report)(Progress::Stage(match update["kind"].as_str() {
                     Some("edit" | "delete" | "move") => "Editing files",
@@ -280,7 +323,7 @@ fn failed(error: Value) -> io::Error {
 
 /// Opens and closes a conversation without a message. Returns what Antigravity says about it.
 fn survey(input: impl Read, output: impl Write, cwd: &str) -> io::Result<Value> {
-    let mut client = Client::new(input, output, &|_| {});
+    let mut client = Client::new(input, output, Path::new(cwd), &|_| {});
     client.initialize()?;
     let new = client.start(cwd)?;
     let _ = client.call("session/close", json!({"sessionId":new["sessionId"]}));
@@ -289,7 +332,7 @@ fn survey(input: impl Read, output: impl Write, cwd: &str) -> io::Result<Value> 
 
 /// Runs one turn. Returns the conversation ID and the final text.
 fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Report<'_>) -> io::Result<Vec<u8>> {
-    let mut client = Client::new(input, output, report);
+    let mut client = Client::new(input, output, Path::new(turn.cwd), report);
     client.initialize()?;
     let mut session = None;
     if let Some(id) = turn.resume {
@@ -318,9 +361,12 @@ fn exchange(input: impl Read, output: impl Write, turn: &Turn<'_>, report: Repor
     }
     report(Progress::Stage("Waiting for Antigravity"));
     client.text.clear();
+    client.emitted_reply.clear();
+    client.thought.clear();
     let done = client
         .call("session/prompt", json!({"sessionId":id,"prompt":[{"type":"text","text":prompt}]}))?
         .map_err(failed)?;
+    client.thought.flush(|safe| report(Progress::Thinking(safe)));
     // Lets the server save the conversation before it is stopped.
     let _ = client.call("session/close", json!({"sessionId":id}));
     match done["stopReason"].as_str() {
@@ -403,32 +449,6 @@ fn task(guidance: &str, data: &Value) -> String {
     format!(
         "{hidden}SiFlux calculated the circuit you described. The results are under calculations in {CONTEXT}, and none of your changes are applied. Now finish this request: {request}"
     )
-}
-
-/// Links to the private copy become plain names: `[a.h](file:///tmp/…/a.h#L2)` → `a.h`.
-fn local_names(text: &str, project: &Path) -> String {
-    let root = format!("{}/", project.display());
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("](") {
-        let (before, link) = rest.split_at(at);
-        let target = &link[2..];
-        let local = target.trim_start_matches("file://").starts_with(&root);
-        match (local, before.rfind('['), target.find(')')) {
-            (true, Some(open), Some(close)) => {
-                out += &before[..open];
-                out += &before[open + 1..];
-                rest = &target[close + 1..];
-            }
-            _ => {
-                out += before;
-                out += "](";
-                rest = target;
-            }
-        }
-    }
-    out += rest;
-    out.replace(&format!("file://{root}"), "").replace(&root, "")
 }
 
 /// Turns the edited copy into the reply every assistant returns.
@@ -626,8 +646,9 @@ mod tests {
     fn play(turn: &Turn<'_>, lines: &[&str]) -> (io::Result<Value>, Vec<String>, Vec<Value>) {
         let (seen, mut sent) = (Mutex::new(Vec::new()), Vec::new());
         let result = exchange(lines.join("\n").as_bytes(), &mut sent, turn, &|event| {
-            let (Progress::Stage(text) | Progress::Commentary(text)) = event;
-            seen.lock().unwrap().push(text.to_owned());
+            if let Progress::Stage(text) | Progress::Commentary(text) = event {
+                seen.lock().unwrap().push(text.to_owned());
+            }
         });
         let sent = String::from_utf8(sent).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         (result.map(|b| serde_json::from_slice(&b).unwrap()), seen.into_inner().unwrap(), sent)
@@ -662,6 +683,31 @@ mod tests {
         assert_eq!(result.unwrap(), json!({"session":"s-1","text":"Done now."}));
         assert!(["Thinking", "Looking first.", "Editing files"].iter().all(|s| seen.iter().any(|x| x == s)));
         assert!(!seen.iter().any(|s| s.contains("hidden")));
+
+        // Verify live thinking and reply chunks stream cleanly and reset after tool calls,
+        // without leaking the private temp-directory prefix.
+        let (thinking, reply) = (Mutex::new(String::new()), Mutex::new(String::new()));
+        let _ = exchange(lines.join("\n").as_bytes(), Vec::new(), &turn(None), &|event| match event {
+            Progress::Thinking(t) => thinking.lock().unwrap().push_str(t),
+            Progress::Reply(r) => reply.lock().unwrap().push_str(r),
+            Progress::ResetReply => reply.lock().unwrap().clear(),
+            _ => {}
+        })
+        .unwrap();
+        assert_eq!(thinking.into_inner().unwrap(), "hidden");
+        assert_eq!(reply.into_inner().unwrap(), "Done now.\n");
+        let root = Path::new("/tmp/siflux-chat-x/project");
+        assert_eq!(live_sanitized("See /tmp/siflux-chat-x/pro", root), "See ");
+        assert_eq!(live_sanitized("See [a.h](file:///tmp/siflux-chat-x/project/a.h", root), "See ");
+        assert_eq!(live_sanitized("See [a.h](file:///tmp/siflux-chat-x/project/a.h)", root), "See a.h");
+        let mut s = SanitizedStream::new(root);
+        let mut streamed = String::new();
+        s.push("Check [timing.h](file:///tmp/siflux-chat-x/project/tim", |t| streamed.push_str(t));
+        assert_eq!(streamed, "Check ");
+        s.push("ing.h) and f", |t| streamed.push_str(t));
+        assert_eq!(streamed, "Check timing.h and ");
+        s.flush(|t| streamed.push_str(t));
+        assert_eq!(streamed, "Check timing.h and f");
         let methods: Vec<_> = sent.iter().filter_map(|m| m["method"].as_str()).collect();
         let option = "session/set_config_option";
         assert_eq!(

@@ -78,6 +78,112 @@ fn mode_line(ui: &mut Ui, chat_only: bool) {
     ui.add(Label::new(RichText::new(label).size(12.).color(MUTED)).wrap());
 }
 
+/// Collapsible reasoning/thinking section shown live above a streaming reply (and kept on
+/// completed replies when `keep_thinking` is enabled in Preferences). Returns whether toggled.
+fn thinking_box(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    text: &str,
+    active: bool,
+    seconds: Option<u64>,
+    open: bool,
+) -> bool {
+    let mut toggled = false;
+    ui.add_space(4.);
+    let border = if active { rgb(0x284744) } else { rgb(0x2b2e34) };
+    let frame = Frame::new()
+        .inner_margin(Margin::ZERO)
+        .corner_radius(3)
+        .fill(rgb(0x15171b))
+        .stroke(Stroke::new(1_f32, border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.;
+            let (header_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+            let title = if active {
+                "Thinking".to_owned()
+            } else if let Some(secs) = seconds.filter(|&s| s > 0) {
+                format!("Thought for {secs}s")
+            } else {
+                "Thought".to_owned()
+            };
+            let res = ui
+                .interact(header_rect, ui.id().with(("thinking-header", &id_salt)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if res.hovered() || res.has_focus() {
+                ui.painter().rect_filled(
+                    header_rect.shrink(1.),
+                    CornerRadius { nw: 2, ne: 2, sw: if open { 0 } else { 2 }, se: if open { 0 } else { 2 } },
+                    rgb(0x1c1f24),
+                );
+            }
+            res.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, open, &title));
+            toggled = res.on_hover_text(if open { "Collapse thinking" } else { "Expand thinking" }).clicked();
+            let mut x = header_rect.left() + 13.;
+            let cy = header_rect.center().y;
+            paint_fold(ui.painter(), pos2(x, cy), open, if active { TEAL } else { MUTED });
+            x += 11.;
+            if active {
+                let spin_rect = Rect::from_center_size(pos2(x + 5.5, cy), vec2(11., 11.));
+                ui.put(spin_rect, Spinner::new().size(11.).color(TEAL));
+                x += 17.;
+            }
+            let p = ui.painter();
+            let title_color = if active { TEAL } else { MUTED };
+            let title_galley = p.layout_no_wrap(title, FontId::monospace(11.5), title_color);
+            p.galley(pos2(x, cy - title_galley.size().y * 0.5), title_galley.clone(), title_color);
+            x += title_galley.size().x + 6.;
+            if active && let Some(secs) = seconds {
+                let secs_galley = p.layout_no_wrap(format!("· {secs}s"), FontId::monospace(11.5), MUTED);
+                p.galley(pos2(x, cy - secs_galley.size().y * 0.5), secs_galley, MUTED);
+            }
+            if open {
+                ui.painter().hline(
+                    (header_rect.left() + 1.)..=(header_rect.right() - 1.),
+                    header_rect.bottom(),
+                    Stroke::new(1_f32, rgb(0x23262c)),
+                );
+                Frame::new().inner_margin(Margin { left: 10, right: 8, top: 6, bottom: 6 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical()
+                        .id_salt(id_salt)
+                        .max_height(if active { 200. } else { 300. })
+                        .stick_to_bottom(active)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                Label::new(RichText::new(text).size(12.).color(rgb(0x9ea2ab)))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        });
+                });
+            }
+        });
+    if active {
+        let rect = frame.response.rect;
+        let bar = Rect::from_min_max(rect.min, pos2(rect.left() + 2., rect.bottom()));
+        ui.painter().rect_filled(bar, 1., TEAL);
+    }
+    toggled
+}
+
+/// Compact live progress row shown below streamed thinking/reply while the turn is still running.
+fn streaming_status(ui: &mut Ui, stage: &str, time: Duration, updates: &[String]) {
+    ui.add_space(6.);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.add(Spinner::new().size(11.).color(TEAL));
+        ui.label(RichText::new(stage).size(11.5).color(TEAL));
+        ui.label(RichText::new(format!("· {}s", time.as_secs())).size(11.5).color(MUTED));
+    });
+    for update in updates {
+        ui.add_space(2.);
+        crate::markdown::show(ui, update, 12.);
+    }
+}
+
 /// What happens right now, for how long, and what about, with a bar if the percentage is known.
 fn activity_box(ui: &mut Ui, stage: &str, time: Duration, scope: &str, updates: &[String], percent: Option<u8>) {
     ui.add_space(8.);
@@ -280,6 +386,7 @@ impl App {
             }
             "new" => {
                 self.agent.reset();
+                self.panes.close_thoughts();
                 self.panes.reset_draft();
             }
             "agent" => {
@@ -519,6 +626,7 @@ impl App {
         }
         let last = self.agent.messages.len().saturating_sub(1);
         let mut toggled = None;
+        let mut toggled_thought = None;
         let mut mode = None;
         for (index, (role, body)) in self.agent.messages.iter().enumerate() {
             if role == "You" {
@@ -533,7 +641,20 @@ impl App {
                     .on_hover_text("SiFlux sent this result to the assistant");
                 continue;
             }
-            chat_message(ui, role, body);
+            if role != "You"
+                && let Some(thought) = self.agent.thoughts.get(&index)
+            {
+                ui.add_space(10.);
+                chat_message_header(ui, role, Some(body));
+                let open = self.panes.thoughts_open.contains(&index);
+                if thinking_box(ui, ("thought", index), &thought.text, false, thought.seconds, open) {
+                    toggled_thought = Some(index);
+                }
+                ui.add_space(4.);
+                crate::markdown::show(ui, body, 13.);
+            } else {
+                chat_message(ui, role, body);
+            }
             if let Some(Some(note)) = self.agent.notes.get(&index) {
                 ui.add_space(4.);
                 let note = Label::new(RichText::new(note).size(12.).color(MUTED)).wrap();
@@ -562,7 +683,38 @@ impl App {
             }
         }
         if let Some(activity) = self.agent.activity() {
-            activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates, None);
+            let has_thinking = !activity.thinking.is_empty();
+            let has_reply = !activity.reply.is_empty();
+            if has_thinking || has_reply {
+                ui.add_space(10.);
+                chat_message_header(ui, self.agent.provider.label(), None);
+                let stopping = matches!(activity.stage, "Stopping" | "Steering");
+                let active_thinking = has_thinking && activity.thinking_active && !stopping;
+                if has_thinking {
+                    let open = self.panes.live_thinking_open.unwrap_or(active_thinking);
+                    let secs = activity.thinking_elapsed().map(|d| d.as_secs());
+                    if thinking_box(ui, "live-thinking", &activity.thinking, active_thinking, secs, open) {
+                        self.panes.live_thinking_open = Some(!open);
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if has_reply {
+                    ui.add_space(4.);
+                    crate::markdown::show(ui, &activity.reply, 13.);
+                }
+                if !active_thinking || !activity.updates.is_empty() {
+                    streaming_status(ui, activity.stage, activity.started.elapsed(), &activity.updates);
+                }
+            } else {
+                activity_box(
+                    ui,
+                    activity.stage,
+                    activity.started.elapsed(),
+                    &activity.scope,
+                    &activity.updates,
+                    None,
+                );
+            }
         } else if self.agent.verifying() {
             let stage = if self.agent.steering_run {
                 "Steering"
@@ -645,6 +797,12 @@ impl App {
         }
         if let Some(index) = toggled {
             self.panes.changes_open = (self.panes.changes_open != Some(index)).then_some(index);
+            ui.ctx().request_repaint();
+        }
+        if let Some(index) = toggled_thought {
+            if !self.panes.thoughts_open.remove(&index) {
+                self.panes.thoughts_open.insert(index);
+            }
             ui.ctx().request_repaint();
         }
         self.build_card(ui);
@@ -897,6 +1055,7 @@ impl App {
             // An upload stays in the chat that shows it.
             if provider != self.agent.provider && !self.agent.uploads.busy() {
                 self.agent.select(provider);
+                self.panes.close_thoughts();
                 self.panes.reset_draft();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -908,6 +1067,7 @@ impl App {
                     .clicked()
                 {
                     self.agent.reset();
+                    self.panes.close_thoughts();
                     self.panes.reset_draft();
                 }
                 self.chat_history(ui);
@@ -955,10 +1115,11 @@ impl App {
         if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
             self.panes.close_changes();
         }
+        self.panes.thoughts_open.retain(|index| self.agent.thoughts.contains_key(index));
         let stream_h = history.available_height();
         let mut focus_prompt = false;
         ScrollArea::vertical()
-            .stick_to_bottom(self.panes.changes_open.is_none())
+            .stick_to_bottom(self.panes.changes_open.is_none() && self.panes.thoughts_open.is_empty())
             .auto_shrink([false, false])
             .show(&mut history, |ui| {
                 focus_prompt = self.conversation(ui, stream_h);

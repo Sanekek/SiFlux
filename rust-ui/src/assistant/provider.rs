@@ -22,6 +22,10 @@ use std::{
 pub enum Progress<'a> {
     Stage(&'static str),
     Commentary(&'a str),
+    Thinking(&'a str),
+    Reply(&'a str),
+    ResetReply,
+    ResetStream,
 }
 
 pub type Report<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
@@ -93,8 +97,10 @@ pub struct Model {
     pub preferred: bool,
 }
 
-/// Thinking levels SiFlux can ask for, from least to most.
-pub const LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Thinking levels SiFlux can ask for, from off/least to most.
+pub const LEVELS: &[&str] = &["off", "on", "low", "medium", "high", "xhigh", "max"];
+/// Named reasoning effort tiers (excluding binary `off`/`on` toggles).
+pub const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 impl<T: Into<String>> From<T> for Model {
     fn from(id: T) -> Self {
@@ -136,11 +142,11 @@ impl Model {
         self.efforts.iter().any(|e| e == effort)
     }
 
-    /// The level used until the user picks one: the provider's own, or else medium.
+    /// The level used until the user picks one: the provider's own, or else medium/on.
     pub fn default_level(&self) -> Option<&'static str> {
         let own = LEVELS.iter().find(|&&level| self.default_effort.as_deref() == Some(level));
         own.into_iter()
-            .chain(&["medium", "high", "low", "xhigh", "max"])
+            .chain(&["medium", "on", "high", "low", "xhigh", "max", "off"])
             .copied()
             .find(|level| self.accepts(level))
     }
@@ -290,6 +296,8 @@ impl Provider {
     /// Human-readable label for a reasoning effort level.
     pub fn display_effort(raw: &'static str) -> &'static str {
         match raw {
+            "off" => "Off",
+            "on" => "On",
             "low" => "Low",
             "medium" => "Medium",
             "high" => "High",
@@ -416,13 +424,13 @@ impl Provider {
     pub fn builtin(self) -> Vec<Model> {
         match self {
             Self::Codex => {
-                let models = codex::MODELS.iter().map(|&id| Model::from(id).with_efforts(&LEVELS[..4]));
+                let models = codex::MODELS.iter().map(|&id| Model::from(id).with_efforts(&EFFORTS[..4]));
                 iter::once(Model::unnamed_default(codex::DEFAULT)).chain(models).collect()
             }
             Self::Antigravity => vec![Model::unnamed_default(clients::antigravity::DEFAULT)],
             Self::Copilot => vec![Model::unnamed_default(clients::copilot::DEFAULT)],
             Self::ClaudeCode => {
-                let models = clients::claude::MODELS.iter().map(|&id| Model::from(id).with_efforts(LEVELS));
+                let models = clients::claude::MODELS.iter().map(|&id| Model::from(id).with_efforts(EFFORTS));
                 iter::once(Model::unnamed_default(clients::claude::DEFAULT)).chain(models).collect()
             }
             _ => Vec::new(),

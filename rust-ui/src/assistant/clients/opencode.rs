@@ -2,7 +2,7 @@
 //! project copy. ACP streams live thinking/writing progress, reports each model's thinking
 //! levels, and lets SiFlux delete temporary sessions once done.
 use super::*;
-use crate::assistant::provider::LEVELS;
+use crate::assistant::{provider::EFFORTS, stream::ReplyStream};
 use serde_json::json;
 
 pub const LOCATION: &str = "/usr/lib/opencode/opencode";
@@ -70,12 +70,12 @@ fn parse_efforts(options: &Value) -> (Vec<String>, Option<String>) {
     let mut levels = Vec::new();
     for entry in group["options"].as_array().into_iter().flatten() {
         if let Some(level) =
-            entry["value"].as_str().filter(|v| LEVELS.contains(v) && !levels.iter().any(|e| e == v))
+            entry["value"].as_str().filter(|v| EFFORTS.contains(v) && !levels.iter().any(|e| e == v))
         {
             levels.push(level.to_owned());
         }
     }
-    let default = group["currentValue"].as_str().filter(|v| LEVELS.contains(v)).map(str::to_owned);
+    let default = group["currentValue"].as_str().filter(|v| EFFORTS.contains(v)).map(str::to_owned);
     (levels, default)
 }
 
@@ -126,18 +126,25 @@ struct Client<'a, R: Read, W: Write> {
     calls: u64,
     /// Text since the last tool call: the final JSON reply once the turn ends.
     text: String,
+    stream: ReplyStream,
+    /// Strips private temp-directory paths from live thinking chunks.
+    thought: SanitizedStream,
+    writing_changes: bool,
     /// Ignore trailing streaming updates while tearing down the session.
     closing: bool,
     report: Report<'a>,
 }
 
 impl<'a, R: Read, W: Write> Client<'a, R, W> {
-    fn new(input: R, output: W, report: Report<'a>) -> Self {
+    fn new(input: R, output: W, project: &Path, report: Report<'a>) -> Self {
         Self {
             input: BufReader::new(input.take(STREAM + 1)),
             output,
             calls: 0,
             text: String::new(),
+            stream: ReplyStream::new(),
+            thought: SanitizedStream::new(project),
+            writing_changes: false,
             closing: false,
             report,
         }
@@ -238,18 +245,57 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
 
     fn update(&mut self, update: &Value) -> io::Result<()> {
         match update["sessionUpdate"].as_str() {
-            Some("agent_thought_chunk") => (self.report)(Progress::Stage("Thinking")),
+            Some("agent_thought_chunk") => {
+                (self.report)(Progress::Stage("Thinking"));
+                if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
+                    let report = self.report;
+                    self.thought.push(text, |safe| report(Progress::Thinking(safe)));
+                }
+            }
             Some("agent_message_chunk") => {
                 let text = update["content"]["text"].as_str().unwrap_or_default();
                 if self.text.len() + text.len() > REPLY {
                     return Err(io::Error::other("OpenCode reply exceeded 256 KiB. Ask for a smaller change."));
                 }
                 self.text.push_str(text);
-                (self.report)(Progress::Stage("Writing reply"));
+                let report = self.report;
+                let thought = &mut self.thought;
+                let mut saw_thought = false;
+                let mut replies = Vec::new();
+                self.stream.push(
+                    text,
+                    |chunk| {
+                        saw_thought = true;
+                        report(Progress::Stage("Thinking"));
+                        thought.push(chunk, |safe| report(Progress::Thinking(safe)));
+                    },
+                    |reply| {
+                        replies.push(reply.to_owned());
+                    },
+                );
+                if !replies.is_empty() {
+                    thought.flush(|safe| report(Progress::Thinking(safe)));
+                    report(Progress::Stage("Writing reply"));
+                    for reply in &replies {
+                        report(Progress::Reply(reply));
+                    }
+                } else if !saw_thought && !self.writing_changes {
+                    thought.flush(|safe| report(Progress::Thinking(safe)));
+                    report(Progress::Stage("Writing reply"));
+                }
+                if !self.writing_changes && self.stream.writing_changes() {
+                    self.writing_changes = true;
+                    report(Progress::Stage("Writing changes"));
+                }
             }
             Some("tool_call") => {
+                let report = self.report;
+                self.thought.flush(|safe| report(Progress::Thinking(safe)));
                 // Text before a tool call is draft chatter, not the final JSON reply.
                 self.text.clear();
+                self.stream.reset();
+                self.writing_changes = false;
+                (self.report)(Progress::ResetReply);
                 (self.report)(Progress::Stage(match update["kind"].as_str() {
                     Some("read" | "search") => "Reading project",
                     _ => "Working",
@@ -283,7 +329,7 @@ fn failed(error: Value) -> io::Error {
 /// Lists usable models and their available thinking levels via `opencode acp`,
 /// then always deletes the empty session.
 fn survey(input: impl Read, output: impl Write, cwd: &str) -> io::Result<Vec<Value>> {
-    let mut client = Client::new(input, output, &|_| {});
+    let mut client = Client::new(input, output, Path::new(cwd), &|_| {});
     client.initialize()?;
     let new = client.start(cwd)?;
     let sid = new["sessionId"].as_str().ok_or_else(|| invalid(NAME))?.to_owned();
@@ -392,7 +438,7 @@ fn exchange(
     prompt: &str,
     report: Report<'_>,
 ) -> io::Result<Vec<u8>> {
-    let mut client = Client::new(input, output, report);
+    let mut client = Client::new(input, output, Path::new(cwd), report);
     client.initialize()?;
     let new = client.start(cwd)?;
     let sid = new["sessionId"].as_str().ok_or_else(|| invalid(NAME))?.to_owned();
@@ -407,9 +453,13 @@ fn exchange(
         }
         report(Progress::Stage("Waiting for OpenCode"));
         client.text.clear();
+        client.stream.reset();
+        client.thought.clear();
+        client.writing_changes = false;
         let done = client
             .call("session/prompt", json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}))?
             .map_err(failed)?;
+        client.thought.flush(|safe| report(Progress::Thinking(safe)));
         match done["stopReason"].as_str() {
             Some("end_turn") if !client.text.trim().is_empty() => {
                 Ok(api::unwrap_reply(&client.text).as_bytes().to_vec())
@@ -440,7 +490,7 @@ pub fn request(
     if !usable(model) {
         return Err("Choose an OpenCode model from the list.".into());
     }
-    if effort.is_some_and(|level| !LEVELS.contains(&level)) {
+    if effort.is_some_and(|level| !EFFORTS.contains(&level)) {
         return Err("Unsupported thinking level.".into());
     }
     sandbox::workspace(|work| {
@@ -559,7 +609,7 @@ mod tests {
             "\n",
             r#"{"jsonrpc":"2.0","id":5,"result":{}}"#,
             "\n",
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking..."}}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"reading /tmp/work/sketch.ino"}}}}"#,
             "\n",
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"checking file"}}}}"#,
             "\n",
@@ -597,6 +647,25 @@ mod tests {
         assert!(seen.contains(&"Reading project".to_owned()), "{seen:?}");
         assert!(seen.contains(&"Tool request denied".to_owned()), "{seen:?}");
         assert!(seen.contains(&"Writing reply".to_owned()), "{seen:?}");
+        // Verify live thinking strips private temp paths and live reply streams only final JSON summary.
+        let (thought, live) = (std::sync::Mutex::new(String::new()), std::sync::Mutex::new(String::new()));
+        let _ = exchange(
+            server_out.as_bytes(),
+            Vec::new(),
+            "/tmp/work",
+            "opencode/deepseek-v4.1-flash-free",
+            Some("low"),
+            "prompt",
+            &|event| match event {
+                Progress::Thinking(t) => thought.lock().unwrap().push_str(t),
+                Progress::Reply(r) => live.lock().unwrap().push_str(r),
+                Progress::ResetReply => live.lock().unwrap().clear(),
+                _ => {}
+            },
+        )
+        .unwrap();
+        assert_eq!(thought.into_inner().unwrap(), "reading sketch.ino");
+        assert_eq!(live.into_inner().unwrap(), "µ");
         let sent: Vec<Value> =
             String::from_utf8(sent).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let has_config = |id: &str, value: &str| {

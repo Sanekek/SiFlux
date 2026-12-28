@@ -21,7 +21,11 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
   itself in projects that you trust. It is on from the start.
 - Suggested terminal commands are only shown and copied, never run. Risky ones
   carry a warning.
-- Replies show common Markdown. Links appear with their address and are never
+- Replies stream live into the chat as they arrive and show common Markdown.
+  When a backend emits reasoning or thinking tokens, they appear in a
+  collapsible **Thinking** section above the reply while it runs and are cleaned
+  up once the reply finishes unless **Edit → Preferences… → Assistant → Keep
+  thinking after replies** is on. Links appear with their address and are never
   opened. The copy button in a reply header copies the original text.
 - Typing `/` in the composer opens local commands: `/usage` (dismissible card
   showing live account limits and usage while open for Codex, Claude Code,
@@ -298,7 +302,7 @@ keeps it:
 | --- | --- | --- | --- | --- |
 | Total time | 120 s | 10 min | 15 min | 10 min |
 | Without data | | | 5 min | 2 min |
-| Event stream | 1 MiB | 4 MiB, OpenCode & GitHub Copilot 16 MiB, Antigravity 32 MiB | 16 MiB | 16 MiB |
+| Event stream | 1 MiB | Claude Code, OpenCode & GitHub Copilot 16 MiB, Antigravity 32 MiB | 16 MiB | 16 MiB |
 
 ### Confinement
 
@@ -362,11 +366,12 @@ first. Ollama hides remote and embedding models.
 
 Until you pick a model, SiFlux follows the default Codex, Claude Code,
 Antigravity, OpenCode or GitHub Copilot reports and shows its name. Codex,
-Antigravity, OpenCode and GitHub Copilot also report a default thinking level
-when available. Other models with levels start at Medium, or the closest level
-they accept, and SiFlux sends the level it shows. Models without levels show
-none. **Default** appears only while the client's list is unavailable or does
-not name its default.
+Antigravity, OpenCode, GitHub Copilot and Ollama also report thinking levels
+when a model supports them (Ollama reports **Off**/**On** or named levels from
+`/api/show`). Other models with levels start at Medium (or On), or the closest
+level they accept, and SiFlux sends the level it shows. Models without levels
+show none. **Default** appears only while the client's list is unavailable or
+does not name its default.
 
 Antigravity, OpenCode and GitHub Copilot report their models and thinking levels
 for an open session. SiFlux opens an empty one and closes it (deleting it from

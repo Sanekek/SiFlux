@@ -69,6 +69,12 @@ pub struct Message {
     /// Asked in Chat only, on the user's messages. Without it the mode of the whole chat counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_only: Option<bool>,
+    /// Reasoning/thinking text kept with a reply when enabled in Preferences. Never sent to assistants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// Whole seconds spent thinking, when kept with a reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_secs: Option<u64>,
 }
 
 /// The last build of a reply's changes, with a short detail for the user.

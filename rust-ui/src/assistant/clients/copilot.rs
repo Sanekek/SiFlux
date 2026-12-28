@@ -2,7 +2,7 @@
 //! custom instructions or telemetry. SiFlux is only the client: `copilot` owns the sign-in via
 //! `copilot login`, and replies are validated by the shared review like any other.
 use super::*;
-use crate::assistant::provider::LEVELS;
+use crate::assistant::{provider::EFFORTS, stream::ReplyStream};
 use serde_json::json;
 
 pub const LOCATION: &str = "/usr/lib/github-copilot-cli/copilot";
@@ -81,12 +81,12 @@ fn parse_efforts(options: &Value) -> (Vec<String>, Option<String>) {
     let mut levels = Vec::new();
     for entry in group["options"].as_array().into_iter().flatten() {
         if let Some(level) =
-            entry["value"].as_str().filter(|v| LEVELS.contains(v) && !levels.iter().any(|e| e == v))
+            entry["value"].as_str().filter(|v| EFFORTS.contains(v) && !levels.iter().any(|e| e == v))
         {
             levels.push(level.to_owned());
         }
     }
-    let default = group["currentValue"].as_str().filter(|v| LEVELS.contains(v)).map(str::to_owned);
+    let default = group["currentValue"].as_str().filter(|v| EFFORTS.contains(v)).map(str::to_owned);
     (levels, default)
 }
 
@@ -149,6 +149,8 @@ struct Client<'a, R: Read, W: Write> {
     calls: u64,
     /// Text since the last tool call: the final JSON reply once the turn ends.
     text: String,
+    stream: ReplyStream,
+    writing_changes: bool,
     /// Ignore trailing streaming updates while closing the session.
     closing: bool,
     report: Report<'a>,
@@ -161,6 +163,8 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
             output,
             calls: 0,
             text: String::new(),
+            stream: ReplyStream::new(),
+            writing_changes: false,
             closing: false,
             report,
         }
@@ -266,7 +270,12 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
 
     fn update(&mut self, update: &Value) -> io::Result<()> {
         match update["sessionUpdate"].as_str() {
-            Some("agent_thought_chunk") => (self.report)(Progress::Stage("Thinking")),
+            Some("agent_thought_chunk") => {
+                (self.report)(Progress::Stage("Thinking"));
+                if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
+                    (self.report)(Progress::Thinking(text));
+                }
+            }
             Some("agent_message_chunk") => {
                 let text = update["content"]["text"].as_str().unwrap_or_default();
                 if self.text.len() + text.len() > REPLY {
@@ -275,10 +284,32 @@ impl<'a, R: Read, W: Write> Client<'a, R, W> {
                     ));
                 }
                 self.text.push_str(text);
-                (self.report)(Progress::Stage("Writing reply"));
+                let report = self.report;
+                let mut saw_thought = false;
+                self.stream.push(
+                    text,
+                    |thought| {
+                        saw_thought = true;
+                        report(Progress::Stage("Thinking"));
+                        report(Progress::Thinking(thought));
+                    },
+                    |reply| {
+                        report(Progress::Stage("Writing reply"));
+                        report(Progress::Reply(reply));
+                    },
+                );
+                if !self.writing_changes && self.stream.writing_changes() {
+                    self.writing_changes = true;
+                    report(Progress::Stage("Writing changes"));
+                } else if !saw_thought && !self.writing_changes {
+                    report(Progress::Stage("Writing reply"));
+                }
             }
             Some("tool_call") => {
                 self.text.clear();
+                self.stream.reset();
+                self.writing_changes = false;
+                (self.report)(Progress::ResetReply);
                 (self.report)(Progress::Stage("Tool request denied"));
             }
             Some("tool_call_update") if update["status"].as_str() == Some("failed") => {
@@ -430,6 +461,8 @@ fn exchange(
         }
         report(Progress::Stage("Waiting for GitHub Copilot"));
         client.text.clear();
+        client.stream.reset();
+        client.writing_changes = false;
         prompted = true;
         let done = client
             .call("session/prompt", json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]}))?
@@ -468,7 +501,7 @@ pub fn request(
     if model.is_some_and(|m| !usable(m)) {
         return Err("Choose a GitHub Copilot model from the list.".into());
     }
-    if effort.is_some_and(|level| !LEVELS.contains(&level)) {
+    if effort.is_some_and(|level| !EFFORTS.contains(&level)) {
         return Err("Unsupported thinking level.".into());
     }
     sandbox::workspace(|work| {

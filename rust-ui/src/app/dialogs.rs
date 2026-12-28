@@ -218,38 +218,42 @@ impl App {
             Dialog::Upload(flow) => flow.show(ui, self),
             Dialog::Program(saving) => saving.show(ui, self),
             Dialog::InterruptedUpload(attempt) => {
-                let width = 508.;
+                let width = ports::MODAL_WIDTH;
                 ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(8., 0.);
-                ports::modal_header(ui, width, "Upload interrupted", None, ports::HeaderIcon::Warning);
-                Frame::NONE
-                    .inner_margin(Margin::symmetric(16, 14))
-                    .show(ui, |ui| {
-                        ui.set_width(width - 32.);
-                        ui.spacing_mut().item_spacing = vec2(8., 10.);
-                        ui.label("Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.");
-                        ui.label(
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ports::modal_header(ui, width, "Upload interrupted", None, ports::HeaderIcon::Warning, false);
+                Frame::NONE.inner_margin(Margin::symmetric(16, 15)).show(ui, |ui| {
+                    ui.set_width(width - 32.);
+                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    ui.add(
+                        Label::new(
+                            "Firmware state is uncertain. SiFlux removed the temporary upload files. No upload was retried.",
+                        )
+                        .wrap(),
+                    );
+                    ui.add(
+                        Label::new(
                             RichText::new("Refresh USB ports and identify the board again. Review a known-good build and all flash regions before approving a new upload.")
-                                .color(theme::MUTED),
-                        );
-                        ui.add_space(4.);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ports::action_button(ui, "Acknowledge", true, true).clicked() {
-                                    if attempt.acknowledge().is_err() {
-                                        self.notice =
-                                            "Could not clear the upload warning. Close other SiFlux jobs and restart."
-                                                .into();
-                                    }
-                                    return false;
-                                }
-                                true
-                            })
-                            .inner
-                        })
-                        .inner
+                                .color(theme::MUTED)
+                                .size(11.5),
+                        )
+                        .wrap(),
+                    );
+                });
+                ports::modal_footer(ui, width, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ports::action_button(ui, "Acknowledge", true, true).clicked() {
+                            if attempt.acknowledge().is_err() {
+                                self.notice =
+                                    "Could not clear the upload warning. Close other SiFlux jobs and restart."
+                                        .into();
+                            }
+                            return false;
+                        }
+                        true
                     })
                     .inner
+                })
             }
             Dialog::Setup(status) => {
                 let keep = status.show(ui);

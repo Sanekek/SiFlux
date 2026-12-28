@@ -37,7 +37,7 @@ pub fn installed() -> bool {
 fn command(work: &Path) -> Result<Command> {
     let project = work.join("project");
     fs::create_dir_all(&project)?;
-    let files = sandbox::Confinement::new(work)?.home(&[".gemini"])?;
+    let files = sandbox::Confinement::new(work)?.home(&[".gemini"])?.session_bus();
     sandbox::confined(LOCATION, &project, &files)
 }
 

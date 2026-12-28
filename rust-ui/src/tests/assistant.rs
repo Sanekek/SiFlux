@@ -738,6 +738,25 @@ fn chat_workbench_rail_groups_providers_filters_models_and_copies_replies() {
     click(&mut app, &ctx, pos2(opus.right() + 100., opus.center().y));
     assert_eq!(app.agent.model_name().as_deref(), Some("anthropic/claude-opus-5-5"));
 
+    // When a CLI provider falls back to its built-in Default after a failed model check,
+    // opening the model dropdown surfaces the error inside the popup.
+    app.agent.select(Provider::Antigravity);
+    app.agent.catalog.scripted = Some(Err("Antigravity is signed out. Run `agy login` in a terminal.".into()));
+    app.agent.refresh_models(&ctx);
+    while app.agent.catalog.loading() {
+        app.agent.poll_models(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let default_btn = find(frame(&mut app, &ctx, vec![]), "Default");
+    app.agent.catalog.scripted = Some(Err("Antigravity is signed out. Run `agy login` in a terminal.".into()));
+    click(&mut app, &ctx, default_btn.center());
+    let popup_text = labels(frame(&mut app, &ctx, vec![]));
+    assert!(popup_text.contains("Antigravity is signed out"), "{popup_text}");
+    click(&mut app, &ctx, default_btn.center());
+    app.agent.select(Provider::OpenRouter);
+    app.agent.catalog.models = vec!["anthropic/claude-opus-5-5".into()];
+    app.agent.model = 0;
+
     // Unified composer: context strip above the prompt (board, sketch, AGENTS.md),
     // Agent/Chat + model + Auto in the footer, and inline copy button in the reply header.
     let out = frame(&mut app, &ctx, vec![]);

@@ -1397,103 +1397,114 @@ impl App {
                         let right_h = if has_effort { 34. + efforts.len() as f32 * 28. } else { 0. };
                         let col_h = (search_h + list_h).max(right_h);
 
-                        edge_rows(ui, |ui| ui.horizontal_top(|ui| {
-                            // Left column: searchable model list filling its full slot.
-                            ui.allocate_ui_with_layout(vec2(left_w, col_h), Layout::top_down(Align::Min), |ui| {
-                                ui.set_width(left_w);
-                                ui.set_min_height(col_h);
-                                if show_search {
-                                    let search_id = ui.id().with("model-filter");
-                                    let (srect, _) = ui.allocate_exact_size(vec2(left_w, 42.), Sense::hover());
-                                    let resp = search_line(
-                                        ui,
-                                        srect.shrink(6.),
-                                        search_id,
-                                        TextEdit::singleline(&mut self.panes.model_search),
-                                        "Search models…",
-                                    );
-                                    if model_btn.clicked() {
-                                        resp.request_focus();
-                                    }
-                                }
-                                let mut any = false;
-                                let avail_list_h = (col_h - search_h).max(list_h);
-                                let mut draw_list = |ui: &mut Ui| {
+                        edge_rows(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                // Left column: searchable model list filling its full slot.
+                                ui.allocate_ui_with_layout(vec2(left_w, col_h), Layout::top_down(Align::Min), |ui| {
                                     ui.set_width(left_w);
-                                    for (idx, model) in models.iter().enumerate() {
-                                        let (raw, display) = (&model.id, model.display());
-                                        if !query.is_empty()
-                                            && !raw.to_ascii_lowercase().contains(&query)
-                                            && !display.to_ascii_lowercase().contains(&query)
-                                        {
-                                            continue;
+                                    ui.set_min_height(col_h);
+                                    if show_search {
+                                        let search_id = ui.id().with("model-filter");
+                                        let (srect, _) = ui.allocate_exact_size(vec2(left_w, 42.), Sense::hover());
+                                        let resp = search_line(
+                                            ui,
+                                            srect.shrink(6.),
+                                            search_id,
+                                            TextEdit::singleline(&mut self.panes.model_search),
+                                            "Search models…",
+                                        );
+                                        if model_btn.clicked() {
+                                            resp.request_focus();
                                         }
-                                        any = true;
-                                        let selected = idx == self.agent.model;
-                                        let mut row =
-                                            chat_menu_row(ui, &display, None, None, selected, true, true);
-                                        if display != *raw {
-                                            row = row.on_hover_text(raw);
-                                        }
-                                        if row.clicked() {
-                                            self.agent.choose_model(idx);
-                                            self.panes.model_search.clear();
-                                            if self.agent.level(model).is_none() {
-                                                Popup::close_id(ui.ctx(), pop_id);
+                                    }
+                                    let mut any = false;
+                                    let avail_list_h = (col_h - search_h).max(list_h);
+                                    let mut draw_list = |ui: &mut Ui| {
+                                        ui.set_width(left_w);
+                                        for (idx, model) in models.iter().enumerate() {
+                                            let (raw, display) = (&model.id, model.display());
+                                            if !query.is_empty()
+                                                && !raw.to_ascii_lowercase().contains(&query)
+                                                && !display.to_ascii_lowercase().contains(&query)
+                                            {
+                                                continue;
+                                            }
+                                            any = true;
+                                            let selected = idx == self.agent.model;
+                                            let mut row =
+                                                chat_menu_row(ui, &display, None, None, selected, true, true);
+                                            if display != *raw {
+                                                row = row.on_hover_text(raw);
+                                            }
+                                            if row.clicked() {
+                                                self.agent.choose_model(idx);
+                                                self.panes.model_search.clear();
+                                                if self.agent.level(model).is_none() {
+                                                    Popup::close_id(ui.ctx(), pop_id);
+                                                }
                                             }
                                         }
+                                        if !any {
+                                            chat_heading(ui, "No matching models");
+                                        }
+                                    };
+                                    if matched_count > 8 {
+                                        ScrollArea::vertical()
+                                            .id_salt("model-list")
+                                            .max_height(avail_list_h)
+                                            .auto_shrink([false, false])
+                                            .show(ui, draw_list);
+                                    } else {
+                                        draw_list(ui);
                                     }
-                                    if !any {
-                                        chat_heading(ui, "No matching models");
-                                    }
-                                };
-                                if matched_count > 8 {
-                                    ScrollArea::vertical()
-                                        .id_salt("model-list")
-                                        .max_height(avail_list_h)
-                                        .auto_shrink([false, false])
-                                        .show(ui, draw_list);
-                                } else {
-                                    draw_list(ui);
+                                });
+
+                                // Right column: Thinking Level (when supported by this model)
+                                if has_effort {
+                                    let (line, _) = ui.allocate_exact_size(vec2(1., col_h), Sense::hover());
+                                    ui.painter().rect_filled(line, 0., rgb(0x303645));
+                                    ui.allocate_ui_with_layout(
+                                        vec2(right_w, col_h),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(right_w);
+                                            let (hrect, _) =
+                                                ui.allocate_exact_size(vec2(right_w, 34.), Sense::hover());
+                                            text(
+                                                ui.painter(),
+                                                pos2(hrect.left() + 9., hrect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                "Thinking Level",
+                                                12.,
+                                                MUTED,
+                                            );
+                                            ui.painter().hline(
+                                                hrect.x_range(),
+                                                hrect.bottom() - 1.,
+                                                Stroke::new(1_f32, rgb(0x303645)),
+                                            );
+                                            for &effort in &efforts {
+                                                let selected = level == Some(effort);
+                                                let label = Provider::display_effort(effort);
+                                                if chat_menu_row(ui, label, None, None, selected, true, true)
+                                                    .clicked()
+                                                {
+                                                    self.agent.effort = Some(effort);
+                                                }
+                                            }
+                                        },
+                                    );
                                 }
                             });
-
-                            // Right column: Thinking Level (when supported by this model)
-                            if has_effort {
-                                let (line, _) = ui.allocate_exact_size(vec2(1., col_h), Sense::hover());
+                            if let Some(error) = &self.agent.catalog.error {
+                                let (line, _) = ui.allocate_exact_size(vec2(popup_w, 1.), Sense::hover());
                                 ui.painter().rect_filled(line, 0., rgb(0x303645));
-                                ui.allocate_ui_with_layout(
-                                    vec2(right_w, col_h),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.set_width(right_w);
-                                        let (hrect, _) =
-                                            ui.allocate_exact_size(vec2(right_w, 34.), Sense::hover());
-                                        text(
-                                            ui.painter(),
-                                            pos2(hrect.left() + 9., hrect.center().y),
-                                            Align2::LEFT_CENTER,
-                                            "Thinking Level",
-                                            12.,
-                                            MUTED,
-                                        );
-                                        ui.painter().hline(
-                                            hrect.x_range(),
-                                            hrect.bottom() - 1.,
-                                            Stroke::new(1_f32, rgb(0x303645)),
-                                        );
-                                        for &effort in &efforts {
-                                            let selected = level == Some(effort);
-                                            let label = Provider::display_effort(effort);
-                                            if chat_menu_row(ui, label, None, None, selected, true, true).clicked()
-                                            {
-                                                self.agent.effort = Some(effort);
-                                            }
-                                        }
-                                    },
-                                );
+                                Frame::new().inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
+                                    ui.set_width((popup_w - 20.).max(0.));
+                                    ui.add(Label::new(RichText::new(error).size(11.5).color(AMBER)).wrap());
+                                });
                             }
-                        }));
+                        });
                     });
             }
 

@@ -19,9 +19,9 @@ const MAKE_DEVICES: u64 = (1 << 6) | (1 << 11);
 const REFER: u64 = 1 << 13;
 const TRUNCATE: u64 = 1 << 14;
 /// Connect to the socket of a program outside.
-const CONNECT: u64 = 1 << 16;
+pub const CONNECT: u64 = 1 << 16;
 /// Rights that apply to a file rather than a folder.
-const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE;
+const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | CONNECT;
 const LIMITED: u64 = EXECUTE | READ | WRITE | MAKE_DEVICES;
 
 pub const READ: u64 = READ_FILE | READ_DIR;
@@ -54,8 +54,11 @@ impl Files {
     /// Everything in a folder, or one file. Paths that do not exist are skipped and stay denied.
     pub fn allow(&mut self, path: &Path, access: u64) -> io::Result<()> {
         let Ok(meta) = fs::metadata(path) else { return Ok(()) };
-        let access = if meta.is_dir() { access } else { access & FILE_RIGHTS };
-        self.0.push((CString::new(path.as_os_str().as_bytes())?, access));
+        let allowed = if covers_sockets() { !0 } else { !CONNECT };
+        let access = (if meta.is_dir() { access } else { access & FILE_RIGHTS }) & allowed;
+        if access != 0 {
+            self.0.push((CString::new(path.as_os_str().as_bytes())?, access));
+        }
         Ok(())
     }
 
@@ -92,5 +95,54 @@ impl Files {
                 Ok(())
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    const HELPER: [&str; 3] = ["--exact", "platform::limit::tests::socket_helper", "--nocapture"];
+
+    #[test]
+    fn socket_helper() {
+        let Ok(list) = std::env::var("SIFLUX_LIMIT_SOCKETS") else { return };
+        for path in list.split('\n').filter(|p| !p.is_empty()) {
+            println!("{path}={}", UnixStream::connect(path).is_ok());
+        }
+    }
+
+    #[test]
+    fn connect_allows_only_listed_sockets() {
+        if !supported() || !covers_sockets() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("siflux-limit-sock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let allowed_sock = dir.join("allowed.sock");
+        let denied_sock = dir.join("denied.sock");
+        let _a = UnixListener::bind(&allowed_sock).unwrap();
+        let _d = UnixListener::bind(&denied_sock).unwrap();
+
+        let me = std::env::current_exe().unwrap();
+        let mut files = Files::default();
+        for sys in ["/usr", "/lib", "/lib64", "/etc", "/proc"] {
+            files.allow(Path::new(sys), RUN).unwrap();
+        }
+        files.allow(&me, RUN).unwrap();
+        files.allow(&allowed_sock, CONNECT).unwrap();
+
+        let mut cmd = Command::new(&me);
+        cmd.args(HELPER)
+            .env("SIFLUX_LIMIT_SOCKETS", format!("{}\n{}", allowed_sock.display(), denied_sock.display()));
+        files.limit(&mut cmd);
+        let out = cmd.output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(&format!("{}=true", allowed_sock.display())), "{text}");
+        assert!(text.contains(&format!("{}=false", denied_sock.display())), "{text}");
     }
 }

@@ -4,12 +4,13 @@ use crate::{
     app::dialogs::ApiKey,
     assistant::{
         SIFLUX,
+        images::{Attachment, ImageInput, MAX_PER_PROMPT},
         keys::State,
         provider::{LEVELS, Provider},
         runs::{Action, NEXT_MESSAGE, reach},
         uploads::Asker,
     },
-    project::{Edit, store::chats::Build},
+    project::{Edit, folder, store::chats::Build},
 };
 use std::time::Duration;
 
@@ -289,6 +290,153 @@ fn context_chip(ui: &mut Ui, label: &str, style: ChipStyle) -> Response {
 
 fn short_board_name(name: &str) -> &str {
     name.strip_prefix("Arduino ").unwrap_or(name)
+}
+
+/// Draws one compact rounded image thumbnail. Returns `(clicked, remove_clicked)`.
+fn image_thumbnail(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    side: f32,
+    texture: Option<&TextureHandle>,
+    attachment: &Attachment,
+    removable: bool,
+) -> (bool, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let res = ui
+        .interact(rect, ui.id().with(("img-thumb", &id_salt)), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let hovered = res.hovered() || res.has_focus();
+    ui.painter().rect_filled(rect, 3., rgb(0x1f2126));
+    if let Some(tex) = texture {
+        let inner = rect.shrink(1.);
+        let [tw, th] = tex.size();
+        let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+        let scale = (inner.width() / tw).min(inner.height() / th);
+        let size = vec2(tw * scale, th * scale);
+        let draw = Rect::from_center_size(inner.center(), size);
+        ui.painter().image(tex.id(), draw, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+    } else {
+        ui.put(Rect::from_center_size(rect.center(), vec2(14., 14.)), Spinner::new().size(14.).color(MUTED));
+    }
+    let stroke = if hovered { Stroke::new(1_f32, SIM) } else { Stroke::new(1_f32, rgb(0x34373e)) };
+    ui.painter().rect_stroke(rect, 3., stroke, StrokeKind::Inside);
+
+    let mut removed = false;
+    if removable {
+        let x_rect = Rect::from_min_size(pos2(rect.right() - 15., rect.top() + 1.), vec2(14., 14.));
+        let x_res = ui
+            .interact(x_rect, ui.id().with(("img-remove", &id_salt)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let x_hot = x_res.hovered() || x_res.has_focus();
+        ui.painter().rect_filled(x_rect, 2., if x_hot { rgb(0x8e333c) } else { Color32::from_black_alpha(185) });
+        text(
+            ui.painter(),
+            x_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            11.,
+            if x_hot { Color32::WHITE } else { INK },
+        );
+        if x_res.on_hover_text("Remove image").clicked() {
+            removed = true;
+        }
+    }
+    let tip =
+        format!("{} ({} × {})\nClick to inspect", attachment.display_name(), attachment.width, attachment.height);
+    let clicked = !removed && res.on_hover_text(tip).clicked();
+    (clicked, removed)
+}
+
+/// Full-resolution image preview overlay rendered over the window.
+fn image_preview_overlay(ctx: &Context, preview: &crate::assistant::images::Preview) -> bool {
+    let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let screen = ctx.content_rect();
+    Area::new(Id::new("chat-image-preview"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .default_size(screen.size())
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let scrim = ui.allocate_rect(screen, Sense::click());
+            ui.painter().rect_filled(screen, 0., Color32::from_black_alpha(190));
+
+            let max_w = (screen.width() - 64.).max(260.);
+            let max_h = (screen.height() - 64.).max(200.);
+            let header_h = 36.;
+            let (body_w, body_h) = match &preview.texture {
+                Some(tex) => {
+                    let [tw, th] = tex.size();
+                    let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+                    let scale = (max_w / tw).min((max_h - header_h) / th).min(1.);
+                    ((tw * scale).max(240.), (th * scale).max(160.))
+                }
+                None => (360., 220.),
+            };
+            let card_rect = Rect::from_center_size(screen.center(), vec2(body_w + 16., body_h + header_h + 16.));
+            if scrim.clicked() && !ctx.pointer_latest_pos().is_some_and(|pos| card_rect.contains(pos)) {
+                close = true;
+            }
+            ui.painter().rect(card_rect, 5., rgb(0x181a1d), Stroke::new(1_f32, rgb(0x3a3d45)), StrokeKind::Inside);
+            let header_rect = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), header_h));
+            ui.painter().hline(
+                (card_rect.left() + 1.)..=(card_rect.right() - 1.),
+                header_rect.bottom(),
+                Stroke::new(1_f32, rgb(0x282b31)),
+            );
+            let mut hbar = pane(ui, header_rect.shrink2(vec2(10., 4.)), "img-preview-header");
+            hbar.horizontal_centered(|ui| {
+                ui.label(
+                    RichText::new(preview.attachment.display_name())
+                        .font(FontId::new(12.5, bold_family()))
+                        .color(INK),
+                );
+                ui.label(
+                    RichText::new(format!("{} × {}", preview.attachment.width, preview.attachment.height))
+                        .size(11.5)
+                        .color(MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let btn = chat_footer_button_id(
+                        ui,
+                        Id::new(("chat", "preview-close")),
+                        "×",
+                        ChatBtnStyle::Quiet,
+                        true,
+                        24.,
+                        None,
+                        false,
+                        None,
+                    );
+                    if btn.on_hover_text("Close preview (Esc)").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+            let img_area = Rect::from_min_max(
+                pos2(card_rect.left() + 8., header_rect.bottom() + 8.),
+                card_rect.max - vec2(8., 8.),
+            );
+            if let Some(tex) = &preview.texture {
+                let [tw, th] = tex.size();
+                let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+                let scale = (img_area.width() / tw).min(img_area.height() / th).min(1.);
+                let draw = Rect::from_center_size(img_area.center(), vec2(tw * scale, th * scale));
+                ui.painter().image(tex.id(), draw, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
+            } else if let Some(err) = &preview.error {
+                let mut ep = pane(ui, img_area, "img-preview-err");
+                ep.centered_and_justified(|ui| {
+                    ui.label(RichText::new(err).size(12.5).color(rgb(0xf0b4b6)));
+                });
+            } else {
+                ui.put(
+                    Rect::from_center_size(img_area.center(), vec2(24., 24.)),
+                    Spinner::new().size(24.).color(TEAL),
+                );
+            }
+        });
+    close
 }
 
 /// The changes of one reply: a header that unfolds the diff, and what changed in each file.
@@ -627,8 +775,12 @@ impl App {
         let last = self.agent.messages.len().saturating_sub(1);
         let mut toggled = None;
         let mut toggled_thought = None;
+        let mut preview_att: Option<Attachment> = None;
         let mut mode = None;
-        for (index, (role, body)) in self.agent.messages.iter().enumerate() {
+        let folder = self.chats.folder().to_owned();
+        let total_messages = self.agent.messages.len();
+        for index in 0..total_messages {
+            let (role, body) = (self.agent.messages[index].0.clone(), self.agent.messages[index].1.clone());
             if role == "You" {
                 let chat_only = self.agent.chat_questions.contains(&index);
                 if mode.replace(chat_only).is_some_and(|before| before != chat_only) {
@@ -637,7 +789,7 @@ impl App {
             }
             if role == SIFLUX {
                 ui.add_space(8.);
-                ui.add(Label::new(RichText::new(body).size(12.).color(MUTED)).wrap())
+                ui.add(Label::new(RichText::new(&body).size(12.).color(MUTED)).wrap())
                     .on_hover_text("SiFlux sent this result to the assistant");
                 continue;
             }
@@ -645,20 +797,46 @@ impl App {
                 && let Some(thought) = self.agent.thoughts.get(&index)
             {
                 ui.add_space(10.);
-                chat_message_header(ui, role, Some(body));
+                chat_message_header(ui, &role, Some(&body));
                 let open = self.panes.thoughts_open.contains(&index);
                 if thinking_box(ui, ("thought", index), &thought.text, false, thought.seconds, open) {
                     toggled_thought = Some(index);
                 }
                 ui.add_space(4.);
-                crate::markdown::show(ui, body, 13.);
+                crate::markdown::show(ui, &body, 13.);
+            } else if role != "You" || !body.trim().is_empty() {
+                chat_message(ui, &role, &body);
             } else {
-                chat_message(ui, role, body);
+                ui.add_space(10.);
+            }
+            if role == "You"
+                && let Some(atts) = self.agent.attachments.get(&index).cloned()
+                && !atts.is_empty()
+            {
+                ui.add_space(4.);
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6., 6.);
+                        for (a_idx, att) in atts.iter().enumerate() {
+                            let tex = self.agent.images.thumbnail(att, &self.book, &folder, ui.ctx()).cloned();
+                            let (clicked, _) =
+                                image_thumbnail(ui, ("msg", index, a_idx), 56., tex.as_ref(), att, false);
+                            if clicked {
+                                preview_att = Some(att.clone());
+                            }
+                        }
+                    });
+                });
             }
             if let Some(Some(note)) = self.agent.notes.get(&index) {
                 ui.add_space(4.);
+                let tip = if note.contains("not scanned") {
+                    "Text secrets are replaced with stars; attached images are sent as pixels."
+                } else {
+                    "The assistant only sees stars there."
+                };
                 let note = Label::new(RichText::new(note).size(12.).color(MUTED)).wrap();
-                ui.add(note).on_hover_text("The assistant only sees stars there.");
+                ui.add(note).on_hover_text(tip);
             }
             if let Some(commands) = self.agent.commands.get(&index) {
                 crate::theme::suggested_commands(ui, commands);
@@ -798,6 +976,9 @@ impl App {
         if let Some(index) = toggled {
             self.panes.changes_open = (self.panes.changes_open != Some(index)).then_some(index);
             ui.ctx().request_repaint();
+        }
+        if let Some(att) = preview_att {
+            self.agent.images.open_preview(att, &self.book, &folder, ui.ctx());
         }
         if let Some(index) = toggled_thought {
             if !self.panes.thoughts_open.remove(&index) {
@@ -1103,7 +1284,9 @@ impl App {
 
         let queued_h =
             if self.agent.queued.is_empty() { 0. } else { self.agent.queued.len().min(3) as f32 * 26. + 10. };
-        let composer_height = (panel.height() - 150.).clamp(132., 146.);
+        let has_attach_strip = !self.agent.images.pending.is_empty() || self.agent.images.loading > 0;
+        let attach_h = if has_attach_strip { 56. } else { 0. };
+        let composer_height = (panel.height() - 150.).clamp(132. + attach_h, 146. + attach_h);
         let composer_rect = Rect::from_min_max(panel.left_bottom() - vec2(0., composer_height), panel.max);
         let queue_rect = Rect::from_min_max(
             pos2(panel.left() + 10., (composer_rect.top() - queued_h).max(body_rect.top())),
@@ -1264,18 +1447,51 @@ impl App {
             }
         }
 
-        // Unified card: [context strip] [prompt textarea] [Agent|Chat · model · Auto · Send]
+        // Handle files dragged-and-dropped onto the chat panel.
+        let (hovering_files, dropped_files) = ui.ctx().input(|i| {
+            let over_panel = i.pointer.hover_pos().is_none_or(|pos| panel.contains(pos));
+            (
+                !i.raw.hovered_files.is_empty() && over_panel,
+                if over_panel { i.raw.dropped_files.clone() } else { Vec::new() },
+            )
+        });
+        if !dropped_files.is_empty() {
+            if !self.agent.ready() {
+                self.agent.status = "Finish the current request first.".into();
+            } else if let Some(reason) = self.agent.image_disabled_reason() {
+                self.agent.status = reason;
+            } else {
+                let mut inputs = Vec::new();
+                for file in dropped_files {
+                    if let Some(bytes) = file.bytes {
+                        let name = (!file.name.is_empty()).then_some(file.name);
+                        inputs.push(ImageInput::Bytes { bytes: bytes.to_vec(), name });
+                    } else if let Some(path) = file.path {
+                        inputs.push(ImageInput::Path(path));
+                    }
+                }
+                if !inputs.is_empty()
+                    && let Some(err) = self.agent.images.attach(inputs, ui.ctx())
+                {
+                    self.agent.status = err;
+                }
+            }
+        }
+
+        // Unified card: [context strip] [optional attachment strip] [prompt textarea] [Agent|Chat · model · Auto · Attach · Send]
         let card_rect = Rect::from_min_max(
             pos2(composer_rect.left() + 10., composer_rect.top() + 4.),
             pos2(composer_rect.right() - 10., composer_rect.bottom() - 10.),
         );
         let ctx_rect = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 26.));
+        let attach_rect =
+            Rect::from_min_size(pos2(card_rect.left(), ctx_rect.bottom()), vec2(card_rect.width(), attach_h));
         let footer_rect = Rect::from_min_max(
             pos2(card_rect.left() + 5., card_rect.bottom() - 33.),
             pos2(card_rect.right() - 5., card_rect.bottom() - 3.),
         );
         let input_rect = Rect::from_min_max(
-            pos2(card_rect.left() + 9., ctx_rect.bottom() + 5.),
+            pos2(card_rect.left() + 9., attach_rect.bottom() + 5.),
             pos2(card_rect.right() - 9., footer_rect.top() - 2.),
         );
         let mut input = pane(ui, input_rect, "draft");
@@ -1285,8 +1501,13 @@ impl App {
             ui.ctx().request_repaint();
         }
         let focused = input.memory(|m| m.has_focus(id));
-        let card_stroke =
-            if focused { Stroke::new(1_f32, rgb(0x4a5b82)) } else { Stroke::new(1_f32, rgb(0x33353b)) };
+        let card_stroke = if hovering_files {
+            Stroke::new(1.5_f32, SIM)
+        } else if focused {
+            Stroke::new(1_f32, rgb(0x4a5b82))
+        } else {
+            Stroke::new(1_f32, rgb(0x33353b))
+        };
         ui.painter().rect(card_rect, 4., rgb(0x181a1d), card_stroke, StrokeKind::Inside);
 
         // Top integrated context strip inside the card.
@@ -1304,15 +1525,43 @@ impl App {
         let shared_names = (!self.agent.chat_only)
             .then(|| self.project.shared_files().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
         let mut ctx_bar = pane(ui, ctx_rect.shrink2(vec2(7., 3.)), "chat-context");
+        let attach_reason = self.agent.image_disabled_reason();
+        let at_limit = self.agent.images.pending.len() + self.agent.images.loading >= MAX_PER_PROMPT;
+        let can_attach = self.agent.ready() && attach_reason.is_none() && !at_limit;
+        let attach_tip = if let Some(reason) = attach_reason {
+            reason
+        } else if at_limit {
+            format!("Up to {MAX_PER_PROMPT} images per message")
+        } else {
+            "Attach images (PNG, JPEG, BMP) · or paste / drag & drop".into()
+        };
+        let mut open_attach = false;
         ctx_bar.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             if self.agent.chat_only {
                 ui.label(RichText::new("Chat only · files not sent").size(11.).color(MUTED));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let attach_btn = chat_footer_button_id(
+                        ui,
+                        Id::new(("chat", "attach-image")),
+                        "",
+                        ChatBtnStyle::Quiet,
+                        can_attach,
+                        20.,
+                        Some(ChatIcon::Image),
+                        false,
+                        None,
+                    );
+                    attach_btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can_attach, "Attach image"));
+                    if attach_btn.on_hover_text(attach_tip.clone()).clicked() {
+                        open_attach = true;
+                    }
+                });
             } else {
                 let board_label = self.board_name();
                 let board_short = short_board_name(&board_label);
                 let has_agents = self.project.files.contains_key("AGENTS.md") && panel.width() >= 260.;
-                let right_reserve = if has_agents { 68. } else { 0. };
+                let right_reserve = 26. + if has_agents { 68. } else { 0. };
                 let has_graph = self.project.graph.is_some();
                 let wiring_reserve = if has_graph { 48. } else { 0. };
                 let board_max = (ui.available_width() - right_reserve - 16.).clamp(48., 112.);
@@ -1342,8 +1591,24 @@ impl App {
                 if has_graph && ui.available_width() - right_reserve > 48. {
                     context_chip(ui, "wiring", ChipStyle::Neutral).on_hover_text("Circuit wiring included");
                 }
-                if has_agents {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    let attach_btn = chat_footer_button_id(
+                        ui,
+                        Id::new(("chat", "attach-image")),
+                        "",
+                        ChatBtnStyle::Quiet,
+                        can_attach,
+                        20.,
+                        Some(ChatIcon::Image),
+                        false,
+                        None,
+                    );
+                    attach_btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, can_attach, "Attach image"));
+                    if attach_btn.on_hover_text(attach_tip.clone()).clicked() {
+                        open_attach = true;
+                    }
+                    if has_agents {
                         let font = FontId::monospace(11.);
                         let galley = ui.painter().layout_no_wrap("AGENTS.md".into(), font, MUTED);
                         let (rect, mut res) = ui.allocate_exact_size(
@@ -1370,10 +1635,95 @@ impl App {
                             self.wiring = false;
                             self.panes.section = FILES;
                         }
-                    });
-                }
+                    }
+                });
             }
         });
+        if open_attach {
+            match folder::choose_images(ui.ctx().clone(), "Attach images") {
+                Ok(req) => self.agent.images.chooser = Some(req),
+                Err(e) => self.agent.status = format!("Could not open file chooser. {e}"),
+            }
+        }
+
+        if has_attach_strip {
+            ui.painter().hline(
+                (card_rect.left() + 1.)..=(card_rect.right() - 1.),
+                attach_rect.bottom(),
+                Stroke::new(1_f32, rgb(0x232529)),
+            );
+            let mut strip = pane(ui, attach_rect.shrink2(vec2(8., 5.)), "chat-attachments");
+            let mut remove_idx = None;
+            let mut preview_att = None;
+            let folder = self.chats.folder().to_owned();
+            let vision_ok = self.agent.current_model_supports_images();
+            let pending_metas: Vec<Attachment> =
+                self.agent.images.pending.iter().map(|p| p.meta.clone()).collect();
+            let loading = self.agent.images.loading;
+            ScrollArea::horizontal().id_salt("composer-thumbs").auto_shrink([false, false]).show(
+                &mut strip,
+                |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        for (idx, meta) in pending_metas.iter().enumerate() {
+                            let tex = self.agent.images.thumbnail(meta, &self.book, &folder, ui.ctx()).cloned();
+                            let (clicked, removed) =
+                                image_thumbnail(ui, ("pending", idx, &meta.hash), 44., tex.as_ref(), meta, true);
+                            if removed {
+                                remove_idx = Some(idx);
+                            } else if clicked {
+                                preview_att = Some(meta.clone());
+                            }
+                        }
+                        for i in 0..loading {
+                            let (r, _) = ui.allocate_exact_size(vec2(44., 44.), Sense::hover());
+                            ui.painter().rect(
+                                r,
+                                3.,
+                                rgb(0x1f2126),
+                                Stroke::new(1_f32, rgb(0x34373e)),
+                                StrokeKind::Inside,
+                            );
+                            ui.put(
+                                Rect::from_center_size(r.center(), vec2(14., 14.)),
+                                Spinner::new().size(14.).color(TEAL),
+                            );
+                            let _ = i;
+                        }
+                        if !vision_ok && !pending_metas.is_empty() {
+                            ui.label(RichText::new("Model cannot read images").size(11.).color(AMBER));
+                        }
+                    });
+                },
+            );
+            if let Some(idx) = remove_idx {
+                self.agent.images.remove_pending(idx);
+            } else if let Some(att) = preview_att {
+                self.agent.images.open_preview(att, &self.book, &folder, ui.ctx());
+            }
+        }
+
+        // Ctrl+V / Cmd+V in composer: egui-winit intercepts key-down for paste and only emits
+        // Event::Paste when the clipboard holds text, dropping key-down silently for images while
+        // still delivering key-up. Handle both key-down (tests/non-winit) and key-up (winit).
+        if focused && enabled && !Popup::is_any_open(input.ctx()) {
+            let (saw_down, saw_up, saw_text_paste) = input.input(|i| {
+                let down = i.events.iter().any(|ev| {
+                    matches!(ev, Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command)
+                });
+                let up = i.events.iter().any(|ev| {
+                    matches!(ev, Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command)
+                });
+                let text_paste = i.events.iter().any(|ev| matches!(ev, Event::Paste(t) if !t.is_empty()));
+                (down, up, text_paste)
+            });
+            if self.agent.images.should_paste_image(saw_down, saw_up, saw_text_paste)
+                && self.agent.current_model_supports_images()
+                && let Some(err) = self.agent.images.attach(vec![ImageInput::Clipboard], ui.ctx())
+            {
+                self.agent.status = err;
+            }
+        }
 
         if self.panes.slash_dismissed.as_deref().is_some_and(|d| d != self.panes.draft) {
             self.panes.slash_dismissed = None;
@@ -1444,7 +1794,7 @@ impl App {
             input.memory_mut(|m| m.request_focus(id));
         }
         let hover_rect = Rect::from_min_max(
-            pos2(card_rect.left() + 1., ctx_rect.bottom() + 1.),
+            pos2(card_rect.left() + 1., attach_rect.bottom() + 1.),
             pos2(card_rect.right() - 1., footer_rect.top()),
         );
         field_hover(ui.painter(), hover_rect, &draft.inner);
@@ -1554,7 +1904,10 @@ impl App {
         let mut controls = pane(ui, footer_rect, "chat-controls");
         let busy = !self.agent.ready();
         let draft_non_empty = !self.panes.draft.trim().is_empty();
-        let can_send = self.agent.ready() && draft_non_empty;
+        let has_images = !self.agent.images.pending.is_empty();
+        let images_ok = !has_images || self.agent.current_model_supports_images();
+        let can_send =
+            self.agent.ready() && self.agent.images.loading == 0 && images_ok && (draft_non_empty || has_images);
         let can_queue = busy && draft_non_empty && !self.panes.draft.trim_start().starts_with('/');
         if enter && busy && self.panes.draft.trim_start().starts_with('/') {
             self.agent.status = "Finish or stop the current request before running slash commands.".into();
@@ -1985,6 +2338,13 @@ impl App {
             &usage_model,
             self.agent.messages.len(),
         ) {
+            ui.memory_mut(|m| m.request_focus(id));
+            ui.ctx().request_repaint();
+        }
+        if let Some(preview) = &self.agent.images.preview
+            && image_preview_overlay(ui.ctx(), preview)
+        {
+            self.agent.images.close_preview();
             ui.memory_mut(|m| m.request_focus(id));
             ui.ctx().request_repaint();
         }

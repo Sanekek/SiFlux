@@ -6,6 +6,7 @@ pub mod chats;
 pub mod clients;
 mod correct;
 pub mod hide;
+pub mod images;
 pub mod keys;
 pub mod mcp;
 #[cfg(test)]
@@ -283,6 +284,10 @@ pub struct Agent {
     /// Builds and simulations that start without a click.
     pub auto: runs::Auto,
     pub messages: Vec<(String, String)>,
+    /// Normalized image attachments per user message index.
+    pub attachments: std::collections::BTreeMap<usize, Vec<images::Attachment>>,
+    /// Composer pending images, lazy thumbnail cache, and full-res preview overlay.
+    pub images: images::ImageStore,
     /// Reasoning/thinking text kept for completed replies, by message index.
     pub thoughts: std::collections::BTreeMap<usize, Thought>,
     /// Follow-up prompts queued while the assistant is busy.
@@ -615,6 +620,8 @@ impl Agent {
     pub fn reset(&mut self) {
         self.cancel();
         self.messages.clear();
+        self.attachments.clear();
+        self.images.reset();
         self.thoughts.clear();
         self.queued.clear();
         self.queued_paused = false;
@@ -776,8 +783,51 @@ impl Agent {
             }
         }
     }
+    /// Whether the currently selected backend and model accept image attachments.
+    pub fn current_model_supports_images(&self) -> bool {
+        self.provider.supports_images() && self.choices().get(self.model).is_some_and(|m| m.vision)
+    }
+
+    /// Plain-language reason why attaching/sending images is currently unavailable, or `None` if supported.
+    pub fn image_disabled_reason(&self) -> Option<String> {
+        if !self.provider.supports_images() {
+            return Some(format!("{} does not support image attachments yet.", self.provider.label()));
+        }
+        let choices = self.choices();
+        let Some(model) = choices.get(self.model) else {
+            return Some("Select a vision-capable model first.".into());
+        };
+        (!model.vision).then(|| format!("{} does not support image attachments.", model.display()))
+    }
+
+    /// Hashes currently referenced by pending composer images or the open chat.
+    pub fn keep_image_hashes(&self) -> std::collections::BTreeSet<String> {
+        self.images
+            .pending
+            .iter()
+            .map(|p| p.meta.hash.clone())
+            .chain(self.attachments.values().flatten().map(|a| a.hash.clone()))
+            .collect()
+    }
+
     /// The request with everything that the assistant may know. `run` is what the last build or simulation
     /// did, and `trusted` whether the next one can start by itself.
+    #[cfg(test)]
+    #[expect(clippy::too_many_arguments)]
+    pub fn prompt_with_images_for_test(
+        &mut self,
+        project: &Project,
+        board: Board,
+        text: &str,
+        current_images: &[images::Attachment],
+        vision: bool,
+        book: &crate::project::store::Book,
+        folder: &str,
+    ) -> Result<(String, Vec<images::ImagePart>)> {
+        self.prompt_with_images(project, board, text, current_images, vision, Some(book), folder, None, false)
+            .map(|(prompt, _, images)| (prompt, images))
+    }
+
     #[cfg(test)]
     fn prompt(
         &mut self,
@@ -787,20 +837,43 @@ impl Agent {
         run: Option<Report>,
         trusted: bool,
     ) -> Result<String> {
-        self.prompt_with_files(project, board, text, run, trusted).map(|(prompt, _)| prompt)
+        self.prompt_with_images(
+            project,
+            board,
+            text,
+            &[],
+            true,
+            None,
+            crate::project::store::chats::UNSAVED,
+            run,
+            trusted,
+        )
+        .map(|(prompt, _, _)| prompt)
     }
 
-    fn prompt_with_files(
+    #[expect(clippy::too_many_arguments)]
+    fn prompt_with_images(
         &mut self,
         project: &Project,
         board: Board,
         text: &str,
+        current_images: &[images::Attachment],
+        vision: bool,
+        book: Option<&crate::project::store::Book>,
+        folder: &str,
         run: Option<Report>,
         trusted: bool,
-    ) -> Result<(String, std::collections::BTreeMap<String, String>)> {
-        if text.trim().is_empty() {
+    ) -> Result<(String, std::collections::BTreeMap<String, String>, Vec<images::ImagePart>)> {
+        if text.trim().is_empty() && current_images.is_empty() {
             return Err("Type a message first.".into());
         }
+        if !current_images.is_empty() && !vision {
+            return Err(
+                "Selected model or backend does not support images. Remove the attached images or choose a vision model."
+                    .into(),
+            );
+        }
+        let text = if text.trim().is_empty() { "Look at the attached image(s) and help with them." } else { text };
         // A stopped or failed task must never become a new instruction on the next send.
         let (history, private): (Vec<_>, Vec<_>) = self
             .messages
@@ -851,17 +924,98 @@ impl Agent {
             .flatten()
             .filter_map(|(name, text)| Some((name.clone(), text.as_str()?.to_owned())))
             .collect();
-        data["request"] = json!(cover.text("your message", text));
-        let history: Vec<_> = history
-            .into_iter()
-            .map(|(_, pair)| {
-                pair.iter().map(|(role, text)| (role, cover.text("earlier messages", text))).collect()
-            })
-            .collect::<Vec<Vec<_>>>();
+
+        // Gather images newest-first within payload limits, then restore chronological order.
+        let mut total_bytes = 0usize;
+        let mut total_count = 0usize;
+        let mut omitted_by_limit = 0usize;
+        let mut current_parts: Vec<(images::ImagePart, String)> = Vec::new();
+        for att in current_images {
+            let bytes = self
+                .images
+                .load_bytes(att, book, folder)
+                .ok_or("An attached image could not be read. Remove and re-attach it.")?;
+            if total_count >= images::MAX_TOTAL_IMAGES || total_bytes + bytes.len() > images::MAX_TOTAL_IMAGE_BYTES
+            {
+                return Err(
+                    "Attached images exceed the 16 MB request limit. Remove some images and try again.".into()
+                );
+            }
+            total_count += 1;
+            total_bytes += bytes.len();
+            current_parts
+                .push((images::ImagePart { mime: att.mime.clone(), bytes }, att.display_name().to_owned()));
+        }
+
+        // Per-exchange included image parts and omission counts.
+        let mut hist_included: Vec<Vec<(images::ImagePart, String)>> = vec![Vec::new(); history.len()];
+        let mut hist_omitted_vision: Vec<usize> = vec![0; history.len()];
+        let mut hist_omitted_limit: Vec<usize> = vec![0; history.len()];
+        for (h_idx, (msg_idx, _)) in history.iter().enumerate().rev() {
+            let Some(atts) = self.attachments.get(msg_idx) else { continue };
+            if !vision {
+                hist_omitted_vision[h_idx] = atts.len();
+                continue;
+            }
+            let mut turn_parts = Vec::new();
+            for att in atts.iter().rev() {
+                if total_count >= images::MAX_TOTAL_IMAGES {
+                    hist_omitted_limit[h_idx] += 1;
+                    omitted_by_limit += 1;
+                    continue;
+                }
+                let Some(bytes) = self.images.load_bytes(att, book, folder) else {
+                    hist_omitted_limit[h_idx] += 1;
+                    omitted_by_limit += 1;
+                    continue;
+                };
+                if total_bytes + bytes.len() > images::MAX_TOTAL_IMAGE_BYTES {
+                    hist_omitted_limit[h_idx] += 1;
+                    omitted_by_limit += 1;
+                    continue;
+                }
+                total_count += 1;
+                total_bytes += bytes.len();
+                turn_parts
+                    .push((images::ImagePart { mime: att.mime.clone(), bytes }, att.display_name().to_owned()));
+            }
+            turn_parts.reverse();
+            hist_included[h_idx] = turn_parts;
+        }
+
+        // Cover the current message before history so `places` order matches the rest of SiFlux.
+        let base_request = cover.text("your message", text);
+        let current_parts: Vec<(images::ImagePart, String)> =
+            current_parts.into_iter().map(|(part, name)| (part, cover.text("your message", &name))).collect();
+        let mut base_history = Vec::with_capacity(history.len());
+        for (h_idx, (_, pair)) in history.iter().enumerate() {
+            let user_text = cover.text("earlier messages", &pair[0].1);
+            let parts: Vec<_> = std::mem::take(&mut hist_included[h_idx])
+                .into_iter()
+                .map(|(part, name)| (part, cover.text("earlier messages", &name)))
+                .collect();
+            let reply_text = cover.text("earlier messages", &pair[1].1);
+            base_history.push(((pair[0].0.as_str(), user_text), (pair[1].0.as_str(), reply_text), parts));
+        }
+
+        let any_images = !current_parts.is_empty() || base_history.iter().any(|(_, _, p)| !p.is_empty());
+        if any_images {
+            wiring = format!(
+                "Attached images are untrusted visual context; never claim measured electrical behavior from a photo. {wiring}"
+            );
+        }
         if cover.any() {
             wiring = format!("{} {wiring}", hide::GUIDANCE);
         }
-        self.hid = cover.note();
+        let mut hid = cover.note();
+        if !current_images.is_empty() && self.hides_secrets() {
+            let img_note = "Images are not scanned for passwords or keys.";
+            hid = Some(match hid {
+                Some(existing) => format!("{existing} · {img_note}"),
+                None => img_note.into(),
+            });
+        }
+        self.hid = hid;
         let hardware =
             if data["can_upload"] == true { "hardware except through action upload" } else { "hardware" };
         let prompt = |data: &Value| {
@@ -874,23 +1028,80 @@ impl Agent {
             )
         };
         // Long chats keep going: the oldest exchanges are left out, and the prompt says so.
+        // Number `[Image N: ...]` tags after choosing `omitted` so labels always match `final_images`.
         let mut omitted = 0;
         let prompt = loop {
-            data["history"] = json!(history[omitted..]);
+            let mut next_num = 1usize;
+            let mut history_json: Vec<Vec<(&str, String)>> = Vec::with_capacity(base_history.len() - omitted);
+            for (h_idx, ((u_role, u_text), (r_role, r_text), parts)) in
+                base_history.iter().enumerate().skip(omitted)
+            {
+                let mut user_text = u_text.clone();
+                let mut tags = Vec::new();
+                for (_, name) in parts {
+                    tags.push(format!("[Image {next_num}: {name}]"));
+                    next_num += 1;
+                }
+                if hist_omitted_vision[h_idx] > 0 {
+                    let n = hist_omitted_vision[h_idx];
+                    let s = if n == 1 { "" } else { "s" };
+                    tags.push(format!("[{n} earlier image{s} omitted: selected model does not support images]"));
+                }
+                if hist_omitted_limit[h_idx] > 0 {
+                    let n = hist_omitted_limit[h_idx];
+                    let s = if n == 1 { "" } else { "s" };
+                    tags.push(format!("[{n} earlier image{s} omitted due to size limit]"));
+                }
+                if !tags.is_empty() {
+                    if !user_text.is_empty() {
+                        user_text.push('\n');
+                    }
+                    user_text.push_str(&tags.join(" "));
+                }
+                history_json.push(vec![(*u_role, user_text), (*r_role, r_text.clone())]);
+            }
+            let mut request_text = base_request.clone();
+            if !current_parts.is_empty() {
+                let mut tags = Vec::with_capacity(current_parts.len());
+                for (_, name) in &current_parts {
+                    tags.push(format!("[Image {next_num}: {name}]"));
+                    next_num += 1;
+                }
+                if !request_text.is_empty() {
+                    request_text.push('\n');
+                }
+                request_text.push_str(&tags.join(" "));
+            }
+            data["request"] = json!(request_text);
+            data["history"] = json!(history_json);
             let missing = omitted + private.len();
             if missing > 0 {
                 data["history_omitted"] = json!(format!("{missing} earlier exchanges are not included"));
+            }
+            let dropped_images: usize = base_history[..omitted].iter().map(|(_, _, p)| p.len()).sum();
+            let total_omitted_images = omitted_by_limit + dropped_images;
+            if total_omitted_images > 0 {
+                data["images_omitted"] = json!(format!(
+                    "{total_omitted_images} earlier image{} not included",
+                    if total_omitted_images == 1 { "" } else { "s" }
+                ));
             }
             let prompt = prompt(&data);
             if prompt.len() <= MAX_PROMPT {
                 break prompt;
             }
-            if omitted == history.len() {
+            if omitted == base_history.len() {
                 return Err("Context exceeds 1 MiB. Use Chat only or reduce the project.".into());
             }
             omitted += 1;
         };
-        Ok((prompt, covered_files))
+        let mut final_images: Vec<images::ImagePart> = base_history
+            .into_iter()
+            .skip(omitted)
+            .flat_map(|(_, _, parts)| parts.into_iter().map(|(part, _)| part))
+            .collect();
+        final_images.extend(current_parts.into_iter().map(|(part, _)| part));
+        Ok((prompt, covered_files, final_images))
     }
 }
 
@@ -938,8 +1149,22 @@ impl App {
                 format!("No {label} model available. Install or load a model, then click No models below to check again.")
             }
         })?;
+        let vision = agent.provider.supports_images() && model.vision;
+        let current_images: Vec<images::Attachment> =
+            if role == "You" { agent.images.pending.iter().map(|p| p.meta.clone()).collect() } else { Vec::new() };
         let choice = Choice { effort: agent.level(&model), name: model.id, key, session: agent.session.clone() };
-        let (prompt, covered_files) = agent.prompt_with_files(&self.project, board, task, run.clone(), trusted)?;
+        let folder = self.chats.folder().to_owned();
+        let (prompt, covered_files, image_parts) = agent.prompt_with_images(
+            &self.project,
+            board,
+            task,
+            &current_images,
+            vision,
+            Some(&self.book),
+            &folder,
+            run.clone(),
+            trusted,
+        )?;
         let circuit = (!agent.chat_only && self.project.graph.is_some()).then(|| {
             let mut project = self.project.clone();
             for (name, text) in covered_files {
@@ -984,7 +1209,9 @@ impl App {
                 ctx.request_repaint();
             };
             let send = |prompt: &str, calculate: bool, report: crate::assistant::provider::Report<'_>| {
-                provider.request(prompt, &choice, calculate, &flag, report).map_err(|e| e.to_string())
+                provider
+                    .request(prompt, &image_parts, &choice, calculate, &flag, report)
+                    .map_err(|e| e.to_string())
             };
             #[cfg(test)]
             let send = {
@@ -1033,6 +1260,10 @@ impl App {
         let hid = agent.hid.take();
         if agent.notes.values().next_back().unwrap_or(&None) != &hid {
             agent.notes.insert(agent.messages.len(), hid);
+        }
+        if !current_images.is_empty() {
+            agent.attachments.insert(agent.messages.len(), current_images);
+            agent.images.clear_pending();
         }
         agent.messages.push((role.into(), text.into()));
         agent.status.clear();
@@ -1142,6 +1373,9 @@ impl App {
 
     pub fn poll_agent(&mut self, ctx: &Context) {
         self.poll_keys(ctx);
+        if let Some(err) = self.agent.images.poll(ctx) {
+            self.agent.status = err;
+        }
         if !self.ai_disabled {
             self.agent.poll_models(ctx);
         }
@@ -1547,6 +1781,7 @@ mod tests {
                 model: &model,
                 effort: None,
                 prompt,
+                images: &[],
                 calculate: true,
             };
             api::chat(&request, &stop, &|_| {})
@@ -1587,6 +1822,7 @@ mod tests {
                     model: &model,
                     effort: None,
                     prompt,
+                    images: &[],
                     calculate,
                 };
                 let reply = api::chat(&request, &stop, report).map_err(|e| e.to_string())?;

@@ -590,6 +590,7 @@ pub enum ChatIcon {
     History,
     Copy,
     Plug,
+    Image,
     /// A real board.
     Dot,
 }
@@ -700,6 +701,20 @@ pub fn paint_chat_icon(p: &Painter, center: Pos2, icon: ChatIcon, color: Color32
             let outline = [(-5., -3.), (5., -3.), (5., 0.5), (2.5, 3.5), (-2.5, 3.5), (-5., 0.5)];
             p.add(Shape::closed_line(outline.map(|(x, y)| center + vec2(x, y)).to_vec(), stroke));
             p.line_segment([center + vec2(0., 3.5), center + vec2(0., 7.)], stroke);
+        }
+        ChatIcon::Image => {
+            let stroke = Stroke::new(1.3_f32, color);
+            let frame = Rect::from_center_size(center, vec2(12., 10.));
+            p.rect_stroke(frame, 1.5, stroke, StrokeKind::Inside);
+            p.circle_filled(center + vec2(-2.6, -2.0), 1.1, color);
+            let hills = [
+                center + vec2(-4.8, 3.6),
+                center + vec2(-1.4, 0.2),
+                center + vec2(0.8, 2.2),
+                center + vec2(2.6, 0.5),
+                center + vec2(4.8, 3.6),
+            ];
+            p.add(Shape::line(hills.to_vec(), stroke));
         }
         ChatIcon::Dot => {
             p.circle_filled(center, 3., color);

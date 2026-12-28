@@ -1,5 +1,5 @@
 //! The file dialogs of Windows and macOS.
-use super::Request;
+use super::{MultiRequest, Request};
 use eframe::egui::Context;
 use std::{
     io,
@@ -75,6 +75,21 @@ pub fn open(ctx: Context, title: &'static str, zip: bool) -> io::Result<Request>
         }
     })?;
     Ok(Request { result })
+}
+
+pub fn open_images(ctx: Context, title: &'static str) -> io::Result<MultiRequest> {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title).add_filter("Images", &["png", "jpg", "jpeg", "bmp"]);
+    #[cfg(windows)]
+    let dialog = dialog.set_parent(&Owner);
+    let (send, result) = mpsc::channel();
+    let picked = dialog.pick_files();
+    thread::Builder::new().name("siflux-chooser".into()).spawn(move || {
+        let paths = wait(picked).unwrap_or_default().into_iter().map(|file| file.path().to_path_buf()).collect();
+        if send.send(Ok(paths)).is_ok() {
+            ctx.request_repaint();
+        }
+    })?;
+    Ok(MultiRequest { result })
 }
 
 #[test]

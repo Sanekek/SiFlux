@@ -1029,6 +1029,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2122,10 +2124,12 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "siflux"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "bzip2",
  "eframe",
  "embedded-lab",
  "flate2",
+ "image",
  "libc",
  "raw-window-handle",
  "rfd",

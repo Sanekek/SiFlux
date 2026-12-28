@@ -1285,25 +1285,16 @@ mod tests {
 
     #[test]
     fn ollama_detection_probes_thinking_levels_from_show() {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            for response in [
-                ok(r#"{"models":[{"name":"gpt-oss:20b"},{"name":"qwen3:8b"},{"name":"smollm:135m"}]}"#),
-                ok(r#"{"thinking":{"values":["low","medium","high"],"default":"medium"}}"#),
-                ok(r#"{"capabilities":["completion","thinking"]}"#),
-                ok(r#"{"capabilities":["completion"]}"#),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                stream.write_all(response.as_bytes()).unwrap();
-            }
-        });
+        let (port, server) = crate::http::tests::serve_all(vec![
+            ok(r#"{"models":[{"name":"gpt-oss:20b"},{"name":"qwen3:8b"},{"name":"smollm:135m"}]}"#).into_bytes(),
+            ok(r#"{"thinking":{"values":["low","medium","high"],"default":"medium"}}"#).into_bytes(),
+            ok(r#"{"capabilities":["completion","thinking"]}"#).into_bytes(),
+            ok(r#"{"capabilities":["completion"]}"#).into_bytes(),
+        ]);
         let stop = AtomicBool::default();
         let list = models(Api::Ollama, Host::Loopback(port), None, &stop).unwrap();
-        server.join().unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].id, "gpt-oss:20b");
         assert!(list[0].accepts("low") && list[0].accepts("high") && !list[0].accepts("off"));

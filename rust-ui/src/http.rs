@@ -463,6 +463,41 @@ pub mod tests {
         total: Duration::from_secs(3),
     };
 
+    fn serve_connection(stream: &mut std::net::TcpStream, reply: &[u8]) -> Vec<u8> {
+        stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0; 65536];
+        // Read the head, then any announced body, so Windows never sends TCP RST on close.
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .map_or(0, |n| n.trim().parse::<usize>().unwrap());
+                if request.len() >= end + 4 + length {
+                    break;
+                }
+            }
+        }
+        for part in reply.split_inclusive(|&c| c == 0xff) {
+            let part = part.strip_suffix(&[0xff]).unwrap_or(part);
+            if stream.write_all(part).is_err() {
+                break;
+            }
+            // 0xff never occurs in UTF-8 and marks a pause in tests.
+            if part.len() < reply.len() {
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        request
+    }
+
     /// Serves one connection with a canned reply and returns the received request.
     pub fn serve(reply: impl Into<Vec<u8>>) -> (u16, thread::JoinHandle<Vec<u8>>) {
         let reply = reply.into();
@@ -470,37 +505,22 @@ pub mod tests {
         let port = listener.local_addr().unwrap().port();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0; 65536];
-            // Read the head, then any announced body.
-            while let Ok(n) = stream.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                    let length = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("content-length: "))
-                        .map_or(0, |n| n.trim().parse::<usize>().unwrap());
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
+            serve_connection(&mut stream, &reply)
+        });
+        (port, handle)
+    }
+
+    /// Serves a sequence of connections with canned replies and returns each received request.
+    pub fn serve_all(replies: Vec<Vec<u8>>) -> (u16, thread::JoinHandle<Vec<Vec<u8>>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::with_capacity(replies.len());
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                requests.push(serve_connection(&mut stream, &reply));
             }
-            for part in reply.split_inclusive(|&c| c == 0xff) {
-                let part = part.strip_suffix(&[0xff]).unwrap_or(part);
-                if stream.write_all(part).is_err() {
-                    break;
-                }
-                // 0xff never occurs in UTF-8 and marks a pause in tests.
-                if part.len() < reply.len() {
-                    thread::sleep(Duration::from_millis(200));
-                }
-            }
-            request
+            requests
         });
         (port, handle)
     }

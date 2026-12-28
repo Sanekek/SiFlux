@@ -13,7 +13,7 @@ fn come_back(app: &mut App, ctx: &Context) {
 fn type_at_end(app: &mut App, text: &str) {
     let tab = app.active.clone();
     let text = format!("{}{text}", app.project.files[&tab]);
-    app.typed(&tab, Typed { text, own: true });
+    app.typed(&tab, Typed { text, own: true, removed: false });
 }
 
 /// A saved project with a file beside its sketch.
@@ -185,7 +185,7 @@ fn trust_lasts_while_only_the_user_edits() {
     type_at_end(&mut app, "// three");
     assert!(app.trusts());
     let tab = app.active.clone();
-    app.typed(&tab, Typed { text: "void setup() {}".into(), own: false });
+    app.typed(&tab, Typed { text: "void setup() {}".into(), own: false, removed: false });
     assert!(!app.trusts(), "an assistant's lines came back");
     app.book.forget_trust("Second").unwrap();
     app.vouch();

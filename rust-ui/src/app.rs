@@ -336,6 +336,25 @@ impl App {
             _ => {}
         }
         self.debugger.project_changed(&self.project, &next);
+        let removed: Vec<String> =
+            self.project.files.keys().filter(|name| !next.files.contains_key(*name)).cloned().collect();
+        for name in &removed {
+            self.editor.remove(name);
+            self.clear_cut(name);
+        }
+        if !removed.is_empty() {
+            self.panes.tabs.retain(|tab| !removed.contains(tab));
+            if self.panes.passing.as_deref().is_some_and(|tab| removed.iter().any(|r| r == tab)) {
+                self.panes.passing = None;
+            }
+            self.panes.clear_selection();
+            if removed.iter().any(|r| r == &self.active) {
+                self.active = next.main();
+                if !self.panes.tabs.contains(&self.active) {
+                    self.panes.tabs.push(self.active.clone());
+                }
+            }
+        }
         self.project = next;
         self.edited_here();
         self.undo_review = None;

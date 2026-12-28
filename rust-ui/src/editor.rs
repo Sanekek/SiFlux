@@ -39,6 +39,8 @@ pub struct Typed {
     pub text: String,
     /// The user or an assistant made this change here. Everything else asks for trust again.
     pub own: bool,
+    /// True when undoing a newly created assistant file removed its entire contents.
+    pub removed: bool,
 }
 
 pub struct Editor {
@@ -129,6 +131,9 @@ impl Editor {
             self.pages.insert(new.into(), page);
         }
     }
+    pub fn remove(&mut self, name: &str) {
+        self.pages.remove(name);
+    }
     /// Do what a key does, for a menu.
     pub fn press(&mut self, key: Key, modifiers: Modifiers) {
         self.grab = true;
@@ -188,7 +193,7 @@ impl Editor {
         let page = self.page(name, text);
         let carets = page.carets.map(|c| Caret::at(text::moved(c.head, &splices, true)));
         page.commit(Change { splices, carets }, Kind::Command, By::User, time);
-        Typed { text: page.text.clone(), own: true }
+        Typed { text: page.text.clone(), own: true, removed: false }
     }
     /// Show what an edit changed in a file until the user keeps or undoes it. `foreign` is for an old text that
     /// the user may never have trusted.
@@ -196,6 +201,14 @@ impl Editor {
         let time = self.moved_at;
         let page = self.page(name, old);
         page.revise(new, foreign, time);
+    }
+    /// Show a newly created file from an assistant so the user can keep or undo it.
+    pub fn review_created(&mut self, name: &str, text: &str, foreign: bool) {
+        let time = self.moved_at;
+        let mut page = Page::new(name, "");
+        page.created = true;
+        page.revise(text, foreign, time);
+        self.pages.insert(name.into(), page);
     }
     /// Show what other parts of SiFlux did to the files under review, also to those that are not on screen.
     pub fn catch_up<'a>(&mut self, text: impl Fn(&str) -> Option<&'a String>) {
@@ -210,7 +223,7 @@ impl Editor {
         let time = self.moved_at;
         let page = self.pages.get_mut(name)?;
         let own = page.decide(None, keep, time);
-        (!keep).then(|| Typed { text: page.text.clone(), own })
+        (!keep).then(|| Typed { text: page.text.clone(), own, removed: page.removed() })
     }
 }
 

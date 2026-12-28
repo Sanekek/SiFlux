@@ -509,7 +509,7 @@ impl Editor {
         if let Some((hunk, keep)) = self.hunk_buttons(ui, page, origin, height) {
             let own = page.decide(Some(hunk), keep, now);
             if !keep {
-                typed = Some(Typed { text: page.text.clone(), own });
+                typed = Some(Typed { text: page.text.clone(), own, removed: page.removed() });
             }
             ui.ctx().request_repaint();
         }
@@ -537,7 +537,7 @@ impl Editor {
             Done::Nothing => return None,
             Done::Undone(own) => {
                 self.moved_at = now;
-                return Some(Typed { text: page.text.clone(), own });
+                return Some(Typed { text: page.text.clone(), own, removed: page.removed() });
             }
             Done::Change(change, kind, closers) => (change, kind, closers),
         };
@@ -554,7 +554,7 @@ impl Editor {
             return None;
         }
         self.notice.clear();
-        Some(Typed { text: page.text.clone(), own: true })
+        Some(Typed { text: page.text.clone(), own: true, removed: false })
     }
 
     /// Open, narrow or close the lists of names and parameters.
@@ -1019,9 +1019,14 @@ impl Editor {
             fade.add_triangle(1, 2, 3);
             ui.painter().add(fade);
             ui.painter().rect_filled(band(solid, clip.right()), 0., color);
+            let undo_tip = if page.created && page.hunks.len() == 1 {
+                "Remove this new file"
+            } else {
+                "Bring the old lines back"
+            };
             for (label, tip, keep, rect) in [
                 ("Keep", "Accept this change", true, band(end - 100., end - 50.)),
-                ("Undo", "Bring the old lines back", false, band(end - 50., end)),
+                ("Undo", undo_tip, false, band(end - 50., end)),
             ] {
                 let res = ui.interact(rect, ui.id().with(("hunk", index, keep)), Sense::click());
                 res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));

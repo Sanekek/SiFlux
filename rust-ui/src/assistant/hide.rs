@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 /// Tells assistants what the stars are.
 pub const GUIDANCE: &str = "SiFlux hides passwords and keys. Each one is a number between stars, such as ***1***. \
-    Copy it exactly wherever the value belongs, also in files that you return. SiFlux puts the real value back. \
+    Copy it exactly wherever the value belongs, also in edits and files that you return. SiFlux puts the real value back. \
     Never ask for it, and never write plain stars instead.";
 /// What people see where an assistant mentions a hidden value.
 const STARS: &str = "********";
@@ -524,9 +524,54 @@ impl Hidden {
                 "files" => {
                     for file in value.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
                         let name = file.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        if stars(&name).iter().any(|(_, number)| self.value(*number).is_some()) {
+                            return Err(
+                                "The reply uses a hidden password or key outside of a file. Nothing applied. Send again."
+                                    .into(),
+                            );
+                        }
                         let Some(Value::String(text)) = file.get_mut("text") else { continue };
                         *text = self.replace(text, |value| value);
                         after.insert(name, text.clone());
+                    }
+                }
+                "edits" => {
+                    let list = value.as_array_mut().into_iter().flatten();
+                    if list.size_hint().0 > embedded_lab::desktop::MAX_EDITS {
+                        return Err(format!(
+                            "Cannot apply more than {} targeted edits in one reply.",
+                            embedded_lab::desktop::MAX_EDITS
+                        )
+                        .into());
+                    }
+                    for edit in list.filter_map(Value::as_object_mut) {
+                        let name = edit.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        if stars(&name).iter().any(|(_, number)| self.value(*number).is_some()) {
+                            return Err(
+                                "The reply uses a hidden password or key outside of a file. Nothing applied. Send again."
+                                    .into(),
+                            );
+                        }
+                        if !edit.get("old").is_some_and(Value::is_string)
+                            || !edit.get("new").is_some_and(Value::is_string)
+                        {
+                            continue;
+                        }
+                        let old = {
+                            let Value::String(text) = edit.get_mut("old").unwrap() else { unreachable!() };
+                            *text = self.replace(text, |value| value);
+                            text.clone()
+                        };
+                        let new = {
+                            let Value::String(text) = edit.get_mut("new").unwrap() else { unreachable!() };
+                            *text = self.replace(text, |value| value);
+                            text.clone()
+                        };
+                        if let Some(current) = after.get_mut(&name)
+                            && let Ok(patched) = embedded_lab::desktop::apply_patch(&name, current, &old, &new)
+                        {
+                            *current = patched;
+                        }
                     }
                 }
                 // SiFlux would show these in errors and drawings.
@@ -877,6 +922,59 @@ mod tests {
         for untouched in ["not json ***1***", "{\"files\":[]}"] {
             assert_eq!(hidden.restore(untouched, &files).unwrap(), untouched);
         }
+    }
+
+    #[test]
+    fn targeted_edits_restore_secrets_and_reject_destroyed_stars() {
+        let mut hidden = Hidden::default();
+        let old = "String password = \"sunny-Day42\";\nvoid setup() { delay(100); }\n";
+        let sent = hidden.cover(vec![], false).text("a.ino", old);
+        assert_eq!(sent, "String password = \"***1***\";\nvoid setup() { delay(100); }\n");
+        let files = BTreeMap::from([("a.ino".to_owned(), old.to_owned())]);
+
+        // Editing around the secret preserves it and restores both old and new.
+        let edit_reply = json!({
+            "summary": "Kept ***1*** and sped up blink.",
+            "files": [],
+            "edits": [{"name": "a.ino", "old": "String password = \"***1***\";\nvoid setup() { delay(100); }", "new": "String password = \"***1***\";\nvoid setup() { delay(50); }"}]
+        });
+        let restored: Value =
+            serde_json::from_str(&hidden.restore(&edit_reply.to_string(), &files).unwrap()).unwrap();
+        assert_eq!(restored["summary"], "Kept ******** and sped up blink.");
+        assert_eq!(
+            restored["edits"][0]["old"],
+            "String password = \"sunny-Day42\";\nvoid setup() { delay(100); }"
+        );
+        assert_eq!(restored["edits"][0]["new"], "String password = \"sunny-Day42\";\nvoid setup() { delay(50); }");
+
+        // Replacing the secret with plain stars or bogus numbered stars is refused.
+        for bad in ["***", "********", "***9***"] {
+            let reply = json!({
+                "summary": "Update",
+                "files": [],
+                "edits": [{"name": "a.ino", "old": "password = \"***1***\";", "new": format!("password = \"{bad}\";")}]
+            });
+            let error = hidden.restore(&reply.to_string(), &files).unwrap_err().to_string();
+            assert!(error.contains("a.ino") && error.contains("Nothing applied"), "{bad}: {error}");
+        }
+
+        // Moving a secret from an existing file (via edits) to a new file (via files) succeeds.
+        let moved = json!({
+            "summary": "Split secrets",
+            "files": [{"name": "secrets.h", "text": "#define WIFI_PASS \"***1***\"\n"}],
+            "edits": [{"name": "a.ino", "old": "String password = \"***1***\";", "new": "#include \"secrets.h\"\nString password = WIFI_PASS;"}]
+        });
+        let restored: Value = serde_json::from_str(&hidden.restore(&moved.to_string(), &files).unwrap()).unwrap();
+        assert_eq!(restored["files"][0]["text"], "#define WIFI_PASS \"sunny-Day42\"\n");
+        assert_eq!(restored["edits"][0]["old"], "String password = \"sunny-Day42\";");
+
+        // Using a hidden value in a filename is refused.
+        let bad_name = json!({
+            "summary": "Bad name",
+            "files": [{"name": "***1***.h", "text": "// ok"}],
+            "edits": []
+        });
+        assert!(hidden.restore(&bad_name.to_string(), &files).is_err());
     }
 
     /// As large as a prompt can be, and as hard to read.

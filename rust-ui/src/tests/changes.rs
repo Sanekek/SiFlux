@@ -89,8 +89,9 @@ fn undoing_does_not_bring_back_what_nobody_trusted() {
         let text = app.project.files[&main].clone();
         let page = app.editor.page(&main, &text);
         let own = page.undo(true).unwrap();
+        let removed = page.removed();
         let text = page.text.clone();
-        app.typed(&main, Typed { text, own });
+        app.typed(&main, Typed { text, own, removed });
     };
     let ways: [&dyn Fn(&mut App); 3] = [&App::undo_edit, &undo_hunks, &undo_step];
     for undo in ways {
@@ -280,4 +281,119 @@ fn an_external_change_waits_for_uploads_and_is_not_undone_during_a_run() {
     app.monitor.pretend_to_debug();
     assert!(!app.can_undo());
     assert!(!shown(&mut app, &ctx).lines().any(|line| line == "Undo"));
+}
+
+#[test]
+fn creating_files_editing_agents_md_and_targeted_edits_review_and_undo_cleanly() {
+    let (_fixture, mut app, ctx) = desktop();
+    let base = app.project.clone();
+    let main = app.project.main();
+
+    // 1. Create new files (.h and src/*.cpp) + edit AGENTS.md + targeted edit on main sketch.
+    let mut reply = answer();
+    reply["files"] = json!([
+        {"name": "motor.h", "text": "#pragma once\nvoid spin();\n"},
+        {"name": "src/motor.cpp", "text": "#include \"../motor.h\"\nvoid spin() {}\n"}
+    ]);
+    reply["edits"] = json!([
+        {"name": "AGENTS.md", "old": "Avoid unnecessary dependencies.", "new": "Avoid unnecessary dependencies and keep files small."},
+        {"name": main, "old": "void setup()", "new": "#include \"motor.h\"\nvoid setup()"}
+    ]);
+    app.receive_agent(&reply.to_string()).unwrap();
+    assert_eq!(app.project.files["motor.h"], "#pragma once\nvoid spin();\n");
+    assert_eq!(app.project.files["src/motor.cpp"], "#include \"../motor.h\"\nvoid spin() {}\n");
+    assert!(app.project.files["AGENTS.md"].contains("keep files small."));
+    assert!(app.project.files[&main].contains("#include \"motor.h\""));
+    assert_eq!(app.under_review().len(), 4);
+    assert!(app.editor.page_of("motor.h").unwrap().created);
+
+    // Open the newly created file, then Undo all -> removes new files cleanly and restores active tab.
+    app.open_line("motor.h".into(), 1);
+    assert_eq!(app.active, "motor.h");
+    app.decide_changes(false);
+    assert_eq!(app.project.files, base.files);
+    assert!(app.under_review().is_empty());
+    assert!(!app.panes.tabs.contains(&"motor.h".to_string()));
+    assert_eq!(app.active, main);
+    assert!(app.editor.page_of("motor.h").is_none());
+
+    // 2. Edit -> Undo last AI change (undo_edit) also removes newly created files and closes their tabs.
+    app.receive_agent(&reply.to_string()).unwrap();
+    app.open_line("src/motor.cpp".into(), 1);
+    assert_eq!(app.active, "src/motor.cpp");
+    app.undo_edit();
+    assert_eq!(app.project.files, base.files);
+    assert!(app.under_review().is_empty());
+    assert!(!app.panes.tabs.contains(&"src/motor.cpp".to_string()));
+    assert_eq!(app.active, main);
+
+    // 3. Ctrl+Z on a newly created file removes it cleanly; Keep all keeps it permanently.
+    let mut create_one = answer();
+    create_one["files"] = json!([{"name": "notes.md", "text": "# Notes\n"}]);
+    app.receive_agent(&create_one.to_string()).unwrap();
+    app.open_line("notes.md".into(), 1);
+    {
+        let page = app.editor.page("notes.md", "# Notes\n");
+        let own = page.undo(true).unwrap();
+        let typed = Typed { text: page.text.clone(), own, removed: page.removed() };
+        assert!(typed.removed);
+        app.typed("notes.md", typed);
+    }
+    assert!(!app.project.files.contains_key("notes.md"));
+    assert_eq!(app.active, main);
+
+    // Keep all clears `created` so emptying the kept file manually does not delete it.
+    app.receive_agent(&create_one.to_string()).unwrap();
+    app.decide_changes(true);
+    assert!(app.project.files.contains_key("notes.md"));
+    assert!(!app.editor.page_of("notes.md").unwrap().created);
+    assert!(app.under_review().is_empty());
+
+    // Typing beside a newly created file then clicking Undo all preserves user text and clears `created`,
+    // so a later Ctrl+Z back to empty does not unexpectedly delete the file.
+    let mut create_two = answer();
+    create_two["files"] = json!([{"name": "user_kept.h", "text": "#pragma once\n"}]);
+    app.receive_agent(&create_two.to_string()).unwrap();
+    {
+        let at = "#pragma once\n".len();
+        let typed = app.editor.change(
+            "user_kept.h",
+            "#pragma once\n",
+            vec![crate::editor::text::Splice::new(at..at, "int mine = 1;\n")],
+        );
+        app.typed("user_kept.h", typed);
+    }
+    app.decide_changes(false);
+    assert_eq!(app.project.files.get("user_kept.h").map(String::as_str), Some("int mine = 1;\n"));
+    assert!(!app.editor.page_of("user_kept.h").unwrap().created);
+    {
+        let page = app.editor.page("user_kept.h", "int mine = 1;\n");
+        let own = page.undo(true).unwrap();
+        let typed = Typed { text: page.text.clone(), own, removed: page.removed() };
+        assert!(!typed.removed, "Ctrl+Z after leaving review must not delete the file");
+        app.typed("user_kept.h", typed);
+    }
+    assert!(app.project.files.contains_key("user_kept.h"));
+
+    // 4. Failed targeted edit is atomic: nothing changes when a second edit fails to match.
+    let snapshot = app.project.clone();
+    let mut bad = answer();
+    bad["edits"] = json!([
+        {"name": "notes.md", "old": "# Notes", "new": "# Changed"},
+        {"name": "notes.md", "old": "does not exist", "new": "oops"}
+    ]);
+    assert!(app.receive_agent(&bad.to_string()).is_err());
+    assert_eq!(app.project, snapshot);
+    assert!(app.under_review().is_empty());
+
+    // 5. Chat-only mode still blocks targeted edits and new files.
+    app.agent.chat_only = true;
+    let mut chat_edit = answer();
+    chat_edit["edits"] = json!([{"name": "notes.md", "old": "# Notes", "new": "# Nope"}]);
+    assert!(app.receive_agent(&chat_edit.to_string()).is_err());
+    let mut chat_create = answer();
+    chat_create["files"] = json!([{"name": "extra.h", "text": "// nope\n"}]);
+    assert!(app.receive_agent(&chat_create.to_string()).is_err());
+    assert_eq!(app.project, snapshot);
+    let _ = ctx;
 }

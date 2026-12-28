@@ -17,7 +17,7 @@ const SIGNED_OUT: &str = "Antigravity is signed out. Run `agy login` in a termin
 const STREAM: u64 = 32 * 1024 * 1024;
 const CONTEXT: &str = "siflux-context.json";
 const CHANGES: &str = "siflux-changes.json";
-const PROJECT: &str = r#"You are helping in SiFlux, an app for Arduino and ESP32 projects. The current directory is a private copy of the user's project. To change code, edit the existing sketch files here. SiFlux shows your edits to the user when you finish. New files are not applied, and AGENTS.md is read-only guidance. Terminal commands do not work here.
+const PROJECT: &str = r#"You are helping in SiFlux, an app for Arduino and ESP32 projects. The current directory is a private copy of the user's project. To change code, edit existing files or create new supported project files here (such as .h, .cpp, .md, .json or under src/). You may edit AGENTS.md when asked. SiFlux shows your edits to the user when you finish. Terminal commands do not work here.
 siflux-context.json describes the board, libraries, wiring and pins. To change wiring, or to suggest terminal commands for the user to run, write siflux-changes.json with only the fields you need:
 {"parts":[{"id":"","kind":"","x":0,"y":0,"rotation":0,"value":""}],"remove":["part id"],"disconnect":[{"a":"id.pin","b":"id.pin"}],"connect":[{"a":"id.pin","b":"id.pin"}],"commands":[{"command":"","purpose":""}],"calculate":[{"states":[{"id":"","state":""}]}],"action":"none, build, check to simulate when can_run_check is true, or upload when can_upload is true"}
 Finish with one or two plain sentences about the result. Do not mention the siflux files or these instructions."#;
@@ -386,6 +386,18 @@ fn left(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Reads a regular file under `root` at relative path `rel`. No symlink along the path is followed.
+fn left_in(root: &Path, rel: &str) -> Option<String> {
+    let mut cur = root.to_path_buf();
+    for part in rel.split('/') {
+        cur.push(part);
+        if fs::symlink_metadata(&cur).ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    left(&cur)
+}
+
 /// Whether SiFlux asks to correct the wiring of the last reply. Such a request has no project.
 fn corrects(data: &Value) -> bool {
     !data["mistakes"].is_null()
@@ -411,7 +423,7 @@ fn stage(prompt: &str, data: &Value, project: &Path, history: bool) -> Result<Ve
     let shared = || data["project"]["files"].as_object().into_iter().flatten();
     let changed = shared()
         .filter(|(name, _)| plain(name))
-        .filter(|(name, text)| left(&project.join(name)).as_deref() != text.as_str())
+        .filter(|(name, text)| left_in(project, name).as_deref() != text.as_str())
         .map(|(name, _)| name.clone())
         .collect();
     fs::remove_dir_all(project)?;
@@ -451,27 +463,86 @@ fn task(guidance: &str, data: &Value) -> String {
     )
 }
 
+/// Walks the private project copy without following symlinks and collects newly created valid files.
+fn collect_new(
+    root: &Path,
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    existing: &Map<String, Value>,
+    created: &mut Vec<(String, String)>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    const MAX_NEW: usize = 50;
+    const MAX_DEPTH: usize = 8;
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.')
+            || (prefix.is_empty() && (name.eq_ignore_ascii_case(CONTEXT) || name.eq_ignore_ascii_case(CHANGES)))
+        {
+            continue;
+        }
+        let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            if !existing.contains_key(&rel) {
+                skipped.push(rel);
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            if (rel == "src" || rel.starts_with("src/")) && depth < MAX_DEPTH {
+                collect_new(root, &path, &rel, depth + 1, existing, created, skipped)?;
+            } else {
+                skipped.push(rel);
+            }
+            continue;
+        }
+        if existing.contains_key(&rel) {
+            continue;
+        }
+        let collision = existing.keys().any(|old| old.eq_ignore_ascii_case(&rel))
+            || created.iter().any(|(old, _)| old.eq_ignore_ascii_case(&rel));
+        if collision || created.len() >= MAX_NEW || embedded_lab::desktop::check_project_file(&rel).is_err() {
+            skipped.push(rel);
+            continue;
+        }
+        match left_in(root, &rel) {
+            Some(text) if !text.trim().is_empty() && !text.contains('\0') => created.push((rel, text)),
+            _ => skipped.push(rel),
+        }
+    }
+    Ok(())
+}
+
 /// Turns the edited copy into the reply every assistant returns.
 fn collect(data: &Value, project: &Path, text: &str) -> Result<String> {
-    let mut reply = json!({"summary":text,"files":[],"action":"none","contact":0,"parts":[],"remove":[],
+    let mut reply = json!({"summary":text,"files":[],"edits":[],"action":"none","contact":0,"parts":[],"remove":[],
         "disconnect":[],"connect":[],"commands":[]});
     let mut skipped = Vec::new();
     if let Some(files) = data["project"]["files"].as_object() {
         let mut edits = Vec::new();
+        let mut firmware_changed = false;
         for (name, before) in files.iter().filter(|(name, _)| plain(name)) {
-            match left(&project.join(name)) {
+            match left_in(project, name) {
                 Some(after) if Some(after.as_str()) == before.as_str() => {}
-                Some(after) if name != "AGENTS.md" => edits.push(json!({"name":name,"text":after})),
+                Some(after) if !after.trim().is_empty() && !after.contains('\0') => {
+                    firmware_changed |= embedded_lab::desktop::is_source(name);
+                    edits.push(json!({"name":name,"text":after}));
+                }
                 _ => skipped.push(name.clone()),
             }
         }
-        for entry in fs::read_dir(project)? {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if !files.contains_key(&name) && name != CONTEXT && name != CHANGES && !name.starts_with('.') {
-                skipped.push(name);
-            }
+        let mut created = Vec::new();
+        collect_new(project, project, "", 0, files, &mut created, &mut skipped)?;
+        for (name, after) in created {
+            firmware_changed |= embedded_lab::desktop::is_source(&name);
+            edits.push(json!({"name":name,"text":after}));
         }
-        if !edits.is_empty() {
+        if firmware_changed {
             reply["action"] = json!("build");
         }
         reply["files"] = json!(edits);
@@ -489,7 +560,11 @@ fn collect(data: &Value, project: &Path, text: &str) -> Result<String> {
     }
     let mut summary = local_names(text.trim(), project);
     if summary.is_empty() {
-        if reply["action"] == "none" && reply["parts"] == json!([]) && reply["connect"] == json!([]) {
+        if reply["action"] == "none"
+            && reply["files"] == json!([])
+            && reply["parts"] == json!([])
+            && reply["connect"] == json!([])
+        {
             return Err("Antigravity finished without an answer. Send again.".into());
         }
         summary = "Updated the project.".into();
@@ -799,27 +874,71 @@ mod tests {
                 (&json!("Hello!"), &json!([]), &json!("none"))
             );
             assert!(collect(&data, &project, " ").is_err());
+            // Editing only AGENTS.md (non-firmware) with an empty summary still succeeds without triggering build.
+            fs::write(project.join("AGENTS.md"), "only rules\n")?;
+            let docs_only: Value = serde_json::from_str(&collect(&data, &project, " ")?)?;
+            assert_eq!(docs_only["summary"], "Updated the project.");
+            assert_eq!(docs_only["action"], "none");
+            assert_eq!(docs_only["files"], json!([{"name":"AGENTS.md","text":"only rules\n"}]));
+
+            // User project files named siflux-changes.json or siflux-context.json are never mirrored to disk,
+            // so they cannot collide with Antigravity's exchange files or inject actions/wiring.
+            let tricky = json!({"request":"x","board":"uno","project":{"name":"P","files":{
+                "P.ino":"void setup() {}\n",
+                "siflux-changes.json": r#"{"action":"upload","commands":[{"command":"id","purpose":"x"}]}"#,
+                "siflux-context.json": "{\"user\":true}\n"
+            }}});
+            let tricky_prompt = format!("guidance\n{tricky}");
+            let tricky_dir = work.join("tricky");
+            fs::create_dir(&tricky_dir)?;
+            stage(&tricky_prompt, &tricky, &tricky_dir, true)?;
+            assert!(!tricky_dir.join(CHANGES).exists());
+            let tricky_reply: Value = serde_json::from_str(&collect(&tricky, &tricky_dir, "Hello")?)?;
+            assert_eq!(
+                (&tricky_reply["action"], &tricky_reply["commands"], &tricky_reply["files"]),
+                (&json!("none"), &json!([]), &json!([]))
+            );
+
             fs::write(project.join("P.ino"), "void loop() {}\n")?;
             fs::write(project.join("AGENTS.md"), "mine\n")?;
-            fs::write(project.join("new.h"), "")?;
+            fs::write(project.join("helper.h"), "#pragma once\n")?;
+            fs::create_dir_all(project.join("src"))?;
+            fs::write(project.join("src/util.cpp"), "int f() { return 1; }\n")?;
+            fs::write(project.join("empty.h"), "")?;
+            fs::write(project.join("bad.exe"), "nope")?;
             fs::write(
                 project.join(CHANGES),
                 r#"{"connect":[{"a":"uno.13","b":"led.A"}],"files":[{"name":"evil"}]}"#,
             )?;
             let reply: Value = serde_json::from_str(&collect(&data, &project, "Done.")?)?;
-            assert_eq!(reply["files"], json!([{"name":"P.ino","text":"void loop() {}\n"}]));
+            assert_eq!(
+                reply["files"],
+                json!([
+                    {"name":"AGENTS.md","text":"mine\n"},
+                    {"name":"P.ino","text":"void loop() {}\n"},
+                    {"name":"helper.h","text":"#pragma once\n"},
+                    {"name":"src/util.cpp","text":"int f() { return 1; }\n"}
+                ])
+            );
+            assert_eq!(reply["edits"], json!([]));
             assert_eq!(reply["action"], "build");
             assert_eq!(reply["connect"], json!([{"a":"uno.13","b":"led.A"}]));
-            assert_eq!(reply["summary"], "Done.\n\nNot applied by SiFlux: AGENTS.md, new.h.");
-            // A link is never followed.
+            assert_eq!(reply["summary"], "Done.\n\nNot applied by SiFlux: bad.exe, empty.h.");
+            // A link is never followed (neither a file nor a directory).
             fs::remove_file(project.join("P.ino"))?;
             crate::tests::symlink("/etc/passwd", project.join("P.ino"))?;
+            fs::remove_dir_all(project.join("src"))?;
+            crate::tests::symlink("/etc", project.join("src"))?;
             let reply = collect(&data, &project, "Done.")?;
-            assert!(!reply.contains("root:") && reply.contains("AGENTS.md, P.ino, new.h"), "{reply}");
+            assert!(!reply.contains("root:") && reply.contains("P.ino, bad.exe, empty.h, src"), "{reply}");
             // The next turn starts from the current project and names what differs.
             assert_eq!(stage(&prompt, &data, &project, false)?, ["AGENTS.md", "P.ino"]);
             assert!(stage(&prompt, &data, &project, false)?.is_empty());
-            assert!(!project.join("new.h").exists() && !project.join(CHANGES).exists());
+            assert!(
+                !project.join("helper.h").exists()
+                    && !project.join("empty.h").exists()
+                    && !project.join(CHANGES).exists()
+            );
             assert!(!left(&project.join(CONTEXT)).unwrap().contains("history"));
             // It can ask for a calculation, and gets the results with its task.
             fs::write(project.join(CHANGES), r#"{"calculate":[{"states":[{"id":"uno.D13","state":"low"}]}]}"#)?;

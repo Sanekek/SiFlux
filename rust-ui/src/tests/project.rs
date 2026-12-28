@@ -198,16 +198,21 @@ fn snapshots_exclude_instructions_and_validate_the_board() {
 #[test]
 fn proposal_limits_and_explicit_review() {
     let p = Project::new("Blink");
-    let mut reply = json!({"summary":"change","files":[{"name":"timing.h","text":"// new"}],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0});
+    let mut reply = json!({"summary":"change","files":[{"name":"timing.h","text":"// new"}],"edits":[],"parts":[],"remove":[],"connect":[],"disconnect":[],"action":"none","contact":0});
     let (next, edit) = p.review(&reply.to_string(), false).unwrap();
     assert!(edit.diff.contains("+ // new"));
     assert_ne!(next, p);
     reply["action"] = json!("build");
     assert!(p.review(&reply.to_string(), false).is_err());
     reply["action"] = json!("none");
-    for key in ["AGENTS.md", "../file", "missing.h"] {
+    for allowed in ["AGENTS.md", "missing.h", "src/helper.cpp", "notes.md"] {
+        reply["files"][0]["name"] = json!(allowed);
+        let (next, _) = p.review(&reply.to_string(), false).unwrap();
+        assert_eq!(next.files[allowed], "// new");
+    }
+    for key in ["../file", "circuit.json", "siflux.json", "CON.h", "bad.exe", ".hidden.h"] {
         reply["files"][0]["name"] = json!(key);
-        assert!(p.review(&reply.to_string(), false).is_err());
+        assert!(p.review(&reply.to_string(), false).is_err(), "{key}");
     }
 }
 

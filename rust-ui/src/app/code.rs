@@ -53,6 +53,32 @@ impl App {
 
     /// Put the new text of a tab into the project.
     pub(crate) fn typed(&mut self, tab: &str, typed: Typed) {
+        if typed.removed
+            && split_key(tab).is_none()
+            && tab != self.project.main()
+            && tab != crate::project::STANDALONE_ANALOG
+        {
+            self.project.files.remove(tab);
+            self.editor.remove(tab);
+            self.clear_cut(tab);
+            self.panes.tabs.retain(|t| t != tab);
+            if self.panes.passing.as_deref() == Some(tab) {
+                self.panes.passing = None;
+            }
+            self.panes.clear_selection();
+            if self.active == tab {
+                self.active = self.project.main();
+                if !self.panes.tabs.contains(&self.active) {
+                    self.panes.tabs.push(self.active.clone());
+                }
+            }
+            if typed.own {
+                self.edited_here()
+            } else {
+                self.edited()
+            }
+            return;
+        }
         self.panes.keep_tab(tab);
         let file = debugger::file(&self.project, tab);
         if let (Some(file), Some(old)) = (&file, self.project.text(tab)) {
@@ -90,8 +116,12 @@ impl App {
     /// the project ask for trust again if the old one was `foreign`.
     pub(crate) fn review_edits(&mut self, old: &Project, foreign: bool) {
         for (name, text) in &self.project.files {
-            if let Some(before) = old.files.get(name).filter(|before| *before != text) {
-                self.editor.review(name, before, text, foreign);
+            match old.files.get(name) {
+                Some(before) if before != text => self.editor.review(name, before, text, foreign),
+                None if name != crate::project::STANDALONE_ANALOG => {
+                    self.editor.review_created(name, text, foreign);
+                }
+                _ => {}
             }
         }
     }

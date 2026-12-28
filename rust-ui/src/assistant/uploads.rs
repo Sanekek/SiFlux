@@ -109,6 +109,12 @@ impl Uploads {
         self.step.is_some()
     }
 
+    /// Whether the chat's upload step can be interrupted to steer right now.
+    /// Never interrupts an active board flash (`Step::Sending`).
+    pub fn can_steer_now(&self) -> bool {
+        matches!(self.step, Some((Asker::Chat, Step::Circuit(_, _) | Step::Reading(_))))
+    }
+
     /// Who asked for the one that is on.
     pub(crate) fn asker(&self) -> Option<Asker> {
         self.step.as_ref().map(|(asker, _)| *asker)
@@ -510,6 +516,25 @@ impl App {
         }
     }
 
+    /// Interrupts a chat upload's circuit check or post-upload serial read to steer immediately,
+    /// keeping any serial output already printed. Never aborts an active board flash.
+    pub(super) fn steer_upload_now(&mut self, ctx: &Context) {
+        match self.agent.uploads.step.take() {
+            Some((Asker::Chat, Step::Circuit(_, _))) => {
+                self.agent.counted = false;
+                self.agent.build = None;
+                self.dispatch_steered(None, false, ctx);
+            }
+            Some((Asker::Chat, Step::Reading(reading))) => {
+                let report = Report::upload(self.read_board(reading));
+                self.agent.counted = false;
+                self.agent.extra = Some((self.monitor.number(), report.clone()));
+                self.dispatch_steered(Some(report), false, ctx);
+            }
+            other => self.agent.uploads.step = other,
+        }
+    }
+
     /// Ends what is on for an upload. The program may be on the board by then.
     pub(crate) fn stop_asked_upload(&mut self) {
         match self.agent.uploads.step.take() {
@@ -633,6 +658,10 @@ impl App {
                 self.prove(complete);
                 if asker != Asker::Chat {
                     // It goes on in this frame, see `poll_app_upload`.
+                    return;
+                }
+                if self.agent.has_pending_steer() && !self.ai_disabled {
+                    self.deliver(report, ctx);
                     return;
                 }
                 self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));

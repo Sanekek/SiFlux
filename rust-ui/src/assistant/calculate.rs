@@ -160,16 +160,30 @@ pub struct Circuit {
     pub pins: Option<Case>,
 }
 
+/// Outcome of a single assistant conversation turn (including any calculation rounds).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Final reply text ready to validate and apply.
+    Reply(String),
+    /// Stopped at a checkpoint before another calculation or correction request because the user
+    /// submitted a steering follow-up.
+    Steered,
+}
+
 /// Sends a prompt with the calculated circuit, and calculates what the replies ask for until one is
-/// final. `request` learns whether another reply may follow.
+/// final. `request` learns whether another reply may follow. Stops at the next checkpoint if `steer`
+/// is set.
 pub fn converse(
     circuit: Option<Circuit>,
     prompt: String,
     stop: &AtomicBool,
+    steer: &AtomicBool,
     progress: Report<'_>,
     mut request: impl FnMut(&str, bool) -> std::result::Result<String, String>,
-) -> std::result::Result<String, String> {
-    let Some(Circuit { project, free, rounds, pins }) = circuit else { return request(&prompt, false) };
+) -> std::result::Result<Turn, String> {
+    let Some(Circuit { project, free, rounds, pins }) = circuit else {
+        return request(&prompt, false).map(Turn::Reply);
+    };
     progress(Progress::Stage("Calculating circuit"));
     let now = project.graph.as_ref().and_then(|graph| report(graph, &[]).ok());
     // A project that fills the prompt goes without.
@@ -183,7 +197,19 @@ pub fn converse(
         let reply = request(&prompt, left > 0)?;
         let Some(asked) = asked(&reply).filter(|_| left > 0) else {
             if rounds == 0 {
-                return Ok(reply);
+                return Ok(Turn::Reply(reply));
+            }
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            if steer.load(Ordering::Relaxed) {
+                // Skip an extra wiring-correction request when steering is waiting: keep a valid
+                // reply so its edits apply, or yield immediately if it would have been refused.
+                return Ok(if project.response(&reply, free, true).is_ok() {
+                    Turn::Reply(reply)
+                } else {
+                    Turn::Steered
+                });
             }
             let task = start.rsplit_once('\n').and_then(|(_, data)| serde_json::from_str::<Value>(data).ok());
             let task = task.map(|mut data| data["request"].take()).unwrap_or_default();
@@ -191,10 +217,13 @@ pub fn converse(
                 progress(Progress::Commentary("Correcting a mistake in the wiring"));
                 request(prompt, false)
             });
-            return if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(reply) };
+            return if stop.load(Ordering::Relaxed) { Err("Stopped".into()) } else { Ok(Turn::Reply(reply)) };
         };
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped".into());
+        }
+        if steer.load(Ordering::Relaxed) {
+            return Ok(Turn::Steered);
         }
         progress(Progress::Stage("Calculating circuit"));
         // The assistant can correct a mistake in its next reply.
@@ -285,13 +314,14 @@ mod tests {
     fn talk(
         rounds: usize,
         replies: &[Value],
-    ) -> (std::result::Result<String, String>, Vec<Value>, Vec<bool>, String) {
+    ) -> (std::result::Result<Turn, String>, Vec<Value>, Vec<bool>, String) {
         let circuit = Circuit { project: project(), free: false, rounds, pins: None };
         let (sent, seen) = (RefCell::new(vec![]), Mutex::new(String::new()));
         let mut replies = replies.iter();
         let answer = converse(
             Some(circuit),
             "Guidance\n{\"request\":\"Is it bright?\"}".into(),
+            &AtomicBool::default(),
             &AtomicBool::default(),
             &|event| {
                 let (Progress::Stage(text) | Progress::Commentary(text)) = event;
@@ -315,7 +345,7 @@ mod tests {
         let wrong = json!({"summary":"","calculate":[{"states":[]}],"remove":["nothing"]});
         let last = json!({"summary":"It gets 14 mA","calculate":[]});
         let (answer, prompts, asked, seen) = talk(ROUNDS, &[question.clone(), wrong.clone(), last.clone()]);
-        assert_eq!(answer.unwrap(), last.to_string());
+        assert_eq!(answer.unwrap(), Turn::Reply(last.to_string()));
         assert_eq!(asked, [true, true, false], "the last request cannot ask again");
         assert!(prompts[0]["calculations"].is_null() && milliamps(&prompts[0]["calculated"], 0) > 30.);
         assert!(
@@ -333,10 +363,74 @@ mod tests {
         assert!(seen.contains("Calculated 2 of up to 2 times"), "{seen}");
         // Whoever keeps asking gets no third calculation. The project refuses that reply later.
         let (answer, prompts, ..) = talk(ROUNDS, &[question.clone(), question.clone(), question.clone()]);
-        assert!(prompts.len() == 3 && project().response(&answer.unwrap(), false, true).is_err());
+        let Turn::Reply(reply) = answer.unwrap() else { panic!("expected reply") };
+        assert!(prompts.len() == 3 && project().response(&reply, false, true).is_err());
         // Turned off, a message is one request. It still has the values of the circuit.
         let (_, prompts, asked, _) = talk(0, &[question]);
         assert!(asked == [false] && prompts.len() == 1 && prompts[0]["calculated"].is_object());
+    }
+
+    #[test]
+    fn steering_stops_before_another_calculation_or_correction_round() {
+        let question =
+            json!({"summary":"","calculate":[{"states":[]}],"parts":resistor("220"),"files":[],"connect":[]});
+        let steer = AtomicBool::new(false);
+        let mut requests = 0;
+        let circuit = Circuit { project: project(), free: false, rounds: ROUNDS, pins: None };
+        let answer = converse(
+            Some(circuit),
+            "Guidance\n{\"request\":\"Check resistor\"}".into(),
+            &AtomicBool::default(),
+            &steer,
+            &|_| {},
+            |_, _| {
+                requests += 1;
+                steer.store(true, Ordering::Relaxed);
+                Ok(question.to_string())
+            },
+        );
+        assert_eq!(answer.unwrap(), Turn::Steered);
+        assert_eq!(requests, 1, "steering yields before starting a second calculation request");
+
+        // An invalid wiring reply yields Steered instead of spending a correction request when steered.
+        let bad_wiring = json!({"summary":"Broken","files":[],"action":"none","contact":0,
+            "parts":[],"remove":["missing"],"disconnect":[],"connect":[]});
+        let steer = AtomicBool::new(true);
+        let mut requests = 0;
+        let circuit = Circuit { project: project(), free: false, rounds: ROUNDS, pins: None };
+        let answer = converse(
+            Some(circuit),
+            "Guidance\n{\"request\":\"Remove missing\"}".into(),
+            &AtomicBool::default(),
+            &steer,
+            &|_| {},
+            |_, _| {
+                requests += 1;
+                Ok(bad_wiring.to_string())
+            },
+        );
+        assert_eq!(answer.unwrap(), Turn::Steered);
+        assert_eq!(requests, 1, "steering skips the correction request for an invalid reply");
+
+        // A valid final reply still returns Reply without spending a correction request when steered.
+        let valid = json!({"summary":"Done","files":[],"action":"none","contact":0,
+            "parts":[],"remove":[],"disconnect":[],"connect":[]});
+        let steer = AtomicBool::new(true);
+        let mut requests = 0;
+        let circuit = Circuit { project: project(), free: false, rounds: ROUNDS, pins: None };
+        let answer = converse(
+            Some(circuit),
+            "Guidance\n{\"request\":\"Explain\"}".into(),
+            &AtomicBool::default(),
+            &steer,
+            &|_| {},
+            |_, _| {
+                requests += 1;
+                Ok(valid.to_string())
+            },
+        );
+        assert_eq!(answer.unwrap(), Turn::Reply(valid.to_string()));
+        assert_eq!(requests, 1);
     }
 
     #[test]

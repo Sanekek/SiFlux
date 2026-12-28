@@ -214,6 +214,18 @@ impl App {
     pub(super) fn hand_back(&mut self, ctx: &Context) {
         let upload = std::mem::take(&mut self.agent.uploads.waits);
         let counted = std::mem::take(&mut self.agent.counted);
+        if std::mem::take(&mut self.agent.steering_run) {
+            self.agent.run = None;
+            self.agent.build = None;
+            if self.agent.has_pending_steer() && !self.ai_disabled {
+                if self.dialog.is_none() {
+                    self.dispatch_steered(None, false, ctx);
+                }
+            } else {
+                self.agent.status = "Stopped".into();
+            }
+            return;
+        }
         if self.agent.run.take() != Some(self.monitor.number()) {
             self.agent.status = "Another run took the place of this one. Ask the assistant again.".into();
             self.agent.pause_queue();
@@ -232,7 +244,7 @@ impl App {
         if upload {
             if let Some(reason) = self.upload_refusal(&report) {
                 report.refuse_upload(&reason);
-            } else {
+            } else if !(self.agent.has_pending_steer() && !self.ai_disabled) {
                 // The next step belongs to the same try.
                 self.agent.counted = counted;
                 self.agent.build = Some((self.project.clone(), self.board(), Action::Upload));
@@ -257,6 +269,13 @@ impl App {
             return;
         }
         self.agent.auto.note(report.outcome(self.project.graph.as_ref()));
+        if self.agent.has_pending_steer() && !self.ai_disabled {
+            self.agent.build = None;
+            if self.dialog.is_none() {
+                self.dispatch_steered(Some(report), false, ctx);
+            }
+            return;
+        }
         if !self.agent.auto.on {
             // Another request is up to the user. Their next message takes the result along.
             self.agent.status = format!("{} {NEXT_MESSAGE}", report.short);
@@ -279,5 +298,44 @@ impl App {
         let run = self.last_run()?;
         let extra = self.agent.extra.as_ref().filter(|(number, _)| *number == self.monitor.number());
         Some(extra.map(|(_, report)| report.clone()).unwrap_or(run))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assistant::SIFLUX;
+    use serde_json::json;
+
+    #[test]
+    fn deliver_folds_pending_steer_instead_of_auto_retry() {
+        let (_fixture, mut app, ctx) = crate::tests::desktop();
+        app.agent.auto.on = true;
+        app.agent.auto.used = 3;
+        app.agent.queue("Use pin D7 instead".into());
+        app.agent.scripted = Some(
+            json!({
+                "summary": "Switched to D7",
+                "files": [],
+                "action": "none",
+                "contact": 0,
+                "parts": [],
+                "remove": [],
+                "disconnect": [],
+                "connect": [],
+                "commands": []
+            })
+            .to_string(),
+        );
+        app.deliver(Report::upload_failed("Simulated failure"), &ctx);
+        assert!(app.agent.queued.is_empty());
+        assert_eq!(app.agent.auto.used, 0);
+        assert_eq!(app.agent.messages.last(), Some(&("You".into(), "Use pin D7 instead".into())));
+        assert!(app.agent.messages.iter().all(|(role, _)| role != SIFLUX));
+        while app.agent.busy() {
+            app.poll_agent(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.agent.messages.last().map(|(_, t)| t.as_str()), Some("Switched to D7"));
     }
 }

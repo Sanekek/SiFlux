@@ -185,6 +185,15 @@ impl Part {
         }
     }
 
+    pub(super) fn source_url(self) -> &'static str {
+        match self {
+            Self::Avr => "https://www.arduino.cc/",
+            Self::Esp32 => "https://github.com/espressif/arduino-esp32/releases/tag/3.3.12",
+            Self::Esp8266 => "https://github.com/esp8266/Arduino/releases/tag/3.1.2",
+            Self::Helper => "https://github.com/clangd/clangd/releases/tag/23.1.0",
+        }
+    }
+
     /// What to download for a computer without a network.
     pub(super) fn download_list(self) -> String {
         let host = self.hosts().0.header();

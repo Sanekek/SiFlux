@@ -111,7 +111,8 @@ fn a_build_asks_for_what_its_board_needs() {
         "Install for ESP32",
         "1.5 GB",
         "5.6 GB",
-        "Arduino & GitHub",
+        "Arduino",
+        "GitHub",
         "Includes the Arduino AVR compiler.",
     ] {
         assert!(text.contains(expected), "{expected} missing from {text}");

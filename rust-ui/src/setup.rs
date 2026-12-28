@@ -505,11 +505,11 @@ impl Status {
                     });
                 });
             } else {
-                let mut sources: Vec<_> = missing.iter().map(|part| part.source()).collect();
-                sources.dedup();
+                let mut sources: Vec<_> = missing.iter().map(|part| (part.source(), part.source_url())).collect();
+                sources.dedup_by_key(|(label, _)| *label);
                 let bytes = missing.iter().map(|part| part.download_size()).sum();
                 let space = missing.iter().map(|part| part.space()).sum::<u64>() * 1_000_000;
-                spec_bar(ui, &size(bytes), &size(space), &sources.join(" & "));
+                spec_bar(ui, &size(bytes), &size(space), &sources);
                 if missing.len() > 1 {
                     ui.label(RichText::new("Includes the Arduino AVR compiler.").size(11.).color(ICON));
                 }
@@ -767,7 +767,7 @@ fn amber_card(ui: &mut Ui, message: &str) {
         });
 }
 
-fn spec_bar(ui: &mut Ui, download: &str, disk: &str, source: &str) {
+fn spec_bar(ui: &mut Ui, download: &str, disk: &str, sources: &[(&str, &str)]) {
     Frame::NONE
         .fill(PAPER)
         .stroke(Stroke::new(1_f32, rgb(0x282a2f)))
@@ -783,7 +783,15 @@ fn spec_bar(ui: &mut Ui, download: &str, disk: &str, source: &str) {
                 ui.label(RichText::new("Disk").size(11.).color(rgb(0x7c7f86)));
                 ui.label(RichText::new(disk).size(11.).color(rgb(0xd6d8dc)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(source).size(11.).color(rgb(0x7c7f86)));
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    for (index, &(label, url)) in sources.iter().rev().enumerate() {
+                        if index > 0 {
+                            ui.label(RichText::new("&").size(11.).color(rgb(0x7c7f86)));
+                        }
+                        if text_link(ui, label, SIM).on_hover_text(url).clicked() {
+                            ui.ctx().open_url(OpenUrl::new_tab(url));
+                        }
+                    }
                 });
             });
         });
@@ -806,11 +814,18 @@ fn kv_row(ui: &mut Ui, key: &str, value: &str, selectable: bool, sub: Option<&st
 }
 
 fn text_link(ui: &mut Ui, label: &str, color: Color32) -> Response {
-    let w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.), color).size().x;
-    let (rect, res) = ui.allocate_exact_size(vec2(w, 18.), Sense::click());
+    let galley = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.), Color32::PLACEHOLDER);
+    let size = galley.size();
+    let (rect, res) = ui.allocate_exact_size(vec2(size.x, 18.), Sense::click());
     res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
-    let fg = if res.hovered() || res.has_focus() { Color32::WHITE } else { color };
-    text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, 11., fg);
+    let hot = res.hovered() || res.has_focus();
+    let fg = if hot { Color32::WHITE } else { color };
+    let p = ui.painter();
+    p.galley(pos2(rect.left(), rect.center().y - size.y / 2.), galley, fg);
+    if hot {
+        let y = rect.center().y + size.y / 2. + 1.;
+        p.hline(rect.x_range(), y, Stroke::new(1_f32, fg));
+    }
     res.on_hover_cursor(CursorIcon::PointingHand)
 }
 

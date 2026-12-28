@@ -1076,7 +1076,7 @@ mod tests {
         let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
         let stop = std::sync::atomic::AtomicBool::default();
         live_command_reply(&model, |prompt| {
-            crate::assistant::clients::opencode::request(prompt, &model, true, &stop, &|_| {})
+            crate::assistant::clients::opencode::request(prompt, &model, None, true, &stop, &|_| {})
         });
     }
 
@@ -1232,7 +1232,7 @@ mod tests {
         let model = std::env::var("SIFLUX_OPENCODE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
         let stop = std::sync::atomic::AtomicBool::default();
         live_project_reply(&model, |prompt| {
-            crate::assistant::clients::opencode::request(prompt, &model, true, &stop, &|_| {})
+            crate::assistant::clients::opencode::request(prompt, &model, None, true, &stop, &|_| {})
         });
     }
 

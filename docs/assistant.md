@@ -242,7 +242,7 @@ unsaved. Another edit goes on top of the last one.
 | Codex (default on Linux) | `/usr/lib/openai-codex/bin/codex` | 0.177.4 | `codex login` |
 | Claude Code | `/usr/lib/claude-code/claude` | 2.1.353 | `claude auth login` or `ANTHROPIC_API_KEY` |
 | Antigravity | `/usr/bin/agy` (`agy acp`) | 1.6.1 | `agy login` |
-| OpenCode | `/usr/lib/opencode/opencode` | 2.6.4 | its own configuration |
+| OpenCode | `/usr/lib/opencode/opencode` (`opencode acp`) | 2.6.4 | its own configuration |
 | GitHub Copilot | `/usr/lib/github-copilot-cli/copilot` (`copilot --acp`) | 1.0.129 | `copilot login` |
 | Ollama | `127.0.0.1:11434` | | none |
 | LM Studio | `127.0.0.1:1234` | | none |
@@ -292,7 +292,7 @@ keeps it:
 | --- | --- | --- | --- | --- |
 | Total time | 120 s | 10 min | 15 min | 10 min |
 | Without data | | | 5 min | 2 min |
-| Event stream | 1 MiB | 4 MiB, GitHub Copilot 16 MiB, Antigravity 32 MiB | 16 MiB | 16 MiB |
+| Event stream | 1 MiB | 4 MiB, OpenCode & GitHub Copilot 16 MiB, Antigravity 32 MiB | 16 MiB | 16 MiB |
 
 ### Confinement
 
@@ -312,8 +312,10 @@ restricted. A failed request never retries with weaker restrictions.
 | GitHub Copilot | `~/.copilot`, `~/.cache/copilot`, and connects to the session D-Bus socket for its keyring sign-in |
 
 - **Claude Code** runs without tools, settings, MCP servers or saved sessions.
-- **OpenCode** may only read a private copy of the shared files. The read-only
-  tools stay because its free tier refuses agents without any.
+- **OpenCode** runs through ACP and may only read a private copy of the shared
+  files; any permission request is declined and the temporary session is deleted
+  afterwards. The read-only tools stay because its free tier refuses agents
+  without any.
 - **Antigravity** edits a private copy with its own tools. SiFlux turns the
   difference into an ordinary proposal and declines other permission requests.
 - **GitHub Copilot** runs through ACP with tools, built-in MCP servers, custom
@@ -353,15 +355,16 @@ Local servers and API services are listed the same way; services need a key
 first. Ollama hides remote and embedding models.
 
 Until you pick a model, SiFlux follows the default Codex, Claude Code,
-Antigravity or GitHub Copilot reports and shows its name. Codex, Antigravity and
-GitHub Copilot also report a default thinking level. Other models with levels
-start at Medium, or the closest level they accept, and SiFlux sends the level it
-shows. Models without levels show none. **Default** appears only while the
-client's list is unavailable or does not name its default.
+Antigravity, OpenCode or GitHub Copilot reports and shows its name. Codex,
+Antigravity, OpenCode and GitHub Copilot also report a default thinking level
+when available. Other models with levels start at Medium, or the closest level
+they accept, and SiFlux sends the level it shows. Models without levels show
+none. **Default** appears only while the client's list is unavailable or does
+not name its default.
 
-Antigravity and GitHub Copilot report their models only for an open
-conversation. SiFlux opens an empty one and closes it (deleting it from
-Antigravity's history).
+Antigravity, OpenCode and GitHub Copilot report their models and thinking levels
+for an open session. SiFlux opens an empty one and closes it (deleting it from
+Antigravity's and OpenCode's history).
 
 ## Chat history
 

@@ -81,7 +81,7 @@ pub fn tools() -> Value {
     question["required"] = json!(["revision"]);
     json!([
         {"name":"get_project","title":"Read the open SiFlux project",
-         "description":"Returns the board, firmware files, wiring, part library, editing rules and the revision \
+         "description":"Returns the board, project files, wiring, part library, editing rules and the revision \
             of the project open in SiFlux. The first call of a connection may ask the user in SiFlux for permission.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
@@ -96,10 +96,13 @@ pub fn tools() -> Value {
          "inputSchema":question,
          "annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"change_project","title":"Change the open SiFlux project",
-         "description":"Changes firmware and wiring of the project open in SiFlux. Give full replacements of \
-            changed existing firmware files only, wiring deltas as get_project describes, empty arrays for \
-            unused fields, contact 0 and action none. The change is unsaved. The user sees each place and can \
-            undo it. Returns the new revision for your next change.",
+         "description":"Changes project files and wiring of the project open in SiFlux. For small or localized \
+            changes to existing files, prefer targeted search-and-replace entries in edits ({name, old, new}) \
+            where old matches uniquely. Use files ({name, text}) to create new supported project files (such as \
+            .h, .cpp, .md, .json or under src/) or for major full-file rewrites. Never put the same file in both \
+            files and edits. You may edit AGENTS.md when asked. Give wiring deltas as get_project describes, \
+            empty arrays for unused fields, contact 0 and action none. The change is unsaved. The user sees each \
+            place and can undo it. Returns the new revision for your next change.",
          "inputSchema":change,
          "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}},
         {"name":"run_project","title":"Build or simulate the open project",
@@ -439,11 +442,14 @@ impl Question {
 }
 
 /// Editing rules for external clients. Their changes are marked for the user.
-const RULES: &str = "Give full replacements of changed existing firmware files only. AGENTS.md is read-only \
-    guidance. Use empty arrays for unused fields, contact 0 and \
-    action none. Use analyze_circuit for voltages, currents and limits instead of estimating them, also before you \
-    change wiring. After a change use run_project to see whether it works, and fix what does not. Use upload_project \
-    only when the user wants the program on their real board and can_upload is true.";
+const RULES: &str = "For small or localized changes to existing files, prefer targeted search-and-replace \
+    entries in edits ({name, old, new}) where old matches one exact snippet uniquely (applied in order). \
+    Use files ({name, text}) to create new supported project files (such as .h, .cpp, .md, .json or under src/) \
+    or for major full-file rewrites. Never put the same file in both files and edits. You may edit AGENTS.md \
+    when asked. Use empty arrays for unused fields, contact 0 and action none. Use analyze_circuit for voltages, \
+    currents and limits instead of estimating them, also before you change wiring. After a change use \
+    run_project to see whether it works, and fix what does not. Use upload_project only when the user wants \
+    the program on their real board and can_upload is true.";
 
 impl crate::App {
     /// Answers bridge calls on the UI thread. Runs only when a connection sent something.
@@ -668,6 +674,8 @@ mod tests {
         assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
         let schema = &tools[2]["inputSchema"];
         assert_eq!(schema["properties"]["action"]["enum"], json!(["none"]));
+        assert!(schema["properties"]["edits"].is_object());
+        assert!(schema["required"].as_array().unwrap().contains(&json!("edits")));
         assert!(schema["required"].as_array().unwrap().contains(&json!("revision")));
         assert!(!schema.to_string().contains("$ref"));
         assert!(schema["properties"].get("commands").is_none() && schema["properties"].get("calculate").is_none());

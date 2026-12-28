@@ -9,10 +9,11 @@ use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
     Address, ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid,
-    Handle, Place, Rows, SIDE, Start, UNCHANGED, analog, analog_only, analog_range, board_pin, describe, esp_adc,
-    esp_adc_capability, esp_adc_pin, esp_gpio_direction, flash_pin, handle, i2c_address, i2c_pins, load,
-    low_voltage, own_pin_numbers, part_active, part_offset, part_terminals, part_value, pin_name, pin_note,
-    printed_name, project, simulated_serial, unit, wiring_board, wiring_family, wiring_kind, wiring_pin,
+    Handle, MAX_EDITS, Place, Rows, SIDE, Start, UNCHANGED, analog, analog_only, analog_range, apply_patch,
+    board_pin, check_reply_syntax, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
+    flash_pin, handle, i2c_address, i2c_pins, load, low_voltage, own_pin_numbers, part_active, part_offset,
+    part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
+    wiring_family, wiring_kind, wiring_pin,
 };
 pub use crate::live::debug;
 pub use crate::live::display;
@@ -264,6 +265,15 @@ pub fn valid_name(name: &str) -> bool {
     name.len() <= 63 && crate::library::valid_dir(name)
 }
 
+/// Text beside a sketch that SiFlux opens and saves, but that no build uses.
+const DOCUMENTS: &[&str] = &[
+    "md", "txt", "json", "csv", "html", "css", "js", "xml", "yaml", "yml", "toml", "ini", "cfg", "py", "sh",
+    "inc", "cc", "cxx", "hxx",
+];
+/// Files of a project folder that hold something else than text the user edits.
+pub const CIRCUIT_FILE: &str = "circuit.json";
+pub const SETTINGS_FILE: &str = "siflux.json";
+
 /// Files that the Arduino builder compiles or includes: beside the sketch and below its `src` folder.
 pub fn is_source(path: &str) -> bool {
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -274,6 +284,88 @@ pub fn is_source(path: &str) -> bool {
             "" => code || kind == "ino",
             _ => code && (folder == "src" || folder.starts_with("src/")),
         }
+}
+
+/// Text documents supported at the project root (not compiled by the Arduino builder).
+pub fn is_document(name: &str) -> bool {
+    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
+    let known = match &kind {
+        Some(kind) => DOCUMENTS.contains(&kind.as_str()),
+        None => matches!(name, "README" | "LICENSE" | "Makefile"),
+    };
+    known
+        && !name.contains('/')
+        && !name.starts_with('.')
+        && !name.eq_ignore_ascii_case(CIRCUIT_FILE)
+        && !name.eq_ignore_ascii_case(SETTINGS_FILE)
+}
+
+/// Windows gives these names to devices, whatever follows a dot.
+pub fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or(stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+}
+
+/// Why a project cannot have a file with this name, in a few words. Nothing if it can.
+pub fn file_refusal(name: &str) -> Option<String> {
+    let works = |name: &str| is_source(name) || is_document(name);
+    if works(name) {
+        return None;
+    }
+    if name.split_once('/').is_some_and(|(top, _)| top != "src") {
+        return Some("Folders must be inside src/".into());
+    }
+    if name.ends_with(' ') {
+        return Some("Remove the space at the end".into());
+    }
+    let file = name.rsplit('/').next().unwrap_or_default();
+    if file.starts_with('.') {
+        return Some("Names can’t start with a dot".into());
+    }
+    if name.eq_ignore_ascii_case(CIRCUIT_FILE) || name.eq_ignore_ascii_case(SETTINGS_FILE) {
+        return Some(format!("SiFlux needs {name} itself"));
+    }
+    let kind = file.rsplit_once('.').map_or("", |(_, kind)| kind);
+    let small = kind.to_ascii_lowercase();
+    Some(if kind.is_empty() {
+        "Add an ending, like .h or .cpp".into()
+    } else if works(&format!("a.{kind}")) {
+        format!("Put .{kind} files outside src/")
+    } else if works(&format!("a.{small}")) {
+        format!("Use .{small}, not .{kind}")
+    } else {
+        format!("SiFlux can’t edit .{kind} files")
+    })
+}
+
+/// Full path and extension validation shared by manual file creation and assistant file creation.
+pub fn check_project_file(name: &str) -> Result<()> {
+    if let Some(problem) = file_refusal(name) {
+        return Err(format!("{name}: {problem}").into());
+    }
+    crate::library::check_path(name)?;
+    if name.split('/').any(is_device) {
+        return Err(format!("{name}: Windows keeps this name for a device").into());
+    }
+    Ok(())
+}
+
+/// Rejects file-vs-directory path prefix collisions (case-insensitively), such as `src/a.h` and `src/a.h/b.h`.
+pub fn check_file_paths<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let mut sorted: Vec<(String, &'a str)> =
+        names.into_iter().map(|name| (name.to_ascii_lowercase(), name)).collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    for pair in sorted.windows(2) {
+        let ((lower_a, a), (lower_b, b)) = (&pair[0], &pair[1]);
+        if lower_b.strip_prefix(lower_a.as_str()).is_some_and(|rest| rest.starts_with('/')) {
+            return Err(format!("{a} and {b} cannot both exist as a file and a folder.").into());
+        }
+    }
+    Ok(())
 }
 
 pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {

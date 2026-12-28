@@ -10,9 +10,12 @@ passes the shared validation. Then it is [in the editor](#edits), and you can un
 
 ## Modes
 
-- **Agent** shares the board, all project files including unsaved text, the
-  read-only `AGENTS.md`, wiring and completed chat turns. Library names and
-  versions are shared, never library sources. [Passwords and
+- **Agent** shares the board, all project files including unsaved text and
+  `AGENTS.md`, wiring and completed chat turns. Assistants can edit existing
+  files (including `AGENTS.md`) with targeted search-and-replace edits or full
+  replacements, and can create new supported project files (such as `.h`,
+  `.cpp`, `.md`, `.json` or under `src/`). Library names and versions are
+  shared, never library sources. [Passwords and
   keys](#hidden-passwords-and-keys) are hidden first.
 - **Chat only** shares no project data and allows no changes or runs. Switching
   modes keeps the conversation and applies from the next message. Chat only
@@ -145,10 +148,11 @@ stay as they are. A password that is found once is hidden everywhere, also in a
 question about it, unless it is a plain word. In the output of a sketch plain
 words are hidden too.
 
-SiFlux puts the real values back into the files of a reply before you see the
-change. If a reply has other stars in place of a password, or uses one outside of a
-file, nothing is applied. Replies in the chat keep stars. The numbers change when
-SiFlux restarts, so external apps then have to read the project again.
+SiFlux puts the real values back into the edits and files of a reply before you
+see the change. If a reply has other stars in place of a password, or uses one
+outside of a file, nothing is applied. Replies in the chat keep stars. The
+numbers change when SiFlux restarts, so external apps then have to read the
+project again.
 
 **Edit → Preferences… → Assistant → Hide passwords and keys** turns this off.
 Then everything is sent as it is, also the API keys that SiFlux has loaded.
@@ -232,8 +236,10 @@ Values are calculated with ideal parts and never prove that a circuit is safe.
 Edits of the chat and of [external apps](#mcp-bridge) work the same way. They go into the editor at once and
 unsaved. Another edit goes on top of the last one.
 
-- **Code**: new lines are green, and the old ones stand above them in red. **Keep** or **Undo** each change
-  there.
+- **Code**: new lines are green, and the old ones stand above them in red. Newly
+  created files show all lines in green, and undoing them (**Undo**, **Undo all**,
+  **Ctrl+Z**, or **Edit → Undo last AI change**) removes the file cleanly.
+  **Keep** or **Undo** each change there.
 - **Wiring**: new parts and wires are green, changed ones blue, and removed ones stay visible in red. The bar
   above the wiring says how much changed, and warns of new problems. You can go on editing meanwhile.
 - **Keep all** and **Undo all** in the bar above the code or the wiring are for every file and the wiring. During a
@@ -410,9 +416,9 @@ the status bar says so and opens the same window.
 
 | Tool | Effect |
 | --- | --- |
-| `get_project` | Board, firmware files, wiring, part and pin lists, revision |
+| `get_project` | Board, project files, wiring, part and pin lists, revision |
 | `analyze_circuit` | Voltages, currents and exceeded limits of the wiring, or of a change to it. Changes nothing |
-| `change_project` | Changes firmware files and wiring at once, unsaved. Returns the new revision. Refused for stale revisions, or while a dialog, the chat or a run is busy |
+| `change_project` | Changes or creates project files (via targeted edits or full replacements) and wiring at once, unsaved. Returns the new revision. Refused for stale revisions, or while a dialog, the chat or a run is busy |
 | `run_project` | Builds the project, or simulates it for 1 to 60 seconds, and returns [the result](#builds-and-simulations). Refused while a dialog, the chat, a run or an upload is busy |
 | `upload_project` | Checks the project, [uploads](#uploads) it once you allow that, and returns what the board printed. Refused when `run_project` is |
 

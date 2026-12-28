@@ -1262,7 +1262,7 @@ fn hidden_passwords_come_back_with_the_reply() {
     assert_eq!(labels(frame(&mut app, &ctx, vec![])).matches(&note).count(), 1, "the same is not said twice");
 
     // External apps get and return the same.
-    let mut call = |tool: &str, arguments: Value| {
+    let call = |app: &mut App, tool: &str, arguments: Value| {
         let (call, answer) = Call::new(1, "Test".into(), tool.into(), arguments);
         app.bridge_call(call);
         for call in app.bridge.decide(1, true) {
@@ -1270,7 +1270,7 @@ fn hidden_passwords_come_back_with_the_reply() {
         }
         answer.try_recv().unwrap()
     };
-    let project = call("get_project", json!({}))["ok"].clone();
+    let project = call(&mut app, "get_project", json!({}))["ok"].clone();
     assert!(!project.to_string().contains("sunny") && project["rules"].as_str().unwrap().contains("***1***"));
     let text = project["project"]["files"][&main].as_str().unwrap().replace("delay(9)", "delay(5)");
     let mut change = reply(&text);
@@ -1278,12 +1278,45 @@ fn hidden_passwords_come_back_with_the_reply() {
     change["revision"] = project["revision"].clone();
     let mut wired = change.clone();
     wired["connect"] = json!([{"a":"***1***","b":"uno.D2"}]);
-    let refused = call("change_project", wired).to_string();
+    let refused = call(&mut app, "change_project", wired).to_string();
     assert!(refused.contains("outside of a file") && !refused.contains("sunny"), "{refused}");
-    let result = call("change_project", change);
+    let result = call(&mut app, "change_project", change);
     assert!(result["ok"].is_object(), "{result}");
     assert_eq!(app.project.files[&main], wanted.replace("delay(9)", "delay(5)"));
     app.undo_edit();
+    assert_eq!(app.project.files[&main], wanted);
+
+    // External apps can also use targeted edits (with hidden secrets), create new files, and edit AGENTS.md.
+    let project = call(&mut app, "get_project", json!({}))["ok"].clone();
+    let mut targeted = json!({
+        "revision": project["revision"],
+        "summary": "Targeted edit and new header",
+        "files": [{"name": "helper.h", "text": "#pragma once\n"}],
+        "edits": [
+            {"name": main, "old": "const char* password = \"***1***\";\nvoid setup() {}", "new": "#include \"helper.h\"\nconst char* password = \"***1***\";\nvoid setup() {}"},
+            {"name": "AGENTS.md", "old": "Avoid unnecessary dependencies.", "new": "Avoid unnecessary dependencies and keep files small."}
+        ],
+        "action": "none",
+        "contact": 0,
+        "parts": [],
+        "remove": [],
+        "disconnect": [],
+        "connect": []
+    });
+    let result = call(&mut app, "change_project", targeted.clone());
+    assert!(result["ok"].is_object(), "{result}");
+    assert_eq!(app.project.files["helper.h"], "#pragma once\n");
+    assert!(app.project.files[&main].contains("#include \"helper.h\"\nconst char* password = \"sunny-Day42\";"));
+    assert!(app.project.files["AGENTS.md"].contains("keep files small."));
+    app.undo_edit();
+    assert!(!app.project.files.contains_key("helper.h"));
+    assert_eq!(app.project.files[&main], wanted);
+
+    // Replacing a secret with plain stars in a targeted MCP edit is refused atomically.
+    targeted["edits"][0]["new"] = json!("const char* password = \"********\";\nvoid setup() {}");
+    let bad_secret = call(&mut app, "change_project", targeted).to_string();
+    assert!(bad_secret.contains("stars instead of a password") && !bad_secret.contains("sunny"), "{bad_secret}");
+    assert!(!app.project.files.contains_key("helper.h"));
     assert_eq!(app.project.files[&main], wanted);
 
     // Turned off in Preferences, nothing is hidden. An answer to what was sent before still works.

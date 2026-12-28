@@ -106,11 +106,18 @@ fn reply(done: Finished, name: &str) -> Result<String> {
     Ok(String::from_utf8(bytes)?)
 }
 
-/// Names that are safe to create in the private copy.
+/// Names that are safe to create in the private copy (root files or inside `src/`),
+/// excluding internal Antigravity exchange filenames so user files never collide with them.
 fn plain(name: &str) -> bool {
     (1..=128).contains(&name.len())
-        && !name.starts_with('.')
-        && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && !name.eq_ignore_ascii_case("siflux-context.json")
+        && !name.eq_ignore_ascii_case("siflux-changes.json")
+        && embedded_lab::desktop::check_project_file(name).is_ok()
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
 }
 
 /// Copies exactly the files the prompt already shares, so the read-only tools see nothing
@@ -119,11 +126,11 @@ fn mirror(prompt: &str, project: &Path) -> Result<()> {
     let data: Value = prompt.lines().last().and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
     for (name, text) in data["project"]["files"].as_object().into_iter().flatten() {
         if let Some(text) = text.as_str().filter(|_| plain(name)) {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(project.join(name))?
-                .write_all(text.as_bytes())?;
+            let target = project.join(name);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::OpenOptions::new().write(true).create_new(true).open(target)?.write_all(text.as_bytes())?;
         }
     }
     Ok(())

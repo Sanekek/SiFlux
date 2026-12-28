@@ -188,11 +188,15 @@ pub fn propose(input: &[u8]) -> crate::Result<Value> {
 struct Scope {
     free: bool,
     graph: Option<Value>,
-    editable: BTreeSet<String>,
+    /// Current text of existing editable project files.
+    files: BTreeMap<String, String>,
     actions: BTreeSet<String>,
     /// Whether another reply may follow a calculation.
     #[serde(default)]
     calculate: bool,
+    /// Whether this request may create new supported project files.
+    #[serde(default)]
+    create_files: bool,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +204,9 @@ struct Scope {
 struct ProjectReply {
     summary: String,
     files: Vec<Edit>,
+    /// Targeted search-and-replace edits on existing files.
+    #[serde(default)]
+    edits: Vec<Patch>,
     parts: Vec<Part>,
     remove: Vec<String>,
     disconnect: Vec<Wire>,
@@ -212,6 +219,14 @@ struct ProjectReply {
     /// States to calculate. The wiring is then only what to calculate, and nothing is proposed.
     #[serde(default)]
     calculate: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Patch {
+    name: String,
+    old: String,
+    new: String,
 }
 
 #[derive(Deserialize)]
@@ -362,6 +377,62 @@ struct Edit {
     text: String,
 }
 
+/// Maximum new files one reply may create.
+const MAX_NEW_FILES: usize = 50;
+/// Maximum targeted search-and-replace edits in one reply.
+pub const MAX_EDITS: usize = 200;
+
+/// Checks that raw reply bytes parse strictly as a [`ProjectReply`] (rejecting duplicate JSON keys
+/// and unknown fields) before secret restoration re-serializes the JSON object.
+pub fn check_reply_syntax(reply: &str) -> crate::Result<()> {
+    let _: ProjectReply = serde_json::from_str(reply)?;
+    Ok(())
+}
+
+/// Applies one exact `old` → `new` replacement to `text`.
+/// Matches `old` verbatim first; if 0 exact matches and `text` uses CRLF while `old` uses LF only,
+/// retries with LF→CRLF normalized `old`. Preserves CRLF in `new` when `text` uses CRLF and `new`
+/// uses LF only. Rejects cleanly on 0 matches or >1 matches.
+pub fn apply_patch(name: &str, text: &str, old: &str, new: &str) -> crate::Result<String> {
+    if old.is_empty() {
+        return Err(format!(
+            "Edit for {name} has an empty old snippet. Include exact surrounding lines to match."
+        )
+        .into());
+    }
+    if new.contains('\0') {
+        return Err(format!("Edit for {name} contains NUL bytes.").into());
+    }
+    let crlf = text.contains("\r\n");
+    let normalize_new = || {
+        if crlf && !new.contains('\r') && new.contains('\n') { new.replace('\n', "\r\n") } else { new.to_owned() }
+    };
+    let count = text.matches(old).count();
+    if count == 1 {
+        return Ok(text.replacen(old, &normalize_new(), 1));
+    }
+    if count > 1 {
+        return Err(format!(
+            "Edit for {name} matched {count} places. Include more surrounding lines in old so it matches once."
+        )
+        .into());
+    }
+    if crlf && !old.contains('\r') && old.contains('\n') {
+        let crlf_old = old.replace('\n', "\r\n");
+        let crlf_count = text.matches(&crlf_old).count();
+        if crlf_count == 1 {
+            return Ok(text.replacen(&crlf_old, &normalize_new(), 1));
+        }
+        if crlf_count > 1 {
+            return Err(format!(
+                "Edit for {name} matched {crlf_count} places. Include more surrounding lines in old so it matches once."
+            )
+            .into());
+        }
+    }
+    Err(format!("Edit for {name} did not match. Copy the exact lines from the file into old.").into())
+}
+
 // Only the host supplies scope. The reply is parsed directly from client bytes
 // so duplicate fields cannot silently override a denial or a reviewed change.
 pub fn project(input: &[u8]) -> crate::Result<Value> {
@@ -375,15 +446,77 @@ pub fn project(input: &[u8]) -> crate::Result<Value> {
     if !reply.calculate.is_empty() && !scope.calculate {
         return Err("No more calculations are available for this message".into());
     }
-    let mut edits = BTreeMap::new();
+    let existing_lower: BTreeMap<String, &str> =
+        scope.files.keys().map(|name| (name.to_ascii_lowercase(), name.as_str())).collect();
+    let mut full_files = BTreeMap::new();
+    let mut full_lower = BTreeSet::new();
+    let mut created = 0usize;
     for edit in reply.files {
-        if !scope.editable.contains(&edit.name)
-            || edit.text.trim().is_empty()
-            || edits.insert(edit.name, edit.text).is_some()
-        {
-            return Err("Invalid, repeated or unauthorized file edit".into());
+        if edit.text.trim().is_empty() || edit.text.contains('\0') {
+            return Err(
+                format!("Invalid file text for {}. Provide non-empty UTF-8 text without NUL.", edit.name).into()
+            );
+        }
+        let lower = edit.name.to_ascii_lowercase();
+        if !full_lower.insert(lower.clone()) {
+            return Err(format!("{} is listed more than once in files.", edit.name).into());
+        }
+        if !scope.files.contains_key(&edit.name) {
+            if !scope.create_files {
+                return Err(format!("Cannot create {} in this mode.", edit.name).into());
+            }
+            if let Some(&existing) = existing_lower.get(&lower) {
+                return Err(format!(
+                    "{} conflicts with existing file {existing}. Use the exact existing name.",
+                    edit.name
+                )
+                .into());
+            }
+            crate::desktop::check_project_file(&edit.name)?;
+            created += 1;
+            if created > MAX_NEW_FILES {
+                return Err(format!("Cannot create more than {MAX_NEW_FILES} new files in one reply.").into());
+            }
+        }
+        full_files.insert(edit.name, edit.text);
+    }
+    if created > 0 {
+        crate::desktop::check_file_paths(scope.files.keys().chain(full_files.keys()).map(String::as_str))?;
+    }
+    if reply.edits.len() > MAX_EDITS {
+        return Err(format!("Cannot apply more than {MAX_EDITS} targeted edits in one reply.").into());
+    }
+    let mut patched: BTreeMap<String, String> = BTreeMap::new();
+    for patch in reply.edits {
+        let lower = patch.name.to_ascii_lowercase();
+        if full_lower.contains(&lower) {
+            return Err(format!(
+                "{} cannot appear in both files and edits. Use either files or edits for a file.",
+                patch.name
+            )
+            .into());
+        }
+        let current = if let Some(text) = patched.get(&patch.name) {
+            text.as_str()
+        } else if let Some(text) = scope.files.get(&patch.name) {
+            text.as_str()
+        } else {
+            return Err(format!(
+                "Cannot apply targeted edit to {} because it does not exist. Use files to create new files.",
+                patch.name
+            )
+            .into());
+        };
+        let next = apply_patch(&patch.name, current, &patch.old, &patch.new)?;
+        patched.insert(patch.name, next);
+    }
+    for (name, text) in &patched {
+        if text.trim().is_empty() {
+            return Err(format!("Edit for {name} would leave the file empty.").into());
         }
     }
+    let mut edits = full_files;
+    edits.extend(patched);
     let graph = scope.graph.unwrap_or(Value::Null);
     let calculate = cases(reply.calculate, graph["parts"]["uno"].as_str().unwrap_or_default())?;
     let mut result = apply(
@@ -473,7 +606,7 @@ mod tests {
 
     #[test]
     fn suggested_commands_are_visible_single_lines_with_warnings() {
-        let scope = json!({"free":false,"editable":[],"actions":["none"]});
+        let scope = json!({"free":false,"files":{},"actions":["none"]});
         let reply = |commands: Value| {
             let reply = json!({"summary":"Driver help","files":[],"action":"none","contact":0,
                 "parts":[],"remove":[],"disconnect":[],"connect":[],"commands":commands});
@@ -520,7 +653,7 @@ mod tests {
 
     #[test]
     fn project_scope_cannot_be_expanded_by_the_reply() {
-        let scope = json!({"free":false,"editable":["a.h"],"actions":["none","build"]});
+        let scope = json!({"free":false,"files":{"a.h":"int old;\n"},"actions":["none","build"]});
         let edit = json!({"name":"a.h","text":"int a;"});
         let reply = json!({"summary":"edit","files":[edit],"action":"build","contact":0,
                           "parts":[],"remove":[],"disconnect":[],"connect":[]});
@@ -529,6 +662,7 @@ mod tests {
         for (key, value) in [
             ("files", json!([edit, edit])),
             ("files", json!([{"name":"../a.h","text":"x"}])),
+            ("files", json!([{"name":"new.h","text":"int x;"}])),
             ("action", json!("sample")),
             ("action", json!("upload")),
             ("contact", json!(7)),
@@ -542,11 +676,154 @@ mod tests {
     }
 
     #[test]
+    fn file_creation_and_agents_md_validation() {
+        let scope = json!({
+            "free": false,
+            "files": {"Untitled.ino": "void setup() {}\n", "AGENTS.md": "rules\n", "timing.h": "#define MS 500\n"},
+            "create_files": true,
+            "actions": ["none", "build"]
+        });
+        let run = |files: Value, edits: Value| {
+            let reply = json!({"summary":"change","files":files,"edits":edits,"action":"none","contact":0,
+                "parts":[],"remove":[],"disconnect":[],"connect":[]});
+            project(&serde_json::to_vec(&(&scope, reply)).unwrap())
+        };
+        // Allowed new extensions, nested src/ files, and editing AGENTS.md.
+        let ok = run(
+            json!([
+                {"name": "motor.h", "text": "#pragma once\n"},
+                {"name": "src/drivers/motor.cpp", "text": "void run() {}\n"},
+                {"name": "notes.md", "text": "# Notes\n"},
+                {"name": "config.json", "text": "{}\n"},
+                {"name": "AGENTS.md", "text": "updated rules\n"}
+            ]),
+            json!([]),
+        )
+        .unwrap();
+        assert_eq!(ok["files"]["motor.h"], "#pragma once\n");
+        assert_eq!(ok["files"]["src/drivers/motor.cpp"], "void run() {}\n");
+        assert_eq!(ok["files"]["notes.md"], "# Notes\n");
+        assert_eq!(ok["files"]["config.json"], "{}\n");
+        assert_eq!(ok["files"]["AGENTS.md"], "updated rules\n");
+
+        // Invalid names, paths, collisions, empty content, NUL bytes, and caps are refused.
+        for bad in [
+            json!([{"name": "../outside.h", "text": "x"}]),
+            json!([{"name": "/abs.h", "text": "x"}]),
+            json!([{"name": ".hidden.h", "text": "x"}]),
+            json!([{"name": "circuit.json", "text": "{}"}]),
+            json!([{"name": "Circuit.json", "text": "{}"}]),
+            json!([{"name": "siflux.json", "text": "{}"}]),
+            json!([{"name": "SIFLUX.JSON", "text": "{}"}]),
+            json!([{"name": "CON.h", "text": "x"}]),
+            json!([{"name": "src/NUL.cpp", "text": "x"}]),
+            json!([{"name": "other/foo.h", "text": "x"}]),
+            json!([{"name": "src/notes.md", "text": "x"}]),
+            json!([{"name": "script.exe", "text": "x"}]),
+            json!([{"name": "Timing.h", "text": "x"}]),
+            json!([{"name": "new.h", "text": "   \n"}]),
+            json!([{"name": "new.h", "text": "a\0b"}]),
+            json!([{"name": "new.h", "text": "a"}, {"name": "NEW.h", "text": "b"}]),
+            json!([{"name": "src/a.h", "text": "a"}, {"name": "src/a.h/b.h", "text": "b"}]),
+            json!([{"name": "src/a.h", "text": "a"}, {"name": "src/A.H/b.h", "text": "b"}]),
+        ] {
+            assert!(run(bad.clone(), json!([])).is_err(), "{bad}");
+        }
+        let too_many: Vec<_> = (0..51).map(|i| json!({"name": format!("f{i}.h"), "text": "// ok\n"})).collect();
+        assert!(run(json!(too_many), json!([])).is_err());
+    }
+
+    #[test]
+    fn targeted_edits_match_uniquely_handle_crlf_and_fail_atomically() {
+        let scope = json!({
+            "free": false,
+            "files": {
+                "a.ino": "const int led = 13;\nconst int pause = 500;\nvoid setup() { pinMode(led, OUTPUT); }\n// µs note\n",
+                "win.h": "#define A 1\r\n#define B 2\r\n",
+                "AGENTS.md": "Keep pins tidy.\n"
+            },
+            "create_files": true,
+            "actions": ["none"]
+        });
+        let run = |files: Value, edits: Value| {
+            let reply = json!({"summary":"patch","files":files,"edits":edits,"action":"none","contact":0,
+                "parts":[],"remove":[],"disconnect":[],"connect":[]});
+            project(&serde_json::to_vec(&(&scope, reply)).unwrap())
+        };
+        // Multiple sequential edits on the same file + Unicode + CRLF file with LF snippet + AGENTS.md + new file.
+        let ok = run(
+            json!([{"name": "helper.h", "text": "#pragma once\n"}]),
+            json!([
+                {"name": "a.ino", "old": "const int pause = 500;", "new": "const int pause = 250;"},
+                {"name": "a.ino", "old": "const int pause = 250;\nvoid setup()", "new": "const int pause = 125;\nvoid setup()"},
+                {"name": "a.ino", "old": "// µs note", "new": "// µs timing"},
+                {"name": "win.h", "old": "#define A 1\n#define B 2", "new": "#define A 10\n#define B 20"},
+                {"name": "AGENTS.md", "old": "Keep pins tidy.", "new": "Keep pins and files tidy."}
+            ]),
+        )
+        .unwrap();
+        assert_eq!(ok["files"]["helper.h"], "#pragma once\n");
+        assert!(ok["files"]["a.ino"].as_str().unwrap().contains("pause = 125;"));
+        assert!(ok["files"]["a.ino"].as_str().unwrap().contains("// µs timing"));
+        assert_eq!(ok["files"]["win.h"], "#define A 10\r\n#define B 20\r\n");
+        assert_eq!(ok["files"]["AGENTS.md"], "Keep pins and files tidy.\n");
+
+        // Single-line old + multi-line LF new on a CRLF file preserves CRLF.
+        let crlf_single =
+            run(json!([]), json!([{"name": "win.h", "old": "#define A 1", "new": "#define A 1\n#define A2 2"}]))
+                .unwrap();
+        assert_eq!(crlf_single["files"]["win.h"], "#define A 1\r\n#define A2 2\r\n#define B 2\r\n");
+
+        // Capped at MAX_EDITS.
+        let too_many_edits: Vec<_> =
+            (0..=MAX_EDITS).map(|_| json!({"name": "a.ino", "old": "pause", "new": "pause"})).collect();
+        assert!(run(json!([]), json!(too_many_edits)).is_err());
+
+        // Failure cases: 0 matches, >1 matches, empty old, NUL byte, emptying file, missing file, conflict with files.
+        assert!(run(json!([]), json!([{"name": "a.ino", "old": "not there", "new": "x"}])).is_err());
+        assert!(run(json!([]), json!([{"name": "a.ino", "old": "const int ", "new": "int "}])).is_err());
+        assert!(run(json!([]), json!([{"name": "a.ino", "old": "", "new": "x"}])).is_err());
+        assert!(run(json!([]), json!([{"name": "a.ino", "old": "pause = 500", "new": "a\0b"}])).is_err());
+        assert!(run(json!([]), json!([{"name": "AGENTS.md", "old": "Keep pins tidy.\n", "new": "   "}])).is_err());
+        assert!(run(json!([]), json!([{"name": "missing.h", "old": "a", "new": "b"}])).is_err());
+        // Conflict between files and edits (exact and case-insensitive).
+        assert!(
+            run(
+                json!([{"name": "a.ino", "text": "// full\n"}]),
+                json!([{"name": "a.ino", "old": "pause = 500", "new": "pause = 100"}])
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                json!([{"name": "A.INO", "text": "// full\n"}]),
+                json!([{"name": "a.ino", "old": "pause = 500", "new": "pause = 100"}])
+            )
+            .is_err()
+        );
+        // Atomicity: first edit succeeds, second fails -> whole reply fails.
+        assert!(
+            run(
+                json!([]),
+                json!([
+                    {"name": "a.ino", "old": "pause = 500", "new": "pause = 100"},
+                    {"name": "a.ino", "old": "missing", "new": "x"}
+                ])
+            )
+            .is_err()
+        );
+        // Raw syntax check rejects duplicate keys and unknown fields.
+        assert!(check_reply_syntax(r#"{"summary":"ok","files":[],"edits":[],"action":"none","contact":0,"parts":[],"remove":[],"disconnect":[],"connect":[]}"#).is_ok());
+        assert!(check_reply_syntax(r#"{"summary":"ok","summary":"dup","files":[],"edits":[],"action":"none","contact":0,"parts":[],"remove":[],"disconnect":[],"connect":[]}"#).is_err());
+        assert!(check_reply_syntax(r#"{"summary":"ok","extra":1,"files":[],"edits":[],"action":"none","contact":0,"parts":[],"remove":[],"disconnect":[],"connect":[]}"#).is_err());
+    }
+
+    #[test]
     fn calculations_need_permission_and_name_each_state_once() {
         let mut reply = json!({"summary":"What if","files":[],"action":"none","contact":0,
             "parts":[],"remove":[],"disconnect":[],"connect":[]});
         let check = |reply: &Value, calculate: bool| {
-            let scope = json!({"free":false,"editable":[],"actions":["none"],"calculate":calculate});
+            let scope = json!({"free":false,"files":{},"actions":["none"],"calculate":calculate});
             project(&serde_json::to_vec(&(scope, reply)).unwrap())
         };
         assert_eq!(check(&reply, true).unwrap()["calculate"], json!([]));
@@ -721,7 +998,7 @@ mod tests {
         let moved = propose(graph, &moved).unwrap();
         assert!(moved["design"]["graph"]["wires"].as_array().unwrap().contains(&json!(["r.1", "uno.GPIO4"])));
 
-        let scope = json!({"free":false,"graph":graph,"editable":[],"actions":["none"],"calculate":true});
+        let scope = json!({"free":false,"graph":graph,"files":{},"actions":["none"],"calculate":true});
         let ask = |states: Value| {
             let reply = json!({"summary":"What if","files":[],"action":"none","contact":0,"parts":[],"remove":[],
                 "disconnect":[],"connect":[],"calculate":[{"states":states}]});

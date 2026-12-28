@@ -3,7 +3,7 @@
 
 const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
-/// Empty `reply.json` fields after `"summary"` take ~110 bytes; more means edits/wiring are streaming.
+/// Empty `reply.json` fields after `"summary"` take ~132 bytes; more means edits/wiring are streaming.
 const TRAILING_CHANGES: usize = 160;
 /// Longest top-level key name we care about (`"summary"` is 7 bytes).
 const MAX_KEY: usize = 16;

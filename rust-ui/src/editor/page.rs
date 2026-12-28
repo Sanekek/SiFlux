@@ -103,6 +103,8 @@ pub struct Page {
     closers: Vec<usize>,
     /// The text before the edits that are reviewed.
     base: Option<String>,
+    /// This file was newly created by an assistant and has not yet been kept.
+    pub created: bool,
     /// The user may never have trusted that text.
     foreign: bool,
     steps: Vec<Step>,
@@ -128,6 +130,7 @@ impl Page {
             folded: Vec::new(),
             closers: Vec::new(),
             base: None,
+            created: false,
             foreign: false,
             steps: Vec::new(),
             done: 0,
@@ -405,6 +408,9 @@ impl Page {
         self.done = self.steps.len();
         self.carry(&splices, by);
         self.put(&splices, carets);
+        if by == By::User && !self.reviewing() {
+            self.created = false;
+        }
     }
 
     fn own(&self) -> bool {
@@ -501,6 +507,10 @@ impl Page {
     pub fn reviewing(&self) -> bool {
         self.base.is_some()
     }
+    /// Whether this newly created assistant file has been reverted all the way back to empty.
+    pub fn removed(&self) -> bool {
+        self.created && self.text.is_empty() && !self.reviewing()
+    }
     /// Keep the new lines or bring the old ones back, for one change or all of them. Says whether nothing
     /// that came back is from another program.
     pub fn decide(&mut self, hunk: Option<usize>, keep: bool, time: f64) -> bool {
@@ -517,6 +527,9 @@ impl Page {
             self.base = Some(apply(base, &new));
             self.compare();
             self.arrange();
+            if !self.reviewing() {
+                self.created = false;
+            }
             true
         } else {
             let own = self.own() && !self.foreign;
@@ -526,6 +539,9 @@ impl Page {
             if !old.is_empty() {
                 self.commit(Change { splices: old, carets }, Kind::Command, By::Assistant, time);
                 self.mark_step(!own);
+            }
+            if !self.reviewing() && !self.removed() {
+                self.created = false;
             }
             own
         }

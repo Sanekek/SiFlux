@@ -84,65 +84,23 @@ pub struct Suggestion {
     pub warnings: Vec<String>,
 }
 
-/// Text beside a sketch that SiFlux opens and saves, but that no build uses.
-const DOCUMENTS: &[&str] = &[
-    "md", "txt", "json", "csv", "html", "css", "js", "xml", "yaml", "yml", "toml", "ini", "cfg", "py", "sh",
-    "inc", "cc", "cxx", "hxx",
-];
 /// Files of a project folder that hold something else than text the user edits.
-pub const CIRCUIT: &str = "circuit.json";
+pub const CIRCUIT: &str = desktop::CIRCUIT_FILE;
 pub const LOCK: &str = "siflux.lock";
-pub const SETTINGS: &str = "siflux.json";
+pub const SETTINGS: &str = desktop::SETTINGS_FILE;
 
 pub fn is_document(name: &str) -> bool {
-    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
-    let known = match &kind {
-        Some(kind) => DOCUMENTS.contains(&kind.as_str()),
-        None => matches!(name, "README" | "LICENSE" | "Makefile"),
-    };
-    known && !name.contains('/') && !name.starts_with('.') && name != CIRCUIT && name != SETTINGS
+    desktop::is_document(name)
 }
 
 /// Why a project cannot have a file with this name, in a few words. Nothing if it can.
 fn refusal(name: &str) -> Option<String> {
-    let works = |name: &str| desktop::is_source(name) || is_document(name);
-    if works(name) {
-        return None;
-    }
-    if name.split_once('/').is_some_and(|(top, _)| top != "src") {
-        return Some("Folders must be inside src/".into());
-    }
-    if name.ends_with(' ') {
-        return Some("Remove the space at the end".into());
-    }
-    let file = name.rsplit('/').next().unwrap_or_default();
-    if file.starts_with('.') {
-        return Some("Names can’t start with a dot".into());
-    }
-    if matches!(name, CIRCUIT | SETTINGS) {
-        return Some(format!("SiFlux needs {name} itself"));
-    }
-    let kind = file.rsplit_once('.').map_or("", |(_, kind)| kind);
-    let small = kind.to_ascii_lowercase();
-    Some(if kind.is_empty() {
-        "Add an ending, like .h or .cpp".into()
-    } else if works(&format!("a.{kind}")) {
-        format!("Put .{kind} files outside src/")
-    } else if works(&format!("a.{small}")) {
-        format!("Use .{small}, not .{kind}")
-    } else {
-        format!("SiFlux can’t edit .{kind} files")
-    })
+    desktop::file_refusal(name)
 }
 
 /// Windows gives these names to devices, whatever follows a dot.
 fn is_device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || stem
-            .strip_prefix("COM")
-            .or(stem.strip_prefix("LPT"))
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    desktop::is_device(name)
 }
 
 pub fn check_name(name: &str) -> Result<()> {
@@ -290,18 +248,15 @@ impl Project {
                 continue;
             }
             if name != &main && name != AGENTS {
-                if let Some(problem) = refusal(name) {
-                    return Err(format!("{name}: {problem}").into());
-                }
-                embedded_lab::library::check_path(name)?;
-                if name.split('/').any(is_device) {
-                    return Err(format!("{name}: Windows keeps this name for a device").into());
-                }
+                desktop::check_project_file(name)?;
             }
             if !seen.insert(name.to_ascii_lowercase()) || text.contains('\0') {
                 return Err("Use unique filenames and files without NUL".into());
             }
         }
+        desktop::check_file_paths(
+            self.files.keys().filter(|name| name.as_str() != STANDALONE_ANALOG).map(String::as_str),
+        )?;
         let mut dirs = BTreeSet::new();
         for library in &self.libraries {
             library.check()?;
@@ -388,9 +343,9 @@ impl Project {
             && self.libraries == other.libraries
             && self.firmware().eq(other.firmware())
     }
-    /// Files that an assistant receives. Other documents stay here.
+    /// Files that an assistant receives.
     pub fn shared_files(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.files.iter().filter(|(name, _)| *name == AGENTS || desktop::is_source(name))
+        self.listed_files()
     }
     pub fn snapshot(&self, board: Board, simulate: bool) -> Result<Snapshot> {
         self.snapshot_with(board, simulate, false, None)
@@ -437,15 +392,26 @@ impl Project {
         })
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, Edit)> {
-        self.response(reply, free, false)?.edit.ok_or_else(|| "No changes".into())
+        self.response_with(reply, free, false, true)?.edit.ok_or_else(|| "No changes".into())
     }
     /// Validates a reply against what it may change. `calculate` allows it to ask for a calculation.
-    fn checked(&self, reply: &str, free: bool, agent: bool, calculate: bool) -> Result<Value> {
+    fn checked(
+        &self,
+        reply: &str,
+        free: bool,
+        allow_actions: bool,
+        create_files: bool,
+        calculate: bool,
+    ) -> Result<Value> {
         if reply.len() > 1_000_000 {
             return Err("Reply exceeds 1 MB".into());
         }
-        let editable: Vec<_> = self.firmware().map(|(name, _)| name).collect();
-        let actions = if agent {
+        let files: BTreeMap<_, _> = if allow_actions || create_files {
+            self.shared_files().map(|(name, text)| (name.as_str(), text.as_str())).collect()
+        } else {
+            BTreeMap::new()
+        };
+        let actions = if allow_actions {
             if self.standalone_only() {
                 json!(["none", "build"])
             } else {
@@ -454,13 +420,19 @@ impl Project {
         } else {
             json!(["none"])
         };
-        let scope = json!({"free":free,"graph":self.graph,"editable":editable,"actions":actions,
-            "calculate":calculate});
+        let scope = json!({
+            "free": free,
+            "graph": self.graph,
+            "files": files,
+            "create_files": create_files,
+            "actions": actions,
+            "calculate": calculate
+        });
         desktop::project(format!("[{scope},{reply}]").as_bytes())
     }
     /// The circuit and states that a reply asks to calculate. None of it is applied.
     pub fn calculation(&self, reply: &str, free: bool) -> Result<(Value, Vec<BTreeMap<String, String>>)> {
-        let mut checked = self.checked(reply, free, true, true)?;
+        let mut checked = self.checked(reply, free, true, false, true)?;
         let graph = checked["design"].get_mut("graph").map(Value::take).or_else(|| self.graph.clone());
         let graph = graph.ok_or("This project has no circuit to calculate")?;
         Ok((graph, serde_json::from_value(checked["calculate"].take())?))
@@ -483,9 +455,12 @@ impl Project {
         Ok(Some(reply.to_string()))
     }
     pub fn response(&self, reply: &str, free: bool, agent: bool) -> Result<Reply> {
-        let mut checked = self.checked(reply, free, agent, false)?;
+        self.response_with(reply, free, agent, agent)
+    }
+    fn response_with(&self, reply: &str, free: bool, allow_actions: bool, create_files: bool) -> Result<Reply> {
+        let mut checked = self.checked(reply, free, allow_actions, create_files, false)?;
         if let Some(tidy) = self.tidied(reply, &checked["design"])? {
-            checked = self.checked(&tidy, free, agent, false)?;
+            checked = self.checked(&tidy, free, allow_actions, create_files, false)?;
         }
         let mut response = Reply {
             summary: serde_json::from_value(checked["summary"].take())?,
@@ -511,9 +486,10 @@ impl Project {
             next.graph = graph;
         }
         for (name, text) in changes {
-            let lines = diff::lines(&self.files[&name], &text);
+            let before = self.files.get(&name).map(String::as_str).unwrap_or_default();
+            let lines = diff::lines(before, &text);
             let (added, removed) = diff::counts(&lines);
-            if added + removed > 0 {
+            if added + removed > 0 || !self.files.contains_key(&name) {
                 diff.push_str(&format!("\n{name}\n{}", diff::changes(&lines)));
                 files.push((name.clone(), added, removed));
             }

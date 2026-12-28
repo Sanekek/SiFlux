@@ -13,10 +13,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const WIDTH: f32 = 560.;
+const WIDTH: f32 = 540.;
 const ROW_HEIGHT: f32 = 36.;
+/// Left rail for leading icons and text across search, list and footer.
+const ICON_X: f32 = 24.;
+const TEXT_X: f32 = 44.;
 /// Everything but the rows, with room around the window.
-const AROUND: f32 = 300.;
+const AROUND: f32 = 240.;
 const DAY: Duration = Duration::from_secs(86_400);
 
 pub struct Picker {
@@ -50,6 +53,7 @@ struct Sketches {
 struct Choice {
     name: Option<String>,
     open: bool,
+    close: bool,
 }
 
 impl App {
@@ -96,7 +100,7 @@ impl Picker {
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
         ui.set_width(WIDTH);
-        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         if let Some(request) = &self.pending {
             match request.result.try_recv() {
                 Ok(result) => self.selected_folder(result),
@@ -113,11 +117,20 @@ impl Picker {
             return false;
         }
         let copy = self.other.is_some();
-        let (header, title_end) = title(ui, if copy { "Open a copy" } else { "Open sketch" });
-        if dialog_close(ui, header, "Close (Esc)").clicked() {
+        let focus = std::mem::replace(&mut self.focus, ui.is_sizing_pass());
+        let (book, sketches, location) = if let Some(other) = &mut self.other {
+            (&other.book, &mut other.sketches, &other.location)
+        } else {
+            (&app.book, &mut self.local, &self.location)
+        };
+        let current = (app.saved && !copy).then_some(app.project.name.as_str());
+        let (choice, back_from_banner) = sketches.show(ui, current, focus, copy);
+        if choice.close {
             return false;
         }
-        if switch_button(ui, header, copy) {
+        let label = if copy { "Open copy" } else { "Open" };
+        let (switch_folder, open) = footer(ui, &sketches.error, location, label, copy, choice.name.is_some());
+        if back_from_banner || switch_folder {
             if copy {
                 self.other = None;
             } else {
@@ -129,28 +142,6 @@ impl Picker {
             self.focus = true;
             ui.ctx().request_discard("Changed sketchbook");
             return true;
-        }
-        if copy {
-            Frame::NONE.inner_margin(Margin { left: 14, right: 14, top: 12, bottom: 0 }).show(ui, |ui| {
-                let note = "Save puts a copy in your sketchbook. The original stays here.";
-                ui.label(RichText::new(note).size(12.).color(MUTED));
-            });
-        }
-
-        let focus = std::mem::replace(&mut self.focus, ui.is_sizing_pass());
-        let (book, sketches, location) = if let Some(other) = &mut self.other {
-            (&other.book, &mut other.sketches, &other.location)
-        } else {
-            (&app.book, &mut self.local, &self.location)
-        };
-        let current = (app.saved && !copy).then_some(app.project.name.as_str());
-        let choice = sketches.show(ui, current, focus, copy);
-        let count = format!("· {}", sketches.count());
-        text(ui.painter(), title_end + vec2(8., 0.), Align2::LEFT_CENTER, &count, 12., DETAIL);
-        let label = if copy { "Open copy" } else { "Open" };
-        let (cancel, open) = footer(ui, &sketches.error, location, label, choice.name.is_some());
-        if cancel {
-            return false;
         }
         if (choice.open || open)
             && let Some(name) = choice.name
@@ -177,34 +168,29 @@ fn folder_icon(p: &Painter, c: Pos2, color: Color32) {
     p.add(Shape::closed_line(outline.map(|d| c + d).into(), Stroke::new(1.3_f32, color)));
 }
 
-/// Draws the title bar. Returns its area and where the title ends.
-fn title(ui: &mut Ui, title: &str) -> (Rect, Pos2) {
-    let header = dialog_header(ui, WIDTH, 42.);
-    let p = ui.painter();
-    let c = header.left_center();
-    folder_icon(p, c + vec2(22., 0.), MUTED);
-    let title = p.text(c + vec2(38., 0.), Align2::LEFT_CENTER, title, FontId::monospace(13.), INK);
-    (header, pos2(title.right(), c.y))
+/// Up and down arrows for the sort toggle.
+fn sort_icon(p: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    p.line_segment([c + vec2(-2.5, -4.), c + vec2(-2.5, 4.)], stroke);
+    p.add(Shape::line(vec![c + vec2(-4.5, 2.), c + vec2(-2.5, 4.), c + vec2(-0.5, 2.)], stroke));
+    p.line_segment([c + vec2(2.5, 4.), c + vec2(2.5, -4.)], stroke);
+    p.add(Shape::line(vec![c + vec2(0.5, -2.), c + vec2(2.5, -4.), c + vec2(4.5, -2.)], stroke));
 }
 
-/// Goes to another sketchbook or back, left of the ×.
-fn switch_button(ui: &mut Ui, header: Rect, copy: bool) -> bool {
-    let (label, hint, width) = if copy {
-        ("← Sketchbook", "Back to your own sketches", 112.)
-    } else {
-        ("Other folder…", "Open a copy from another sketchbook", 116.)
-    };
-    let place = Align2::RIGHT_CENTER.anchor_size(header.right_center() - vec2(38., 0.), vec2(width, 26.));
-    let button = Button::new(RichText::new(label).size(12.).color(MUTED)).corner_radius(2);
-    let mut ui = pane(ui, place, "other-folder");
-    ui.spacing_mut().button_padding.y = 2.;
-    ui.spacing_mut().interact_size.y = place.height();
-    ui.add_sized(place.size(), button).on_hover_text(hint).clicked()
+/// A tiny return arrow shown on the active row.
+fn return_icon(p: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3_f32, color);
+    p.add(Shape::line(vec![c + vec2(3.5, -3.5), c + vec2(3.5, 1.5), c + vec2(-3.5, 1.5)], stroke));
+    p.add(Shape::line(vec![c + vec2(-1.2, -0.8), c + vec2(-3.5, 1.5), c + vec2(-1.2, 3.8)], stroke));
 }
 
 /// Shown while the system asks for a folder. Returns whether the user cancelled that.
 fn waiting(ui: &mut Ui) -> bool {
-    title(ui, "Open a copy");
+    let header = dialog_header(ui, WIDTH, 42.);
+    let p = ui.painter();
+    let c = header.left_center();
+    folder_icon(p, c + vec2(ICON_X, 0.), MUTED);
+    text(p, c + vec2(TEXT_X, 0.), Align2::LEFT_CENTER, "Open a copy", 13., INK);
     Frame::NONE
         .inner_margin(14)
         .show(ui, |ui| {
@@ -215,29 +201,136 @@ fn waiting(ui: &mut Ui) -> bool {
         .inner
 }
 
-fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, enabled: bool) -> (bool, bool) {
-    let top = ui.cursor().top();
-    ui.painter().hline(ui.max_rect().x_range(), top + 0.5, SEP);
-    Frame::NONE
-        .inner_margin(Margin::symmetric(14, 12))
+/// Banner shown while browsing another sketchbook folder in copy mode.
+fn copy_banner(ui: &mut Ui) -> bool {
+    let mut back = false;
+    let frame = Frame::NONE
+        .fill(rgb(0x1e2330))
+        .inner_margin(Margin { left: 16, right: 12, top: 6, bottom: 6 })
         .show(ui, |ui| {
+            ui.set_width(WIDTH - 28.);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Copy mode · Save puts a copy in your sketchbook")
+                        .size(11.5)
+                        .color(rgb(0xb9c7e6)),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    back = quiet_button(ui, "← Sketchbook", "Back to your own sketches", true).clicked();
+                });
+            });
+        });
+    ui.painter().hline(
+        frame.response.rect.x_range(),
+        frame.response.rect.bottom() - 0.5,
+        Stroke::new(1_f32, rgb(0x2e374b)),
+    );
+    back
+}
+
+fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, copy: bool, enabled: bool) -> (bool, bool) {
+    let mut switch_folder = false;
+    let mut open = false;
+    let top = ui.cursor().top();
+    let frame = Frame::NONE
+        .fill(FIELD)
+        .corner_radius(CornerRadius { sw: 3, se: 3, ..Default::default() })
+        .inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 })
+        .show(ui, |ui| {
+            ui.set_width(WIDTH - 28.);
             if !error.is_empty() {
                 ui.add(Label::new(RichText::new(error).size(12.).color(Color32::LIGHT_RED)).wrap());
-                ui.add_space(10.);
+                ui.add_space(8.);
             }
-            dialog_footer(ui, |ui| {
-                let open =
-                    ui.add_enabled_ui(enabled, |ui| dialog_button(ui, action, 92., true, INK).clicked()).inner;
-                let cancel = dialog_button(ui, "Cancel", 74., false, MUTED).clicked();
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let (icon, _) = ui.allocate_exact_size(vec2(14., 14.), Sense::hover());
-                    folder_icon(ui.painter(), icon.center(), DETAIL);
-                    ui.add(Label::new(RichText::new(location).size(12.).color(DETAIL)).truncate());
-                });
-                (cancel, open)
-            })
-        })
-        .inner
+            let (row_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+            let open_width = if copy { 88. } else { 62. };
+            let open_rect = Align2::RIGHT_CENTER.anchor_size(row_rect.right_center(), vec2(open_width, 24.));
+            open = open_button(ui, open_rect, action, enabled).clicked();
+
+            let (switch_label, switch_hint) = if copy {
+                ("← Sketchbook", "Back to your own sketches")
+            } else {
+                ("Other folder…", "Open a copy from another sketchbook")
+            };
+            let p = ui.painter();
+            let switch_text_w = p.layout_no_wrap(switch_label.into(), FontId::monospace(11.), INK).size().x;
+            let switch_w = (switch_text_w + 16.).ceil();
+
+            // Folder icon sits on the same ICON_X rail as search and list icons.
+            let icon_center = pos2(row_rect.left() + (ICON_X - 16.), row_rect.center().y);
+            folder_icon(p, icon_center, DETAIL);
+
+            let path_start = row_rect.left() + (TEXT_X - 16.) - 4.;
+            let max_path_w = (open_rect.left() - 12. - switch_w - 10. - path_start).max(40.);
+            let path_font = FontId::monospace(11.5);
+            let shown_path = fit_label(p, location, &path_font, max_path_w);
+            let path_galley = p.layout_no_wrap(shown_path, path_font, DETAIL);
+            let path_rect = Rect::from_min_size(
+                pos2(path_start, row_rect.center().y - path_galley.size().y / 2.),
+                path_galley.size(),
+            );
+            p.galley(path_rect.min, path_galley, DETAIL);
+            let path_res = ui.interact(
+                Rect::from_min_max(
+                    pos2(row_rect.left(), row_rect.top()),
+                    pos2(path_rect.right(), row_rect.bottom()),
+                ),
+                ui.id().with("sketchbook-path"),
+                Sense::hover(),
+            );
+            path_res.on_hover_text(location);
+
+            let switch_rect = Align2::LEFT_CENTER
+                .anchor_size(pos2(path_rect.right() + 10., row_rect.center().y), vec2(switch_w, 22.));
+            let mut switch_ui = pane(ui, switch_rect, "switch-folder");
+            switch_folder = quiet_button(&mut switch_ui, switch_label, switch_hint, false).clicked();
+        });
+    ui.painter().hline(frame.response.rect.x_range(), top + 0.5, Stroke::new(1_f32, rgb(0x2b2d31)));
+    (switch_folder, open)
+}
+
+/// Quiet compact Open / Open copy button matching the footer tone.
+fn open_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let mut res = ui.interact(rect, ui.id().with(("picker-open", label)), sense);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hovered = enabled && (res.hovered() || res.has_focus());
+    let active = enabled && res.is_pointer_button_down_on();
+    let (fill, stroke, fg) = if !enabled {
+        (rgb(0x1b1d20), Stroke::new(1_f32, rgb(0x2b2d32)), rgb(0x5d6068))
+    } else if active {
+        (rgb(0x292b30), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+    } else if hovered {
+        (rgb(0x2e3036), Stroke::new(1_f32, rgb(0x4e5057)), Color32::WHITE)
+    } else {
+        (rgb(0x232529), Stroke::new(1_f32, rgb(0x3a3c41)), rgb(0xcfd1d5))
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 12., fg);
+    res
+}
+
+/// Quiet secondary action button (`Other folder…` / `← Sketchbook`).
+fn quiet_button(ui: &mut Ui, label: &str, hint: &str, tinted: bool) -> Response {
+    let font = FontId::monospace(11.);
+    let text_w = ui.painter().layout_no_wrap(label.into(), font, INK).size().x;
+    let (rect, res) = ui.allocate_exact_size(vec2((text_w + 16.).ceil(), 22.), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    let hot = res.hovered() || res.has_focus();
+    let (fill, stroke, fg) = match (tinted, hot) {
+        (true, true) => (rgb(0x2c364d), Stroke::new(1_f32, SIM), Color32::WHITE),
+        (true, false) => (rgb(0x242c3f), Stroke::new(1_f32, rgb(0x3c4a6b)), SIM),
+        (false, true) => (rgb(0x27292e), Stroke::new(1_f32, rgb(0x45474d)), INK),
+        (false, false) => (rgb(0x1d1f23), Stroke::new(1_f32, rgb(0x2e3035)), rgb(0x9b9fa6)),
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11., fg);
+    res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint)
 }
 
 impl Sketches {
@@ -276,7 +369,7 @@ impl Sketches {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, current: Option<&str>, focus: bool, copy: bool) -> Choice {
+    fn show(&mut self, ui: &mut Ui, current: Option<&str>, focus: bool, copy: bool) -> (Choice, bool) {
         let id = ui.make_persistent_id(("sketch-search", copy));
         if focus {
             ui.memory_mut(|m| m.request_focus(id));
@@ -291,20 +384,21 @@ impl Sketches {
                 open = i.consume_key(Modifiers::NONE, Key::Enter);
             });
         }
-        let (search, changed) = Frame::NONE
-            .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 })
-            .show(ui, |ui| {
-                let size = vec2(ui.available_width(), 34.);
-                let search = search_field(ui, id, &mut self.query, "Search sketches…", size);
-                ui.add_space(10.);
-                let changed = self.controls(ui);
-                if changed {
-                    search.request_focus();
-                }
-                let changed = changed || search.changed();
-                (search, changed)
-            })
-            .inner;
+        let (header_bar, search, close, cleared) = self.search_header(ui, id, copy);
+        let back_from_banner = if copy { copy_banner(ui) } else { false };
+        let filter_changed = self.filter_bar(ui);
+        if filter_changed || cleared {
+            search.request_focus();
+        }
+        // Paint the match count after search and filters update so it never lags by a frame.
+        let count_galley = ui.painter().layout_no_wrap(self.count(), FontId::monospace(11.), rgb(0x7c7f86));
+        let count_right = header_bar.right() - 46.;
+        ui.painter().galley(
+            pos2(count_right - count_galley.size().x, header_bar.center().y - count_galley.size().y / 2.),
+            count_galley,
+            rgb(0x7c7f86),
+        );
+        let changed = filter_changed || cleared || search.changed();
         let found = self.found();
         let old = self.selected;
         if changed {
@@ -323,10 +417,8 @@ impl Sketches {
         // Keep the controls in place while filtering, even with zero matches.
         let room = ((ui.ctx().content_rect().height() - AROUND) / ROW_HEIGHT).floor().clamp(3., 8.);
         let height = (self.all.len() as f32).clamp(3., room) * ROW_HEIGHT;
-        let top = ui.cursor().top();
-        ui.painter().hline(ui.max_rect().x_range(), top + 0.5, SEP);
-        ui.add_space(1.);
-        Frame::NONE.fill(rgb(0x161719)).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
+        Frame::NONE.fill(PANEL).inner_margin(Margin::symmetric(0, 4)).show(ui, |ui| {
+            ui.set_width(WIDTH);
             if found.is_empty() {
                 let message = if !self.all.is_empty() {
                     "No matching sketches"
@@ -335,8 +427,8 @@ impl Sketches {
                 } else {
                     "Sketchbook unavailable"
                 };
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-                text(ui.painter(), r.center(), Align2::CENTER_CENTER, message, 13., MUTED);
+                let (r, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
+                text(ui.painter(), r.center(), Align2::CENTER_CENTER, message, 12.5, DETAIL);
                 return;
             }
             thin_scroll(ui);
@@ -346,6 +438,7 @@ impl Sketches {
                 .min_scrolled_height(height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let now = SystemTime::now();
                     for (index, &place) in found.iter().enumerate() {
                         let sketch = &self.all[place];
@@ -366,55 +459,150 @@ impl Sketches {
                     }
                 });
         });
-        Choice { name: found.get(self.selected).map(|&place| self.all[place].name.clone()), open }
+        (
+            Choice { name: found.get(self.selected).map(|&place| self.all[place].name.clone()), open, close },
+            back_from_banner,
+        )
     }
 
-    /// What the list shows and in which order. Returns whether that changed.
-    fn controls(&mut self, ui: &mut Ui) -> bool {
+    /// Top search bar: search icon, borderless input, and clear/close ×.
+    fn search_header(&mut self, ui: &mut Ui, id: Id, copy: bool) -> (Rect, Response, bool, bool) {
+        let (bar, _) = ui.allocate_exact_size(vec2(WIDTH, 46.), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(bar, CornerRadius { nw: 3, ne: 3, ..Default::default() }, HEADER);
+        p.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1_f32, rgb(0x2e3034)));
+
+        let action_rect = Rect::from_center_size(pos2(bar.right() - 24., bar.center().y), Vec2::splat(24.));
+        let has_query = !self.query.is_empty();
+        let action_hint = if has_query { "Clear search" } else { "Close (Esc)" };
+        let action_res = ui
+            .interact(action_rect, id.with(if has_query { "clear" } else { "close" }), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(action_hint);
+        action_res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, action_hint));
+
+        let count_reserve =
+            p.layout_no_wrap(self.count(), FontId::monospace(11.), rgb(0x7c7f86)).size().x.max(72.);
+        let field_rect = Rect::from_min_max(
+            pos2(bar.left() + TEXT_X, bar.top() + 8.),
+            pos2((action_rect.left() - 22. - count_reserve).max(bar.left() + TEXT_X + 60.), bar.bottom() - 8.),
+        );
+        let hint = if copy { "Search sketches to copy…" } else { "Open sketch…" };
+        let edit = pane(ui, field_rect, "picker-search").add(
+            TextEdit::singleline(&mut self.query)
+                .id(id)
+                .char_limit(256)
+                .font(FontId::monospace(13.5))
+                .hint_text(RichText::new(hint).color(rgb(0x7c7f86)))
+                .frame(false)
+                .desired_width(field_rect.width())
+                .min_size(field_rect.size())
+                .vertical_align(Align::Center),
+        );
+
+        let icon_hit = ui
+            .interact(
+                Rect::from_min_max(bar.min, pos2(bar.left() + TEXT_X, bar.bottom())),
+                id.with("icon"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::Text);
+        if icon_hit.clicked() {
+            edit.request_focus();
+        }
+        paint_search_icon(
+            &p,
+            pos2(bar.left() + ICON_X, bar.center().y),
+            if edit.has_focus() { SIM } else { ICON },
+        );
+
+        let action_hot = action_res.hovered() || action_res.has_focus();
+        if action_hot {
+            p.rect_filled(action_rect, 2., rgb(0x2b2d31));
+        }
+        text(&p, action_rect.center(), Align2::CENTER_CENTER, "×", 15., if action_hot { INK } else { ICON });
+
+        let mut close = false;
+        let mut cleared = false;
+        if action_res.clicked() {
+            if has_query {
+                self.query.clear();
+                cleared = true;
+            } else {
+                close = true;
+            }
+        }
+        (bar, edit, close, cleared)
+    }
+
+    /// Quiet underline tabs for filtering and a clickable sort button on the right.
+    fn filter_bar(&mut self, ui: &mut Ui) -> bool {
         let (circuit, by_name) = (self.circuit, self.by_name);
-        ui.horizontal(|ui| {
-            Frame::NONE.fill(PAPER).corner_radius(2).inner_margin(3).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                for (kind, label) in [(None, "All"), (Some(true), "Circuit"), (Some(false), "Code only")] {
-                    if small_button(ui, label, 8., Some(self.circuit == kind)).clicked() {
-                        self.circuit = kind;
-                    }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (label, hint) = if self.by_name {
-                    ("Sort: Name", "Show the last edited first")
-                } else {
-                    ("Sort: Recent", "Sort by name")
-                };
-                self.by_name ^= small_button(ui, label, 6., None).on_hover_text(hint).clicked();
-            });
-        });
+        let (bar, _) = ui.allocate_exact_size(vec2(WIDTH, 32.), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(bar, 0., PANEL);
+        p.hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1_f32, rgb(0x292b2f)));
+
+        let mut x = bar.left() + 16.;
+        for (kind, label) in [(None, "All"), (Some(true), "Circuit"), (Some(false), "Code only")] {
+            let active = self.circuit == kind;
+            let text_w = p.layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size().x;
+            let rect = Rect::from_min_max(pos2(x, bar.top()), pos2(x + text_w, bar.bottom()));
+            let res = ui
+                .interact(rect.expand2(vec2(4., 0.)), ui.id().with(("filter-tab", label)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, label));
+            let color = if active {
+                INK
+            } else if res.hovered() || res.has_focus() {
+                rgb(0xd0d2d6)
+            } else {
+                DETAIL
+            };
+            text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, color);
+            if active {
+                let line =
+                    Rect::from_min_max(pos2(rect.left(), bar.bottom() - 2.), pos2(rect.right(), bar.bottom()));
+                p.rect_filled(line, 0., SIM);
+            }
+            if res.clicked() {
+                self.circuit = kind;
+            }
+            x += text_w + 16.;
+        }
+
+        let (sort_label, sort_hint) =
+            if self.by_name { ("Name", "Show the last edited first") } else { ("Recent", "Sort by name") };
+        let sort_w = p.layout_no_wrap(sort_label.into(), FontId::monospace(11.5), INK).size().x + 28.;
+        let sort_rect =
+            Align2::RIGHT_CENTER.anchor_size(pos2(bar.right() - 12., bar.center().y), vec2(sort_w, 22.));
+        let sort_res = ui
+            .interact(sort_rect, ui.id().with("picker-sort"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(sort_hint);
+        sort_res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Sort: {sort_label}")));
+        let sort_hot = sort_res.hovered() || sort_res.has_focus();
+        if sort_hot {
+            p.rect(sort_rect, 2., rgb(0x25272b), Stroke::new(1_f32, BORDER), StrokeKind::Inside);
+        }
+        let sort_fg = if sort_hot { INK } else { DETAIL };
+        sort_icon(p, pos2(sort_rect.left() + 12., sort_rect.center().y), sort_fg);
+        text(
+            p,
+            pos2(sort_rect.left() + 22., sort_rect.center().y),
+            Align2::LEFT_CENTER,
+            sort_label,
+            11.5,
+            sort_fg,
+        );
+        if sort_res.clicked() {
+            self.by_name = !self.by_name;
+        }
         if by_name != self.by_name {
             self.sort();
         }
         (circuit, by_name) != (self.circuit, self.by_name)
     }
-}
-
-/// A button without an outline. `chosen` is for one of several options.
-fn small_button(ui: &mut Ui, label: &str, padding: f32, chosen: Option<bool>) -> Response {
-    let on = chosen == Some(true);
-    let label_size = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size();
-    let (r, button) = ui.allocate_exact_size(vec2(label_size.x + 2. * padding, 24.), Sense::click());
-    button.widget_info(|| match chosen {
-        Some(on) => WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, label),
-        None => WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label),
-    });
-    let p = ui.painter();
-    if on {
-        p.rect_filled(r, 2., rgb(0x343539));
-    } else if button.has_focus() || button.hovered() && chosen.is_none() {
-        p.rect_filled(r, 2., rgb(0x26282b));
-    }
-    let color = if on || button.hovered() || button.has_focus() { INK } else { MUTED };
-    text(p, r.center(), Align2::CENTER_CENTER, label, 11.5, color);
-    button.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn sketch_row(ui: &mut Ui, sketch: &Listed, now: SystemTime, selected: bool, current: bool) -> Response {
@@ -429,30 +617,42 @@ fn sketch_row(ui: &mut Ui, sketch: &Listed, now: SystemTime, selected: bool, cur
     });
     let p = ui.painter();
     if selected || row.hovered() {
-        p.rect_filled(r, 2., rgb(if selected { 0x313337 } else { 0x26282b }));
-    }
-    if selected {
-        let mark = Rect::from_center_size(r.left_center() + vec2(1., 0.), vec2(2., r.height()));
-        p.rect_filled(mark, 1., rgb(0xc9cbd0));
+        p.rect_filled(r, 0., if selected { HOT } else { rgb(0x23252a) });
     }
     let icon = if sketch.circuit { wiring_icon } else { code_icon };
-    icon(p, r.left_center() + vec2(21., 0.), Stroke::new(1.3_f32, if selected { INK } else { MUTED }));
+    icon(p, pos2(r.left() + ICON_X, r.center().y), Stroke::new(1.35_f32, if selected { SIM } else { ICON }));
 
-    let time = sketch.edited.map(|edited| ago(edited, now)).unwrap_or_default();
-    let color = if selected { MUTED } else { DETAIL };
-    let time = p.text(r.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER, time, FontId::monospace(12.), color);
-    let pill = p.layout_no_wrap("Current".into(), FontId::monospace(11.), MUTED);
-    let taken = if current { pill.size().x + 20. } else { 0. };
-    let start = r.left_center() + vec2(40., 0.);
+    if selected {
+        return_icon(p, pos2(r.right() - 20., r.center().y), SIM);
+    }
+    let time_str = sketch.edited.map(|edited| ago(edited, now)).unwrap_or_default();
+    let time_color = if selected { rgb(0xb7c8e6) } else { rgb(0x7f848c) };
+    let time_rect = p.text(
+        pos2(r.right() - 36., r.center().y),
+        Align2::RIGHT_CENTER,
+        time_str,
+        FontId::monospace(11.5),
+        time_color,
+    );
+
+    let pill_text = p.layout_no_wrap("Current".into(), FontId::monospace(10.5), TEAL);
+    let pill_w = pill_text.size().x + 22.;
+    let taken = if current { pill_w + 9. } else { 0. };
+    let start = pos2(r.left() + TEXT_X, r.center().y);
     let font = FontId::monospace(13.);
-    let label = fit_label(p, &sketch.name, &font, time.left() - 12. - taken - start.x);
+    let label = fit_label(p, &sketch.name, &font, (time_rect.left() - 12. - taken - start.x).max(20.));
     let cut = label != sketch.name;
-    let name = p.text(start, Align2::LEFT_CENTER, label, font, if selected { Color32::WHITE } else { INK });
+    let name_rect = p.text(start, Align2::LEFT_CENTER, label, font, if selected { Color32::WHITE } else { INK });
     if current {
-        let size = pill.size() + vec2(10., 4.);
-        let place = Align2::LEFT_CENTER.anchor_size(pos2(name.right() + 10., r.center().y), size);
-        p.rect(place, 2., rgb(0x202227), SEP, StrokeKind::Inside);
-        p.galley(place.min + vec2(5., 2.), pill, MUTED);
+        let place = Align2::LEFT_CENTER.anchor_size(pos2(name_rect.right() + 9., r.center().y), vec2(pill_w, 18.));
+        let (bg, fg) = if selected {
+            (Color32::from_white_alpha(23), rgb(0xcde3ff))
+        } else {
+            (Color32::from_rgba_unmultiplied(0x48, 0xd4, 0xbe, 26), TEAL)
+        };
+        p.rect_filled(place, 2., bg);
+        p.circle_filled(pos2(place.left() + 8.5, place.center().y), 2.5, TEAL);
+        p.galley(pos2(place.left() + 15., place.center().y - pill_text.size().y / 2.), pill_text, fg);
     }
     row.on_hover_cursor(CursorIcon::PointingHand).on_hover_ui(|ui| {
         if cut {

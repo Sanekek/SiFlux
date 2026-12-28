@@ -40,7 +40,7 @@ fn picker_sorts_and_filters_by_circuit() {
     for text in ["1h ago", "5h ago", "3d ago", "3 sketches"] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
-    dialog_click(&mut app, &ctx, "Sort: Recent");
+    dialog_click(&mut app, &ctx, "Recent");
     assert_eq!(listed(&mut app, &ctx, &names), names);
     dialog_click(&mut app, &ctx, "Code only");
     assert_eq!(listed(&mut app, &ctx, &names), ["alarm", "Clock"]);

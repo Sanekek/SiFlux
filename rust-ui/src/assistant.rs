@@ -79,8 +79,16 @@ impl Activity {
 struct Job {
     activity: Arc<Mutex<Activity>>,
     base: Option<(Project, Board, bool)>,
+    /// Index of the user message in `Agent::messages` that started this job, if any.
+    message_index: Option<usize>,
     stop: Arc<AtomicBool>,
-    handle: JoinHandle<std::result::Result<String, String>>,
+    /// Set when a new steering follow-up arrives while this job is running, so multi-round
+    /// calculations or wiring corrections stop at the next checkpoint.
+    steer: Arc<AtomicBool>,
+    /// Set when the user explicitly interrupts this in-flight request to steer immediately.
+    /// Cleared if the user presses manual Stop before the job unwinds.
+    interrupt: Arc<AtomicBool>,
+    handle: JoinHandle<std::result::Result<calculate::Turn, String>>,
 }
 
 impl Drop for Agent {
@@ -126,6 +134,11 @@ pub struct Agent {
     pub queued: Vec<String>,
     /// True after a stop or error so queued follow-ups wait for the user instead of auto-sending.
     pub queued_paused: bool,
+    /// First message index of an active interrupted/steered user prompt chain, cleared on reply,
+    /// manual stop, error, or reset so stopped/failed prompts are never resurrected.
+    steered_from: Option<usize>,
+    /// True while a cancelled build/simulation is unwinding after `Steer now`.
+    pub steering_run: bool,
     /// Suggested terminal commands, by the index of the reply they belong to.
     pub commands: std::collections::BTreeMap<usize, Vec<crate::project::Suggestion>>,
     /// Replies that changed the project, by index. Older saved chats do not say what changed.
@@ -289,7 +302,7 @@ impl Agent {
         let job = self.job.as_ref()?;
         let mut activity = job.activity.lock().ok()?.clone();
         if job.stop.load(Ordering::Relaxed) {
-            activity.stage = "Stopping";
+            activity.stage = if job.interrupt.load(Ordering::Relaxed) { "Steering" } else { "Stopping" };
             activity.updates.clear();
         }
         Some(activity)
@@ -359,27 +372,90 @@ impl Agent {
     }
     pub fn cancel(&self) {
         if let Some(job) = &self.job {
-            job.stop.store(true, Ordering::Relaxed)
+            job.interrupt.store(false, Ordering::Relaxed);
+            job.stop.store(true, Ordering::Relaxed);
         }
     }
-    /// Appends a follow-up prompt to send automatically once the current turn finishes.
+    /// Whether an unpaused follow-up is waiting to steer the next checkpoint.
+    pub fn has_pending_steer(&self) -> bool {
+        !self.queued.is_empty() && !self.queued_paused
+    }
+    /// Keeps the active worker's checkpoint-steer flag in sync when pending follow-ups are cleared
+    /// or paused.
+    pub fn sync_steer(&self) {
+        if let Some(job) = &self.job {
+            job.steer.store(self.has_pending_steer(), Ordering::Relaxed);
+        }
+    }
+    /// Interrupts the in-flight LLM request so a pending follow-up can steer immediately.
+    pub fn interrupt_for_steer(&mut self) -> bool {
+        let Some(job) = &self.job else {
+            return false;
+        };
+        job.interrupt.store(true, Ordering::Relaxed);
+        job.steer.store(true, Ordering::Relaxed);
+        job.stop.store(true, Ordering::Relaxed);
+        self.queued_paused = false;
+        true
+    }
+    /// Appends a follow-up prompt to steer the assistant at the next checkpoint.
     pub fn queue(&mut self, text: String) {
         if !text.trim().is_empty() {
             self.queued.push(text);
             self.queued_paused = false;
+            self.sync_steer();
         }
     }
-    /// Pauses auto-sending queued follow-ups after a stop, error, or interrupted step.
+    /// Removes a pending follow-up and updates the worker's steer flag.
+    pub fn remove_queued(&mut self, index: usize) -> Option<String> {
+        if index >= self.queued.len() {
+            return None;
+        }
+        let text = self.queued.remove(index);
+        if self.queued.is_empty() {
+            self.queued_paused = false;
+        }
+        self.sync_steer();
+        Some(text)
+    }
+    /// Pauses auto-sending pending follow-ups after a stop, error, or interrupted step.
     pub fn pause_queue(&mut self) {
         if !self.queued.is_empty() {
             self.queued_paused = true;
+            self.sync_steer();
         }
+    }
+    /// Builds the prompt task when steering interrupts an unanswered user message, keeping only
+    /// the active steered prompt chain (never previously stopped or failed messages).
+    fn steer_task(&self, steering: &str) -> String {
+        let Some(start) = self.steered_from else {
+            return steering.to_owned();
+        };
+        let mut original = Vec::new();
+        for (index, (role, body)) in self.messages.iter().enumerate().skip(start) {
+            if role != "You" {
+                continue;
+            }
+            if self.chat_only && !self.chat_questions.contains(&index) {
+                continue;
+            }
+            original.push(body.as_str());
+        }
+        if original.is_empty() {
+            return steering.to_owned();
+        }
+        format!(
+            "Original request:\n{}\n\nSteering update from the user (follow this instead where it conflicts):\n{steering}",
+            original.join("\n\n")
+        )
     }
     pub fn reset(&mut self) {
         self.cancel();
         self.messages.clear();
         self.queued.clear();
         self.queued_paused = false;
+        self.steered_from = None;
+        self.steering_run = false;
         self.commands.clear();
         self.edits.clear();
         self.builds.clear();
@@ -639,6 +715,7 @@ impl Agent {
 impl App {
     pub fn send_agent(&mut self, text: &str, ctx: Context) -> Result<()> {
         let run = self.last_result();
+        self.agent.steered_from = None;
         self.request("You", text, text, run, ctx)?;
         self.agent.auto.restart();
         Ok(())
@@ -689,6 +766,11 @@ impl App {
         let prompt = agent.prompt(&self.project, board, task, run, trusted)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        // Only steer a newly started job if another follow-up is added while it is in flight.
+        let steer = Arc::new(AtomicBool::new(false));
+        let steer_flag = steer.clone();
+        let interrupt = Arc::new(AtomicBool::new(false));
+        let message_index = (role == "You").then_some(agent.messages.len());
         let scope = if agent.chat_only {
             "Chat only".to_owned()
         } else {
@@ -725,14 +807,17 @@ impl App {
                     replies.next().map(str::to_owned).ok_or_else(|| "No scripted response".to_string())
                 }
             };
-            let answer = calculate::converse(circuit, prompt, &flag, &report, send);
+            let answer = calculate::converse(circuit, prompt, &flag, &steer_flag, &report, send);
             ctx.request_repaint();
             answer
         })?;
         agent.job = Some(Job {
             activity,
             base: (!agent.chat_only).then(|| (self.project.clone(), board, self.canvas.free)),
+            message_index,
             stop,
+            steer,
+            interrupt,
             handle,
         });
         if agent.chat_only {
@@ -769,6 +854,7 @@ impl App {
         // At once, since the app can be gone before the run has ended.
         self.bridge.wary |= self.bridge.runs.uploading() && self.bridge.runs(self.monitor.number());
         self.monitor.cancel();
+        self.agent.steering_run = false;
         if self.agent.run.take().is_some() {
             self.agent.status = "Stopped".into();
             self.agent.pause_queue();
@@ -790,17 +876,60 @@ impl App {
             self.notice = format!("Preferences not saved. {e}");
         }
     }
-    /// Sends the first queued follow-up prompt when the assistant is idle.
+    /// Whether the current in-flight LLM call, build/simulation, or upload read can be interrupted
+    /// right now to steer immediately. Never aborts an active physical board flash.
+    pub fn can_steer_now(&self) -> bool {
+        !self.ai_disabled
+            && self.dialog.is_none()
+            && !self.agent.queued.is_empty()
+            && (self.agent.busy() || self.agent.verifying() || self.agent.uploads.can_steer_now())
+    }
+
+    /// Interrupts the current in-flight step (LLM call, build/simulation, or upload check/read) and
+    /// immediately dispatches the first pending follow-up as a steering message.
+    pub fn steer_now(&mut self, ctx: &Context) {
+        if !self.can_steer_now() {
+            return;
+        }
+        self.agent.queued_paused = false;
+        if self.agent.busy() {
+            self.agent.interrupt_for_steer();
+            ctx.request_repaint();
+        } else if self.agent.verifying() {
+            // Wait for the cancelled build/simulation worker to exit in `hand_back` before
+            // starting the steered request so `self.monitor.busy()` is false when it runs.
+            self.monitor.cancel();
+            self.agent.steering_run = true;
+            ctx.request_repaint();
+        } else if self.agent.uploads.can_steer_now() {
+            self.steer_upload_now(ctx);
+        }
+    }
+
+    /// Sends the first pending follow-up prompt when the assistant is idle.
     pub fn dispatch_queued(&mut self, ctx: &Context) {
+        let include = self.agent.steered_from.is_some();
+        self.dispatch_steered(None, include, ctx);
+    }
+
+    /// Dispatches the first pending follow-up, optionally attaching a just-finished `run` report
+    /// and/or preserving the active steered user prompt chain as context.
+    pub(super) fn dispatch_steered(&mut self, run: Option<Report>, include_unanswered: bool, ctx: &Context) {
         if self.ai_disabled || !self.agent.ready() || self.agent.queued.is_empty() {
             return;
         }
         let next = self.agent.queued.remove(0);
         self.agent.queued_paused = false;
-        if let Err(e) = self.send_agent(&next, ctx.clone()) {
+        self.agent.build = None;
+        let task = if include_unanswered { self.agent.steer_task(&next) } else { next.clone() };
+        let report = run.or_else(|| self.last_result());
+        if let Err(e) = self.request("You", &next, &task, report, ctx.clone()) {
             self.agent.queued.insert(0, next);
             self.agent.queued_paused = true;
+            self.agent.steered_from = None;
             self.agent.status = e.to_string();
+        } else {
+            self.agent.auto.restart();
         }
     }
 
@@ -826,7 +955,22 @@ impl App {
             if self.ai_disabled {
                 return;
             }
+            if job.interrupt.load(Ordering::Relaxed) {
+                if self.agent.has_pending_steer() {
+                    self.agent.steered_from = self.agent.steered_from.or(job.message_index);
+                    if self.dialog.is_none() {
+                        self.dispatch_steered(None, true, ctx);
+                    }
+                } else {
+                    self.agent.steered_from = None;
+                    if !self.agent.messages.is_empty() {
+                        self.agent.status = "Stopped".into();
+                    }
+                }
+                return;
+            }
             if job.stop.load(Ordering::Relaxed) {
+                self.agent.steered_from = None;
                 if !self.agent.messages.is_empty() {
                     self.agent.status = "Stopped".into()
                 }
@@ -834,8 +978,16 @@ impl App {
                 return;
             }
             let before = self.agent.messages.len();
+            let mut steered = false;
             let result = (|| -> Result<()> {
-                let reply = answer.map_err(|_| "Assistant worker failed")??;
+                let turn = answer.map_err(|_| "Assistant worker failed")??;
+                let reply = match turn {
+                    calculate::Turn::Steered => {
+                        steered = true;
+                        return Ok(());
+                    }
+                    calculate::Turn::Reply(reply) => reply,
+                };
                 if job.base.is_none() != self.agent.chat_only
                     || job.base.is_some_and(|(project, board, free)| {
                         !self.finish_fields()
@@ -848,19 +1000,39 @@ impl App {
                 }
                 self.receive_agent(&reply)
             })();
+            if steered {
+                if self.agent.has_pending_steer() {
+                    self.agent.steered_from = self.agent.steered_from.or(job.message_index);
+                    if self.dialog.is_none() {
+                        self.dispatch_steered(None, true, ctx);
+                    }
+                } else {
+                    self.agent.steered_from = None;
+                    if !self.agent.messages.is_empty() {
+                        self.agent.status = "Stopped".into();
+                    }
+                }
+                return;
+            }
             if let Err(e) = result {
+                self.agent.steered_from = None;
                 self.agent.status = e.to_string();
                 self.agent.pause_queue();
             }
             if self.agent.messages.len() > before {
+                self.agent.steered_from = None;
                 self.save_chat();
-                self.go_on(ctx);
+                if self.agent.has_pending_steer() && !self.ai_disabled {
+                    // Steer immediately before auto-starting a build, simulation, or upload.
+                    self.agent.build = None;
+                } else {
+                    self.go_on(ctx);
+                }
             }
         }
         if self.agent.ready()
             && self.agent.build.is_none()
-            && !self.agent.queued.is_empty()
-            && !self.agent.queued_paused
+            && self.agent.has_pending_steer()
             && self.dialog.is_none()
             && !self.ai_disabled
         {
@@ -1170,17 +1342,32 @@ mod tests {
         let prompt = Agent::default().prompt(&project, named("uno"), question, None, false).unwrap();
         let (mut requests, mut last) = (0, String::new());
         let circuit = Circuit { project: project.clone(), free: false, rounds: calculate::ROUNDS, pins: None };
-        let reply = calculate::converse(Some(circuit), prompt, &stop, &|_| {}, |prompt, calculate| {
-            requests += 1;
-            last = prompt.into();
-            let started = Instant::now();
-            let request =
-                api::Request { api: Api::Ollama, host, key: None, model: &model, effort: None, prompt, calculate };
-            let reply = api::chat(&request, &stop, &|_| {}).map_err(|e| e.to_string())?;
-            eprintln!("{model} request {requests}, {} bytes, {:?}: {reply}", prompt.len(), started.elapsed());
-            Ok(reply)
-        });
-        let response = project.response(&reply.unwrap(), false, true).unwrap();
+        let reply = calculate::converse(
+            Some(circuit),
+            prompt,
+            &stop,
+            &AtomicBool::default(),
+            &|_| {},
+            |prompt, calculate| {
+                requests += 1;
+                last = prompt.into();
+                let started = Instant::now();
+                let request = api::Request {
+                    api: Api::Ollama,
+                    host,
+                    key: None,
+                    model: &model,
+                    effort: None,
+                    prompt,
+                    calculate,
+                };
+                let reply = api::chat(&request, &stop, &|_| {}).map_err(|e| e.to_string())?;
+                eprintln!("{model} request {requests}, {} bytes, {:?}: {reply}", prompt.len(), started.elapsed());
+                Ok(reply)
+            },
+        );
+        let calculate::Turn::Reply(reply) = reply.unwrap() else { panic!("expected reply") };
+        let response = project.response(&reply, false, true).unwrap();
         let data: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
         let done = data["calculations"]["done"].as_array().expect("a calculation before the answer");
         let milliamps = done.iter().find_map(|done| done["result"]["cases"][0]["milliamps"]["l"].as_f64());
@@ -1285,6 +1472,29 @@ mod tests {
         live_project_reply(&model, |prompt| {
             crate::assistant::clients::opencode::request(prompt, &model, None, true, &stop, &|_| {})
         });
+    }
+
+    #[test]
+    fn steer_task_keeps_active_chain_only_and_hides_secrets() {
+        let project = Project::new("Blink");
+        let mut agent = Agent::default();
+        // A previously stopped or failed message (index 0) must never be resurrected.
+        agent.messages = vec![("You".into(), "Stopped old task".into())];
+        assert_eq!(agent.steer_task("Use D5"), "Use D5");
+
+        // Only the active steered chain starting at `steered_from` (index 1) is included.
+        agent.messages.push(("You".into(), "Blink LED with password = \"misty-Day42\"".into()));
+        agent.steered_from = Some(1);
+        let task = agent.steer_task("Actually use D5 and token = \"secret-Token99\"");
+        assert!(task.contains("Original request:") && task.contains("Steering update from the user"));
+        assert!(task.contains("Blink LED") && task.contains("Actually use D5"));
+        assert!(!task.contains("Stopped old task"));
+        let prompt = agent.prompt(&project, named("uno"), &task, None, false).unwrap();
+        assert!(!prompt.contains("misty-Day42") && !prompt.contains("secret-Token99"), "{prompt}");
+
+        // Chat-only mode never leaks an unanswered Agent-mode message into a steered task.
+        agent.set_chat_only(true);
+        assert_eq!(agent.steer_task("Just explain"), "Just explain");
     }
 
     #[test]

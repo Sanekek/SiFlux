@@ -52,6 +52,12 @@ Stop after** can set a limit from 1 to 20 on the tries of each message.
 The box in the chat and the toolbar show each run. **Stop** ends it, and nothing
 more is sent. A change of yours during a run ends the tries too. With **Auto** off,
 you start each build with a button, and the result goes along with your next message.
+Typing a follow-up while the assistant is busy steers it at the next step—stopping
+extra calculation rounds, skipping the next automatic build or upload, or folding the
+just-finished build or simulation result into your follow-up instead of another
+automatic retry. **Steer now** interrupts an in-flight request, build, simulation or
+serial read immediately (never an active upload to a board). **Stop** pauses pending
+follow-ups until you send, edit or remove them.
 
 The result has:
 

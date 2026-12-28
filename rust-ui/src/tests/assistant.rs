@@ -1354,7 +1354,7 @@ fn chat_links_open_copy_icon_is_muted_and_follow_ups_queue_while_busy() {
         out.platform_output.commands
     );
 
-    // 2. Follow-up prompts can be queued while the assistant is busy, edited/removed, and auto-dispatched.
+    // 2. Follow-up prompts can steer while the assistant is busy, be edited/removed, and auto-dispatch.
     let answer = |summary: &str| {
         json!({
             "summary": summary,
@@ -1373,22 +1373,25 @@ fn chat_links_open_copy_icon_is_muted_and_follow_ups_queue_while_busy() {
     app.send_agent("First prompt", ctx.clone()).unwrap();
     assert!(app.agent.busy());
 
-    // Focus the composer, type a follow-up while busy, and queue it via the Queue button.
-    let hint_rect = find_text(frame(&mut app, &ctx, vec![]), "Queue a follow-up…");
+    // Focus the composer, type a follow-up while busy, and add it via the Steer button.
+    let hint_rect = find_text(frame(&mut app, &ctx, vec![]), "Steer the assistant…");
     click(&mut app, &ctx, hint_rect.center());
     frame(&mut app, &ctx, vec![Event::Text("Follow-up question".into())]);
     assert_eq!(app.panes.draft(), "Follow-up question");
-    let queue_btn = ctx.read_response(Id::new(("chat", "queue"))).expect("missing Queue button while busy").rect;
+    let queue_btn = ctx.read_response(Id::new(("chat", "queue"))).expect("missing Steer button while busy").rect;
     click(&mut app, &ctx, queue_btn.center());
     assert_eq!(app.agent.queued, ["Follow-up question"]);
     assert!(app.panes.draft().is_empty());
+    let pending_ui = labels(frame(&mut app, &ctx, vec![]));
+    assert!(pending_ui.contains("Steer"), "{pending_ui}");
+    assert!(ctx.read_response(Id::new(("chat", "steer-now"))).is_some());
 
-    // Edit moves it back to the composer draft; pressing Enter while busy queues it again.
+    // Edit moves it back to the composer draft; pressing Enter while busy adds it again.
     let edit_btn = text_shapes(frame(&mut app, &ctx, vec![]))
         .filter(|(text, rect, _)| text == "Edit" && rect.top() > 100.)
         .map(|(_, rect, _)| rect)
         .last()
-        .expect("missing queued Edit button");
+        .expect("missing pending Edit button");
     click(&mut app, &ctx, edit_btn.center());
     assert!(app.agent.queued.is_empty());
     assert_eq!(app.panes.draft(), "Follow-up question");
@@ -1397,19 +1400,61 @@ fn chat_links_open_copy_icon_is_muted_and_follow_ups_queue_while_busy() {
     assert!(app.panes.draft().is_empty());
 
     app.agent.scripted = Some(answer("Second reply"));
-    // First turn finishes and automatically starts the queued follow-up.
+    // First turn finishes and automatically starts the steering follow-up.
     let deadline = Instant::now() + Duration::from_secs(3);
     while app.agent.messages.iter().all(|(_, text)| text != "Second reply") {
         app.poll_agent(&ctx);
         frame(&mut app, &ctx, vec![]);
         std::thread::sleep(Duration::from_millis(5));
-        assert!(Instant::now() < deadline, "queued follow-up did not finish: {:?}", app.agent.messages);
+        assert!(Instant::now() < deadline, "steering follow-up did not finish: {:?}", app.agent.messages);
     }
     assert!(app.agent.queued.is_empty());
     assert!(app.agent.messages.iter().any(|(r, t)| r == "You" && t == "Follow-up question"));
     assert!(app.agent.messages.iter().any(|(_, t)| t == "Second reply"));
 
-    // Stopping a turn pauses queued follow-ups instead of auto-sending them.
+    // 3. Pending steer skips auto-starting a requested build/simulation and redirects immediately.
+    let build_reply = json!({
+        "summary": "Proposed build",
+        "files": [],
+        "action": "build",
+        "contact": 0,
+        "parts": [],
+        "remove": [],
+        "disconnect": [],
+        "connect": [],
+        "commands": []
+    })
+    .to_string();
+    app.agent.scripted = Some(build_reply);
+    app.send_agent("Build something", ctx.clone()).unwrap();
+    app.agent.queue("Actually change pin D5 first".into());
+    app.agent.scripted = Some(answer("Steered before build"));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.agent.messages.iter().all(|(_, text)| text != "Steered before build") {
+        app.poll_agent(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "steer before build did not finish: {:?}", app.agent.messages);
+    }
+    assert!(!app.agent.verifying() && app.agent.build.is_none());
+    assert!(app.agent.messages.iter().any(|(r, t)| r == "You" && t == "Actually change pin D5 first"));
+
+    // 4. Steer now interrupts an in-flight LLM request without pausing and dispatches immediately.
+    app.agent.scripted = Some(answer("Interrupted reply"));
+    app.send_agent("Original task", ctx.clone()).unwrap();
+    app.agent.queue("Use pin D6 instead".into());
+    app.agent.scripted = Some(answer("Steered reply"));
+    app.steer_now(&ctx);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while app.agent.messages.iter().all(|(_, text)| text != "Steered reply") {
+        app.poll_agent(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(Instant::now() < deadline, "steer_now did not finish: {:?}", app.agent.messages);
+    }
+    assert!(!app.agent.queued_paused);
+    assert!(app.agent.messages.iter().all(|(_, text)| text != "Interrupted reply"));
+    assert!(app.agent.messages.iter().any(|(r, t)| r == "You" && t == "Use pin D6 instead"));
+
+    // 5. Stopping a turn manually still pauses pending follow-ups instead of auto-sending them.
     app.agent.scripted = Some(answer("Cancelled turn"));
     app.send_agent("Third prompt", ctx.clone()).unwrap();
     app.agent.queue("Wait after stop".into());

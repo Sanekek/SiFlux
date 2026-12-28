@@ -564,7 +564,13 @@ impl App {
         if let Some(activity) = self.agent.activity() {
             activity_box(ui, activity.stage, activity.started.elapsed(), &activity.scope, &activity.updates, None);
         } else if self.agent.verifying() {
-            let stage = if self.monitor.sample.ready { "Simulating" } else { "Building" };
+            let stage = if self.agent.steering_run {
+                "Steering"
+            } else if self.monitor.sample.ready {
+                "Simulating"
+            } else {
+                "Building"
+            };
             let auto = &self.agent.auto;
             let limit = auto.limit.map(|limit| format!(" of {limit}")).unwrap_or_default();
             let scope = format!("Try {}{limit}", auto.used);
@@ -958,7 +964,7 @@ impl App {
                 focus_prompt = self.conversation(ui, stream_h);
             });
 
-        // Queued follow-up prompts shown cleanly above the composer card.
+        // Pending steering / queued follow-up prompts shown cleanly above the composer card.
         if !self.agent.queued.is_empty() && queue_rect.height() >= 20. {
             ui.painter().rect(
                 queue_rect,
@@ -969,10 +975,13 @@ impl App {
             );
             let mut qpane = pane(ui, queue_rect.shrink2(vec2(6., 4.)), "queued-prompts");
             let mut send_now = false;
+            let mut steer_now = false;
             let mut edit_idx = None;
             let mut drop_idx = None;
-            let paused = self.agent.queued_paused || self.agent.build.is_some();
             let ready = self.agent.ready();
+            let paused = self.agent.queued_paused || (ready && self.agent.build.is_some());
+            let can_steer_now = self.can_steer_now();
+            let compact_steer = panel.width() < 320.;
             ScrollArea::vertical().id_salt("queued-prompts-scroll").auto_shrink([false, false]).show(
                 &mut qpane,
                 |ui| {
@@ -983,11 +992,19 @@ impl App {
                         let mut row = pane(ui, row_rect, &format!("queued-row-{idx}"));
                         row.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.;
-                            let (badge, color) = if paused { ("Paused", AMBER) } else { ("Queued", SIM) };
+                            let (badge, color) = if paused {
+                                ("Paused", AMBER)
+                            } else if idx == 0 {
+                                ("Steer", TEAL)
+                            } else {
+                                ("Queued", SIM)
+                            };
                             ui.label(RichText::new(badge).size(10.5).color(color));
                             let mut right_w = 74.;
                             if idx == 0 && paused && ready {
                                 right_w += 42.;
+                            } else if idx == 0 && !ready {
+                                right_w += if compact_steer { 38. } else { 72. };
                             }
                             let preview_w = (ui.available_width() - right_w).max(24.);
                             let one_line = item.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1007,7 +1024,7 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 2.;
                                 let del =
                                     chat_footer_button(ui, "×", ChatBtnStyle::Quiet, true, 20., None, false, None);
-                                if del.on_hover_text("Remove queued follow-up").clicked() {
+                                if del.on_hover_text("Remove follow-up").clicked() {
                                     drop_idx = Some(idx);
                                 }
                                 let edit = chat_footer_button(
@@ -1034,8 +1051,33 @@ impl App {
                                         false,
                                         None,
                                     );
-                                    if go.on_hover_text("Send queued follow-up now").clicked() {
+                                    if go.on_hover_text("Send follow-up now").clicked() {
                                         send_now = true;
+                                    }
+                                } else if idx == 0 && !ready {
+                                    let label = if compact_steer { "Now" } else { "Steer now" };
+                                    let btn = chat_footer_button_id(
+                                        ui,
+                                        Id::new(("chat", "steer-now")),
+                                        label,
+                                        ChatBtnStyle::Dim,
+                                        can_steer_now,
+                                        20.,
+                                        None,
+                                        false,
+                                        None,
+                                    );
+                                    let steer_tip = if can_steer_now {
+                                        "Interrupt current step and steer immediately"
+                                    } else if self.agent.uploads.sending() {
+                                        "Wait until the upload finishes"
+                                    } else if self.dialog.is_some() {
+                                        "Close the open dialog first"
+                                    } else {
+                                        "Cannot steer right now"
+                                    };
+                                    if btn.on_hover_text(steer_tip).clicked() {
+                                        steer_now = true;
                                     }
                                 }
                             });
@@ -1044,20 +1086,18 @@ impl App {
                 },
             );
             if let Some(idx) = drop_idx {
-                self.agent.queued.remove(idx);
-                if self.agent.queued.is_empty() {
-                    self.agent.queued_paused = false;
-                }
+                self.agent.remove_queued(idx);
             } else if let Some(idx) = edit_idx {
-                let text = self.agent.queued.remove(idx);
-                let prev = std::mem::replace(&mut self.panes.draft, text);
-                if !prev.trim().is_empty() {
-                    self.agent.queued.insert(idx, prev);
+                if let Some(text) = self.agent.remove_queued(idx) {
+                    let prev = std::mem::replace(&mut self.panes.draft, text);
+                    if !prev.trim().is_empty() {
+                        self.agent.queued.insert(idx, prev);
+                        self.agent.sync_steer();
+                    }
+                    focus_prompt = true;
                 }
-                if self.agent.queued.is_empty() {
-                    self.agent.queued_paused = false;
-                }
-                focus_prompt = true;
+            } else if steer_now {
+                self.steer_now(ui.ctx());
             } else if send_now {
                 self.dispatch_queued(ui.ctx());
             }
@@ -1227,7 +1267,7 @@ impl App {
         let hint_text = if enabled {
             format!("Ask {}…", self.agent.provider.label())
         } else {
-            "Queue a follow-up…".into()
+            "Steer the assistant…".into()
         };
         let draft = ScrollArea::vertical().show(&mut input, |ui| {
             ui.add(
@@ -1669,7 +1709,7 @@ impl App {
                 };
                 if send_btn.clicked() {
                     if busy {
-                        self.agent.queued_paused = !self.agent.queued.is_empty();
+                        self.agent.pause_queue();
                         if self.agent.verifying() {
                             self.cancel_run();
                         } else if self.agent.uploads.busy() {
@@ -1693,8 +1733,11 @@ impl App {
                         false,
                         None,
                     );
-                    q_btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Queue follow-up"));
-                    if q_btn.on_hover_text("Queue follow-up · Enter queues · Shift+Enter adds a line").clicked() {
+                    q_btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Steer at next step"));
+                    if q_btn
+                        .on_hover_text("Steer at next step · Enter adds · Shift+Enter adds a line")
+                        .clicked()
+                    {
                         queue = true;
                     }
                 }

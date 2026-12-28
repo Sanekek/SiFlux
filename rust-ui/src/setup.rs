@@ -7,7 +7,10 @@ use stage::Job;
 
 use crate::{
     Book, Result,
-    theme::{AMBER, GREEN, HEADER, INK, MUTED, SEP, dialog_button, dialog_header, rgb, text},
+    theme::{
+        AMBER, BUTTON_BORDER, DETAIL, FIELD, GREEN, HEADER, HOT, ICON, INK, MUTED, PANEL, PAPER, SIM,
+        dialog_button, dialog_close, dialog_header, field_hover, paint_fold, rgb, text, thin_scroll,
+    },
 };
 use eframe::egui::*;
 use embedded_lab::desktop::{
@@ -18,6 +21,12 @@ use std::{
     env,
     path::{Path, PathBuf},
 };
+
+const WIDTH: f32 = 620.;
+const NAV_WIDTH: f32 = 224.;
+const HEADER_HEIGHT: f32 = 40.;
+const NAV_ROW_HEIGHT: f32 = 48.;
+const MIN_BODY_HEIGHT: f32 = 244.;
 
 /// Where programs keep data that is not a document, on each system.
 fn data_dir(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -260,49 +269,72 @@ impl Status {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> bool {
-        ui.set_width(514.);
-        ui.spacing_mut().item_spacing = vec2(8., 0.);
-        let header = dialog_header(ui, 514., 42.);
+        ui.set_width(WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let header = dialog_header(ui, WIDTH, HEADER_HEIGHT);
         let p = ui.painter();
-        let stroke = Stroke::new(1.4_f32, MUTED);
+        let stroke = Stroke::new(1.35_f32, MUTED);
         for (x, y) in [(6., -4.), (12., 4.)] {
             let c = header.left_center() + vec2(16., y);
             p.line_segment([c + vec2(1., 0.), c + vec2(17., 0.)], stroke);
             p.circle(c + vec2(x, 0.), 2.2, HEADER, stroke);
         }
-        text(p, header.left_center() + vec2(44., 0.), Align2::LEFT_CENTER, "Compiler setup", 14., INK);
-        let height = (ui.ctx().content_rect().height() - 150.).max(120.);
-        let busy = ui
-            .scope(|ui| {
-                ui.set_max_height(height);
-                ScrollArea::vertical()
-                    .max_height(height)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        Frame::NONE
-                            .inner_margin(16)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 8.;
-                                self.body(ui)
-                            })
-                            .inner
-                    })
-                    .inner
-            })
-            .inner;
-        if busy {
+        text(p, header.left_center() + vec2(44., 0.), Align2::LEFT_CENTER, "Compiler setup", 13., INK);
+
+        if let Some(busy) = self.busy_view(ui) {
+            return busy;
+        }
+        let closed_from_header = !self.removing && dialog_close(ui, header, "Close (Esc)").clicked();
+
+        let max_body_height = (ui.ctx().content_rect().height() - 140.).max(160.);
+        let bg_slot = ui.painter().add(Shape::Noop);
+        let mut started_folder = false;
+        let body = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.allocate_ui_with_layout(vec2(NAV_WIDTH, max_body_height), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(NAV_WIDTH);
+                ui.set_min_height(MIN_BODY_HEIGHT.min(max_body_height));
+                self.nav(ui);
+            });
+            ui.allocate_ui_with_layout(
+                vec2(WIDTH - NAV_WIDTH, max_body_height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(WIDTH - NAV_WIDTH);
+                    thin_scroll(ui);
+                    ScrollArea::vertical()
+                        .id_salt("setup-detail-scroll")
+                        .max_height(max_body_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            Frame::NONE.inner_margin(Margin::symmetric(16, 15)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing = vec2(8., 10.);
+                                started_folder = self.detail(ui);
+                            });
+                        });
+                },
+            );
+        });
+        let whole = body.response.rect;
+        let split_x = whole.left() + NAV_WIDTH;
+        let left_rect = Rect::from_min_max(whole.min, pos2(split_x, whole.bottom()));
+        let right_rect = Rect::from_min_max(pos2(split_x, whole.top()), whole.max);
+        ui.painter().set(
+            bg_slot,
+            Shape::Vec(vec![
+                Shape::rect_filled(left_rect, 0., PANEL),
+                Shape::rect_filled(right_rect, 0., rgb(0x17181a)),
+                Shape::line_segment(
+                    [pos2(split_x + 0.5, whole.top()), pos2(split_x + 0.5, whole.bottom())],
+                    Stroke::new(1_f32, rgb(0x2b2d31)),
+                ),
+            ]),
+        );
+        if started_folder {
             return true;
         }
-        ui.painter().hline(ui.max_rect().x_range(), ui.next_widget_position().y, SEP);
-        Frame::NONE
-            .inner_margin(Margin::symmetric(16, 11))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.footer(ui)).inner
-                })
-                .inner
-            })
-            .inner
+        self.footer_bar(ui) && !closed_from_header
     }
 
     fn selected_folder(&mut self, selection: crate::project::folder::Selection) {
@@ -320,19 +352,23 @@ impl Status {
         }
     }
 
-    // While the portal or installer is active, only its cancel control is available.
-    fn body(&mut self, ui: &mut Ui) -> bool {
-        ui.set_width(ui.available_width().min(482.));
+    /// While the folder portal or installer is active, only its cancel control is available.
+    fn busy_view(&mut self, ui: &mut Ui) -> Option<bool> {
         if let Some(request) = &self.pending {
             match request.result.try_recv() {
                 Ok(selection) => self.selected_folder(selection),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ui.label("Choose the folder containing your downloaded archives.");
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.selected_folder(Ok(None));
-                        ui.ctx().request_repaint();
-                    }
-                    return true;
+                    Frame::NONE.inner_margin(16).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.;
+                        ui.label("Choose the folder containing your downloaded archives.");
+                        if dialog_button(ui, "Cancel", 74., false, MUTED).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            self.selected_folder(Ok(None));
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                    return Some(true);
                 }
                 Err(_) => self.selected_folder(Err("Folder chooser stopped unexpectedly.")),
             }
@@ -341,162 +377,228 @@ impl Status {
             let removed = job.removed.is_some();
             match job.poll() {
                 Ok(false) => {
-                    job.show(ui);
-                    if self.leaving {
-                        let what = if removed { "Wait until this is done" } else { "Cancel the setup first" };
-                        ui.colored_label(AMBER, format!("{what}, then close SiFlux."));
-                    }
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                    if !removed
-                        && (ui.button("Cancel setup").clicked() || ui.input(|i| i.key_pressed(Key::Escape)))
-                    {
-                        job.cancel();
-                    }
-                    return true;
+                    Frame::NONE.inner_margin(16).show(ui, |ui| {
+                        ui.set_width(WIDTH - 32.);
+                        ui.spacing_mut().item_spacing.y = 10.;
+                        job.show(ui);
+                        if self.leaving {
+                            let what = if removed { "Wait until this is done" } else { "Cancel the setup first" };
+                            ui.colored_label(AMBER, format!("{what}, then close SiFlux."));
+                        }
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                        if !removed
+                            && (dialog_button(ui, "Cancel setup", 124., false, MUTED).clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape)))
+                        {
+                            job.cancel();
+                        }
+                    });
+                    return Some(true);
                 }
                 result => self.refresh(result.map(|_| ()), removed),
             }
         }
-        self.parts(ui);
-        ui.add(Label::new(RichText::new(self.chosen.about()).color(MUTED)).wrap());
-        if let State::Broken(why) | State::Unusable(why) = self.state(self.chosen) {
-            ui.add(Label::new(RichText::new(why).color(AMBER)).wrap());
+        None
+    }
+
+    /// Left navigation column listing the 4 parts with status dots and sizes.
+    fn nav(&mut self, ui: &mut Ui) {
+        ui.add_space(4.);
+        for part in Part::ALL {
+            let chosen = self.chosen == part;
+            let (rect, row) = ui.allocate_exact_size(vec2(NAV_WIDTH, NAV_ROW_HEIGHT), Sense::click());
+            row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, part.name()));
+            let p = ui.painter();
+            if chosen || row.hovered() || row.has_focus() {
+                p.rect_filled(rect, 0., if chosen { HOT } else { rgb(0x222429) });
+            }
+            if row.has_focus() {
+                p.rect_stroke(rect, 0., BUTTON_BORDER, StrokeKind::Inside);
+            }
+            let state = self.state(part);
+            let dot_at = pos2(rect.left() + 19., rect.top() + 16.);
+            paint_status_dot(p, dot_at, state);
+
+            let unusable = matches!(state, State::Unusable(_));
+            let name_color = if chosen {
+                Color32::WHITE
+            } else if unusable {
+                DETAIL
+            } else {
+                INK
+            };
+            text(p, pos2(rect.left() + 30., rect.top() + 16.), Align2::LEFT_CENTER, part.name(), 12.5, name_color);
+
+            let (status_text, status_color) = match state {
+                State::Ready => ("Installed", GREEN),
+                State::Missing => ("Not installed", if chosen { rgb(0xa9bee0) } else { rgb(0x7c7f86) }),
+                State::Broken(_) => ("Needs attention", AMBER),
+                State::Unusable(_) => ("Not available", if chosen { rgb(0xa9bee0) } else { rgb(0x7c7f86) }),
+            };
+            text(
+                p,
+                pos2(rect.left() + 30., rect.top() + 33.),
+                Align2::LEFT_CENTER,
+                status_text,
+                10.5,
+                status_color,
+            );
+            if matches!(state, State::Missing) {
+                let dl = size(part.download_size());
+                let size_color = if chosen { rgb(0xa9bee0) } else { rgb(0x7c7f86) };
+                text(p, pos2(rect.right() - 14., rect.top() + 33.), Align2::RIGHT_CENTER, &dl, 10.5, size_color);
+            }
+            if row.on_hover_cursor(CursorIcon::PointingHand).clicked() && !chosen {
+                self.chosen = part;
+                self.removing = false;
+                self.copied = false;
+                self.feedback.clear();
+            }
         }
+        ui.add_space(4.);
+    }
+
+    /// Right detail pane for the selected part. Returns true when a folder chooser just opened.
+    fn detail(&mut self, ui: &mut Ui) -> bool {
+        // Heading + status pill.
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+        let p = ui.painter();
+        text(p, head.left_center(), Align2::LEFT_CENTER, self.chosen.name(), 13.5, Color32::WHITE);
+        let (pill_label, pill_bg, pill_fg) = match self.state(self.chosen) {
+            State::Ready => ("Installed", Color32::from_rgba_unmultiplied(0x52, 0xdc, 0x99, 31), GREEN),
+            State::Missing => ("Not installed", rgb(0x24262b), rgb(0x9b9fa6)),
+            State::Broken(_) => ("Needs attention", Color32::from_rgba_unmultiplied(0xdf, 0xbf, 0x93, 28), AMBER),
+            State::Unusable(_) => ("Not available", rgb(0x222327), rgb(0x7c7f86)),
+        };
+        let pill_galley = p.layout_no_wrap(pill_label.into(), FontId::monospace(10.5), pill_fg);
+        let pill_rect =
+            Align2::RIGHT_CENTER.anchor_size(head.right_center(), vec2(pill_galley.size().x + 14., 19.));
+        p.rect_filled(pill_rect, 2., pill_bg);
+        p.galley(
+            pos2(pill_rect.left() + 7., pill_rect.center().y - pill_galley.size().y / 2.),
+            pill_galley,
+            pill_fg,
+        );
+
+        ui.add(Label::new(RichText::new(self.chosen.about()).size(12.).color(MUTED)).wrap());
+
+        if let State::Broken(why) | State::Unusable(why) = self.state(self.chosen) {
+            amber_card(ui, why);
+        }
+
         let missing = self.missing();
         if !missing.is_empty() {
-            ui.add_space(5.);
-            self.source_switch(ui);
-            ui.add_space(4.);
-            let hint = if self.offline {
+            self.source_row(ui);
+            if self.offline {
                 if self.folder_row(ui) {
                     return true;
                 }
-                "Choose the folder with the downloaded archives. No downloads.".into()
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("No downloads · SHA-256 verified").size(11.).color(rgb(0x7c7f86)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let label = if self.copied { "List copied" } else { "Copy download list" };
+                        if text_link(ui, label, SIM).clicked() {
+                            let lists: Vec<_> = missing.iter().map(|part| part.download_list()).collect();
+                            ui.ctx().copy_text(lists.join("\n"));
+                            self.copied = true;
+                        }
+                    });
+                });
             } else {
-                let mut sources: Vec<_> = missing.iter().map(|part| part.source()).collect();
-                sources.dedup();
+                let mut sources: Vec<_> = missing.iter().map(|part| (part.source(), part.source_url())).collect();
+                sources.dedup_by_key(|(label, _)| *label);
                 let bytes = missing.iter().map(|part| part.download_size()).sum();
                 let space = missing.iter().map(|part| part.space()).sum::<u64>() * 1_000_000;
-                let and = if missing.len() > 1 { " This includes the Arduino compiler." } else { "" };
-                format!(
-                    "SiFlux downloads {} from {} and needs {} of space.{and}",
-                    size(bytes),
-                    sources.join(" and "),
-                    size(space)
-                )
-            };
-            ui.label(RichText::new(hint).size(12.).color(MUTED));
+                spec_bar(ui, &size(bytes), &size(space), &sources);
+                if missing.len() > 1 {
+                    ui.label(RichText::new("Includes the Arduino AVR compiler.").size(11.).color(ICON));
+                }
+            }
         }
+
         if self.removing
             && let (Some(root), Some(folder)) = (&self.root, self.chosen.folder())
         {
             let (folder, again) = (root.join(folder), size(self.chosen.download_size()));
             let question = format!("Remove {}? Installing it again downloads {again}.", folder.display());
-            ui.add(Label::new(question).wrap());
+            amber_card(ui, &question);
         }
+
         if !self.feedback.is_empty() {
-            ui.add(Label::new(&self.feedback).wrap());
+            ui.add(Label::new(RichText::new(&self.feedback).size(11.5).color(INK)).wrap());
         }
-        ui.horizontal(|ui| {
-            let arrow = Id::new("setup-details-arrow");
-            let toggle = Button::new(RichText::new("Setup details").size(12.).color(MUTED))
-                .right_text(Atom::custom(arrow, vec2(9., 9.)))
-                .corner_radius(2)
-                .atom_ui(ui);
-            if let Some(place) = toggle.rect(arrow) {
-                crate::theme::paint_fold(ui.painter(), place.center(), self.details_open, MUTED);
-            }
-            if toggle.response.clicked() {
-                self.details_open = !self.details_open;
-            }
-            if self.offline && !missing.is_empty() {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            Button::new(
-                                RichText::new(if self.copied { "List copied" } else { "Copy download list" })
-                                    .size(12.)
-                                    .color(INK),
-                            )
-                            .corner_radius(2),
-                        )
-                        .clicked()
-                    {
-                        let lists: Vec<_> = missing.iter().map(|part| part.download_list()).collect();
-                        ui.ctx().copy_text(lists.join("\n"));
-                        self.copied = true;
-                    }
-                });
-            }
-        });
+
+        // Unboxed disclosure toggle for Setup details.
+        let toggle_label = "Setup details";
+        let label_w = ui.painter().layout_no_wrap(toggle_label.into(), FontId::monospace(11.5), DETAIL).size().x;
+        let (t_rect, t_res) = ui.allocate_exact_size(vec2(label_w + 18., 20.), Sense::click());
+        t_res.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.details_open, toggle_label));
+        let t_color = if t_res.hovered() || t_res.has_focus() { INK } else { DETAIL };
+        paint_fold(ui.painter(), pos2(t_rect.left() + 5., t_rect.center().y), self.details_open, t_color);
+        text(
+            ui.painter(),
+            pos2(t_rect.left() + 16., t_rect.center().y),
+            Align2::LEFT_CENTER,
+            toggle_label,
+            11.5,
+            t_color,
+        );
+        if t_res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.details_open = !self.details_open;
+        }
+
         if self.details_open {
-            ui.label(self.chosen.contents());
-            if self.offline && !missing.is_empty() {
-                ui.label("Keep the archives compressed. SiFlux checks their SHA-256 hashes before use.");
-            }
-            ui.label("Your projects");
-            ui.add(Label::new(&self.book).wrap().selectable(true));
-            ui.colored_label(MUTED, "Use File → Open → Other folder… to copy a project from somewhere else.");
-            if let Some(root) = &self.root {
-                ui.label("Tool folder");
-                ui.add(Label::new(root.display().to_string()).wrap().selectable(true));
-            }
+            self.details_card(ui, !missing.is_empty());
         }
         false
     }
 
-    /// The list of parts, which also chooses one.
-    fn parts(&mut self, ui: &mut Ui) {
-        Frame::NONE.fill(crate::theme::PAPER).stroke(SEP).inner_margin(3).corner_radius(2).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.;
-            for part in Part::ALL {
-                let chosen = self.chosen == part;
-                let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
-                row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, part.name()));
-                let p = ui.painter();
-                if chosen || row.hovered() {
-                    p.rect_filled(rect, 2., rgb(if chosen { 0x313337 } else { 0x222326 }));
-                }
-                if row.has_focus() {
-                    p.rect_stroke(rect, 2., crate::theme::BUTTON_BORDER, StrokeKind::Inside);
-                }
-                let at = rect.left_center() + vec2(10., 0.);
-                text(p, at, Align2::LEFT_CENTER, part.name(), 13., if chosen { Color32::WHITE } else { INK });
-                let (state, color) = match self.state(part) {
-                    State::Ready => ("Installed", GREEN),
-                    State::Missing => ("Not installed", MUTED),
-                    State::Broken(_) => ("Needs attention", AMBER),
-                    State::Unusable(_) => ("Not available", MUTED),
-                };
-                let at = rect.right_center() - vec2(10., 0.);
-                text(p, at, Align2::RIGHT_CENTER, state, 12., color);
-                if row.clicked() && !chosen {
-                    self.chosen = part;
-                    self.removing = false;
-                    self.copied = false;
-                    self.feedback.clear();
-                }
-            }
+    fn source_row(&mut self, ui: &mut Ui) {
+        let items = [(false, "Online"), (true, "Local files")];
+        let widths = items.map(|(_, label)| {
+            (ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.), INK).size().x + 16.).ceil()
         });
-    }
-
-    fn source_switch(&mut self, ui: &mut Ui) {
-        Frame::NONE.fill(crate::theme::PAPER).stroke(SEP).inner_margin(3).corner_radius(2).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                let width = (ui.available_width() - 2.) / 2.;
-                for (offline, label) in [(false, "Online"), (true, "Local files")] {
-                    let active = self.offline == offline;
-                    let button = Button::new(RichText::new(label).color(if active { INK } else { MUTED }))
-                        .selected(active)
-                        .corner_radius(2);
-                    let button = if active { button.fill(rgb(0x343539)) } else { button };
-                    if ui.add_sized([width, 30.], button).clicked() && !active {
-                        self.offline = offline;
-                        self.copied = false;
-                        self.feedback.clear();
-                    }
-                }
+        let total_w = widths[0] + widths[1] + 8.;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Install from").size(11.).color(rgb(0x7c7f86)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.allocate_ui_with_layout(vec2(total_w, 24.), Layout::left_to_right(Align::Center), |ui| {
+                    Frame::NONE
+                        .fill(PAPER)
+                        .stroke(Stroke::new(1_f32, rgb(0x2c2e33)))
+                        .inner_margin(2)
+                        .corner_radius(2)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.;
+                            for ((offline, label), w) in items.into_iter().zip(widths) {
+                                let active = self.offline == offline;
+                                let (rect, res) = ui.allocate_exact_size(vec2(w, 20.), Sense::click());
+                                res.widget_info(|| {
+                                    WidgetInfo::selected(WidgetType::RadioButton, true, active, label)
+                                });
+                                let hot = res.hovered() || res.has_focus();
+                                if active {
+                                    ui.painter().rect_filled(rect, 2., rgb(0x2a2c31));
+                                }
+                                if res.has_focus() {
+                                    ui.painter().rect_stroke(rect, 2., BUTTON_BORDER, StrokeKind::Inside);
+                                }
+                                let color = if active {
+                                    INK
+                                } else if hot {
+                                    rgb(0xd0d2d6)
+                                } else {
+                                    ICON
+                                };
+                                text(ui.painter(), rect.center(), Align2::CENTER_CENTER, label, 11., color);
+                                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
+                                    self.offline = offline;
+                                    self.copied = false;
+                                    self.feedback.clear();
+                                }
+                            }
+                        });
+                });
             });
         });
     }
@@ -504,27 +606,22 @@ impl Status {
     fn folder_row(&mut self, ui: &mut Ui) -> bool {
         let browse = ui
             .horizontal(|ui| {
-                let width = ui.available_width() - 112.;
+                ui.spacing_mut().item_spacing.x = 6.;
+                let browse_w = 76.;
+                let field_w = (ui.available_width() - browse_w - 6.).max(100.);
                 let field = ui.add_sized(
-                    [width, 32.],
+                    [field_w, 26.],
                     TextEdit::singleline(&mut self.folder)
+                        .font(FontId::monospace(11.5))
                         .hint_text("Select a folder or paste its path")
-                        .margin(Margin::symmetric(8, 7))
+                        .margin(Margin::symmetric(8, 5))
                         .char_limit(4096),
                 );
-                crate::theme::field_hover(ui.painter(), field.rect, &field);
+                field_hover(ui.painter(), field.rect, &field);
                 if field.changed() {
                     self.feedback.clear();
                 }
-                let button = dialog_button(ui, "   Browse…", 104., false, INK);
-                let at = |x, y| button.rect.left_center() + vec2(x, y);
-                let stroke = Stroke::new(1.3_f32, MUTED);
-                ui.painter().add(Shape::closed_line(
-                    vec![at(10., -5.), at(15., -5.), at(17., -3.), at(24., -3.), at(24., 6.), at(10., 6.)],
-                    stroke,
-                ));
-                ui.painter().line_segment([at(10., 0.), at(24., 0.)], stroke);
-                button.clicked()
+                quiet_action_button(ui, "Browse…", browse_w, 26., true, false).clicked()
             })
             .inner;
         if browse {
@@ -540,48 +637,104 @@ impl Status {
         browse
     }
 
-    fn footer(&mut self, ui: &mut Ui) -> bool {
-        let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        if self.removing {
-            if dialog_button(ui, "Remove", 85., true, INK).clicked() {
-                self.removing = false;
-                self.start(
-                    self.root
-                        .as_deref()
-                        .ok_or("No tool folder".into())
-                        .and_then(|r| installer::remove(self.chosen, r)),
-                );
-                ui.ctx().request_repaint();
-            } else if dialog_button(ui, "Keep", 65., false, MUTED).clicked() || escape {
-                self.removing = false;
-            }
-            return true;
-        }
-        let missing = self.missing();
-        if !missing.is_empty() {
-            let enabled = !self.offline || !self.folder.trim().is_empty();
-            let label = self.chosen.action();
-            let clicked =
-                ui.add_enabled_ui(enabled, |ui| dialog_button(ui, label, 145., true, INK).clicked()).inner;
-            if clicked && let Some(root) = &self.root {
-                let offline = self.offline.then(|| Path::new(&self.folder));
-                if offline.is_some_and(|p| {
-                    !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir)
-                }) {
-                    self.feedback = "Enter an absolute folder path without ..".into();
-                } else {
-                    self.start(installer::add(missing, root, offline));
+    fn details_card(&self, ui: &mut Ui, show_offline_hint: bool) {
+        Frame::NONE
+            .fill(PAPER)
+            .stroke(Stroke::new(1_f32, rgb(0x282a2f)))
+            .corner_radius(3)
+            .inner_margin(Margin::symmetric(11, 9))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 7.;
+                kv_row(ui, "Includes", self.chosen.contents(), false, None);
+                if self.offline && show_offline_hint {
+                    kv_row(
+                        ui,
+                        "Archives",
+                        "Keep compressed. SiFlux checks SHA-256 hashes before use.",
+                        false,
+                        None,
+                    );
                 }
-                ui.ctx().request_repaint();
-                return true;
-            }
-        }
-        let close = dialog_button(ui, "Close", 65., false, MUTED).clicked();
-        if self.can_remove() && dialog_button(ui, "Remove…", 85., false, MUTED).clicked() {
-            self.removing = true;
-            self.feedback.clear();
-        }
-        !close && !escape
+                if let Some(root) = &self.root {
+                    kv_row(ui, "Tool folder", &root.display().to_string(), true, None);
+                }
+                kv_row(
+                    ui,
+                    "Projects",
+                    &self.book,
+                    true,
+                    Some("Use File → Open → Other folder… to copy a project from somewhere else."),
+                );
+            });
+    }
+
+    fn footer_bar(&mut self, ui: &mut Ui) -> bool {
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let removing = self.removing;
+        let top = ui.cursor().top();
+        let mut keep = true;
+        let frame = Frame::NONE
+            .fill(FIELD)
+            .corner_radius(CornerRadius { sw: 3, se: 3, ..Default::default() })
+            .inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 })
+            .show(ui, |ui| {
+                ui.set_width(WIDTH - 28.);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    if !removing && self.can_remove() && danger_ghost_button(ui, "Remove…").clicked() {
+                        self.removing = true;
+                        self.feedback.clear();
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.;
+                        if removing {
+                            if danger_confirm_button(ui, "Remove", 74.).clicked() {
+                                self.removing = false;
+                                self.start(
+                                    self.root
+                                        .as_deref()
+                                        .ok_or("No tool folder".into())
+                                        .and_then(|r| installer::remove(self.chosen, r)),
+                                );
+                                ui.ctx().request_repaint();
+                            } else if quiet_action_button(ui, "Keep", 58., 25., true, false).clicked() || escape {
+                                self.removing = false;
+                            }
+                            return;
+                        }
+                        let missing = self.missing();
+                        if !missing.is_empty() {
+                            let enabled = !self.offline || !self.folder.trim().is_empty();
+                            let label = self.chosen.action();
+                            let w =
+                                (ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size().x
+                                    + 24.)
+                                    .ceil()
+                                    .max(120.);
+                            if quiet_action_button(ui, label, w, 25., enabled, true).clicked()
+                                && let Some(root) = &self.root
+                            {
+                                let offline = self.offline.then(|| Path::new(&self.folder));
+                                if offline.is_some_and(|p| {
+                                    !p.is_absolute()
+                                        || p.components().any(|c| c == std::path::Component::ParentDir)
+                                }) {
+                                    self.feedback = "Enter an absolute folder path without ..".into();
+                                } else {
+                                    self.start(installer::add(missing, root, offline));
+                                }
+                                ui.ctx().request_repaint();
+                                return;
+                            }
+                        }
+                        let close = quiet_action_button(ui, "Close", 58., 25., true, false).clicked();
+                        keep = !close && !escape;
+                    });
+                });
+            });
+        ui.painter().hline(frame.response.rect.x_range(), top + 0.5, Stroke::new(1_f32, rgb(0x2b2d31)));
+        keep
     }
 
     fn start(&mut self, job: Result<Job<Part>>) {
@@ -591,6 +744,157 @@ impl Status {
             Err(e) => self.feedback = format!("Cannot start setup. {e}"),
         }
     }
+}
+
+fn paint_status_dot(p: &Painter, center: Pos2, state: &State) {
+    match state {
+        State::Ready => p.circle_filled(center, 3., GREEN),
+        State::Missing => p.circle_stroke(center, 2.8, Stroke::new(1.3_f32, rgb(0x6e727a))),
+        State::Broken(_) => p.circle_filled(center, 3., AMBER),
+        State::Unusable(_) => p.circle_filled(center, 3., rgb(0x4c4f56)),
+    };
+}
+
+fn amber_card(ui: &mut Ui, message: &str) {
+    Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(0xdf, 0xbf, 0x93, 20))
+        .stroke(Stroke::new(1_f32, Color32::from_rgba_unmultiplied(0xdf, 0xbf, 0x93, 56)))
+        .corner_radius(2)
+        .inner_margin(Margin::symmetric(9, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(Label::new(RichText::new(message).size(11.5).color(AMBER)).wrap());
+        });
+}
+
+fn spec_bar(ui: &mut Ui, download: &str, disk: &str, sources: &[(&str, &str)]) {
+    Frame::NONE
+        .fill(PAPER)
+        .stroke(Stroke::new(1_f32, rgb(0x282a2f)))
+        .corner_radius(3)
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.label(RichText::new("Download").size(11.).color(rgb(0x7c7f86)));
+                ui.label(RichText::new(download).size(11.).color(rgb(0xd6d8dc)));
+                ui.add_space(10.);
+                ui.label(RichText::new("Disk").size(11.).color(rgb(0x7c7f86)));
+                ui.label(RichText::new(disk).size(11.).color(rgb(0xd6d8dc)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    for (index, &(label, url)) in sources.iter().rev().enumerate() {
+                        if index > 0 {
+                            ui.label(RichText::new("&").size(11.).color(rgb(0x7c7f86)));
+                        }
+                        if text_link(ui, label, SIM).on_hover_text(url).clicked() {
+                            ui.ctx().open_url(OpenUrl::new_tab(url));
+                        }
+                    }
+                });
+            });
+        });
+}
+
+fn kv_row(ui: &mut Ui, key: &str, value: &str, selectable: bool, sub: Option<&str>) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        let key_w = 84.;
+        let (k_rect, _) = ui.allocate_exact_size(vec2(key_w, 15.), Sense::hover());
+        text(ui.painter(), k_rect.left_center(), Align2::LEFT_CENTER, key, 11., rgb(0x7c7f86));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.add(Label::new(RichText::new(value).size(11.).color(rgb(0xcfd1d5))).wrap().selectable(selectable));
+            if let Some(sub) = sub {
+                ui.add(Label::new(RichText::new(sub).size(10.5).color(rgb(0x7c7f86))).wrap());
+            }
+        });
+    });
+}
+
+fn text_link(ui: &mut Ui, label: &str, color: Color32) -> Response {
+    let galley = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.), Color32::PLACEHOLDER);
+    let size = galley.size();
+    let (rect, res) = ui.allocate_exact_size(vec2(size.x, 18.), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let hot = res.hovered() || res.has_focus();
+    let fg = if hot { Color32::WHITE } else { color };
+    let p = ui.painter();
+    p.galley(pos2(rect.left(), rect.center().y - size.y / 2.), galley, fg);
+    if hot {
+        let y = rect.center().y + size.y / 2. + 1.;
+        p.hline(rect.x_range(), y, Stroke::new(1_f32, fg));
+    }
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Quiet neutral footer / inline button (primary is slightly brighter, never bright blue).
+fn quiet_action_button(
+    ui: &mut Ui,
+    label: &str,
+    width: f32,
+    height: f32,
+    enabled: bool,
+    primary: bool,
+) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, mut res) = ui.allocate_exact_size(vec2(width, height), sense);
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    if enabled {
+        res = res.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    let hot = enabled && (res.hovered() || res.has_focus());
+    let active = enabled && res.is_pointer_button_down_on();
+    let (fill, stroke, fg) = if !enabled {
+        (rgb(0x1b1d20), Stroke::new(1_f32, rgb(0x2b2d32)), rgb(0x5d6068))
+    } else if primary {
+        if active {
+            (rgb(0x2d3036), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+        } else if hot {
+            (rgb(0x33363c), Stroke::new(1_f32, rgb(0x5a5d64)), Color32::WHITE)
+        } else {
+            (rgb(0x282a2f), Stroke::new(1_f32, rgb(0x45474c)), INK)
+        }
+    } else if active {
+        (rgb(0x26282d), Stroke::new(1_f32, rgb(0x4a4c52)), INK)
+    } else if hot {
+        (rgb(0x27292e), Stroke::new(1_f32, rgb(0x45474d)), INK)
+    } else {
+        (rgb(0x1d1f23), Stroke::new(1_f32, rgb(0x2e3035)), rgb(0x9b9fa6))
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, fg);
+    res
+}
+
+fn danger_ghost_button(ui: &mut Ui, label: &str) -> Response {
+    let w = (ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), MUTED).size().x + 20.).ceil();
+    let (rect, res) = ui.allocate_exact_size(vec2(w, 25.), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let hot = res.hovered() || res.has_focus();
+    let p = ui.painter();
+    if hot {
+        p.rect(rect, 2., rgb(0x321f23), Stroke::new(1_f32, rgb(0x62353c)), StrokeKind::Inside);
+    }
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, if hot { rgb(0xf0b4b6) } else { rgb(0x9b9fa6) });
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn danger_confirm_button(ui: &mut Ui, label: &str, width: f32) -> Response {
+    let (rect, res) = ui.allocate_exact_size(vec2(width, 25.), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    let hot = res.hovered() || res.has_focus();
+    let (fill, stroke, fg) = if hot {
+        (rgb(0x4a272d), Stroke::new(1_f32, rgb(0xc9525a)), Color32::WHITE)
+    } else {
+        (rgb(0x3a2024), Stroke::new(1_f32, rgb(0x6c353d)), rgb(0xf0b4b6))
+    };
+    let p = ui.painter();
+    p.rect(rect, 2., fill, stroke, StrokeKind::Inside);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, fg);
+    res.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 #[cfg(test)]

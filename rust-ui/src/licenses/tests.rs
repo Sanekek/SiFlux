@@ -77,6 +77,11 @@ fn about_leads_to_the_licenses() {
     frame(&mut app, &ctx, vec![Event::Text(" zzz".into())]);
     assert!(dialog_labels(&mut app, &ctx).contains("Nothing found."));
     frame(&mut app, &ctx, vec![key(Key::ArrowDown, Modifiers::NONE)]);
-    dialog_click(&mut app, &ctx, "Close");
+    // First × clears the search; second × closes the window.
+    dialog_click(&mut app, &ctx, "×");
+    assert!(dialog_labels(&mut app, &ctx).contains("GNU GENERAL PUBLIC LICENSE"));
+    dialog_click(&mut app, &ctx, "Copy");
+    assert!(dialog_labels(&mut app, &ctx).contains("Copied"));
+    dialog_click(&mut app, &ctx, "×");
     assert!(app.dialog.is_none());
 }

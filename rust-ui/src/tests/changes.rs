@@ -37,7 +37,7 @@ fn resistor(id: &str, ohms: &str) -> Value {
 
 /// As after a build that the user approved.
 fn trust(app: &mut App) {
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     assert!(app.trusts());
 }

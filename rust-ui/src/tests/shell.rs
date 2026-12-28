@@ -161,6 +161,7 @@ fn the_side_panel_changes_only_when_asked() {
 fn desktop_controls_change_views_and_require_approval() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
+    app.replace(Project::new("Sketch"), false).unwrap();
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(90., 148.));
     assert_eq!(app.active, "AGENTS.md");

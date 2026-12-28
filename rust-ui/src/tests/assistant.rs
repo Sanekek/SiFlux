@@ -274,7 +274,7 @@ fn mcp_clients_need_access_and_every_change_can_be_undone() {
     app.dialog = None;
     assert_eq!(app.project, base);
     // A change is there at once, unsaved and marked. Its answer has the revision for the next one.
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     let first = answer(call(&mut app, 1, "change_project", change(&revision, "void setup(){}\nvoid loop(){}\n")));
     assert!(app.project.files[&main].starts_with("void setup(){}") && app.dirty() && app.trusts());

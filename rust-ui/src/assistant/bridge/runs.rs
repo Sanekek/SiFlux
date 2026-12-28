@@ -240,7 +240,7 @@ impl App {
                 call.fail(e.to_string());
                 continue;
             }
-            let trusted = self.trusts();
+            let trusted = self.trusted_record();
             if !trusted && self.bridge.runs.refused.contains(&wish.connection) {
                 call.fail(DECLINED);
                 continue;
@@ -323,7 +323,7 @@ impl App {
         let Some(wish) = self.bridge.runs.upload() else { return };
         let asker = Asker::App(wish.connection);
         let started = match self.upload_need() {
-            _ if !self.trusts() => Err(CHANGED.into()),
+            _ if !self.trusted_record() => Err(DECLINED.into()),
             Need::Simulation => self.start_app_run(ctx, true, runs::LENGTH),
             Need::Build => self.start_app_run(ctx, false, runs::LENGTH),
             Need::CircuitCheck => {
@@ -522,9 +522,13 @@ impl App {
         if !limits_files() || !snapshot.warnings.is_empty() {
             // There is more to read than fits into the bar.
             self.bridge.runs.window = true;
-            return self.approve_build(ctx, crate::project::Snapshot { after: After::ExternalApp, ..snapshot });
+            self.dialog = Some(crate::Dialog::Build(
+                crate::project::Snapshot { after: After::ExternalApp, ..snapshot },
+                None,
+            ));
+            return;
         }
-        if let Err(e) = self.book.trust(&self.project, self.board()) {
+        if let Err(e) = self.book.trust(&self.project) {
             self.notice = format!("Could not save trust. {e}");
             return;
         }

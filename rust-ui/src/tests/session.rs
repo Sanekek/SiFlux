@@ -144,20 +144,24 @@ fn a_project_that_is_gone_does_not_stop_the_start() {
 
 #[test]
 fn trust_lasts_while_only_the_user_edits() {
-    let (fixture, mut app, ctx, dir) = saved();
-    assert!(!app.trusts());
-    app.book.trust(&app.project, named("uno")).unwrap();
+    let (fixture, app, ctx, dir) = saved();
+    assert!(app.trusts(), "created and saved in SiFlux");
+    app.book.forget_trust("Traffic").unwrap();
+    drop(app);
+    let mut app = fixture.app();
+    assert!(!app.trusts(), "reopened without a trust record");
+    app.book.trust(&app.project).unwrap();
     app.keep_trust();
-    // Typing, new files, other names and saving.
+    // Typing, new files, other names, switching boards and saving.
     type_at_end(&mut app, "// one");
     app.dialog = Some(Dialog::rename_file("extra.h"));
     if let Some(Dialog::FileName { name, .. }) = &mut app.dialog {
         name.text = "other.h".into();
     }
     dialog_click(&mut app, &ctx, "Rename");
-    assert!(app.trusts() && !app.book.trusted(&app.project, named("uno")));
+    assert!(app.trusts() && !app.book.trusted(&app.project));
     app.select_board(named("mega2560")).unwrap();
-    assert!(!app.trusts(), "another board");
+    assert!(app.trusts(), "switching boards keeps trust");
     app.select_board(named("uno")).unwrap();
     app.save(None).unwrap();
     app.save(Some("Second")).unwrap();
@@ -176,7 +180,7 @@ fn trust_lasts_while_only_the_user_edits() {
     app.keep_trust();
     assert!(!app.trusts(), "nothing to keep");
     // The user looked at it again.
-    app.book.trust(&app.project, named("uno")).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.keep_trust();
     type_at_end(&mut app, "// three");
     assert!(app.trusts());
@@ -190,9 +194,85 @@ fn trust_lasts_while_only_the_user_edits() {
 }
 
 #[test]
+fn projects_created_in_siflux_and_clean_libraries_need_no_trust_prompt() {
+    let (fixture, mut app, ctx) = desktop();
+    // Brand-new sketch created at startup or via File -> New is trusted automatically.
+    assert!(app.trusts());
+    app.new_project("Circuit");
+    assert!(app.trusts());
+    app.select_board(named("mega2560")).unwrap();
+    assert!(app.trusts());
+
+    // Adding, editing and removing a clean library in SiFlux keeps trust.
+    let clean_files = std::collections::BTreeMap::from([
+        ("library.properties".to_owned(), "name=Clean\nversion=1.0.0\n".to_owned()),
+        ("src/Clean.h".to_owned(), "#pragma once\nint ok = 1;\n".to_owned()),
+    ]);
+    let clean = crate::libraries::imported("Clean", clean_files, 0).unwrap();
+    app.install_library(clean).unwrap();
+    assert!(app.trusts(), "clean library added in SiFlux keeps trust");
+    assert!(app.copy_library("Clean"));
+    assert!(app.trusts(), "making a library editable keeps trust");
+    app.remove_library("Clean");
+    assert!(app.trusts(), "removing a library keeps trust");
+
+    // Adding a library with suspicious include-path warnings DOES require review.
+    let risky_files = std::collections::BTreeMap::from([
+        ("library.properties".to_owned(), "name=Risky\nversion=1.0.0\n".to_owned()),
+        ("src/Risky.h".to_owned(), "#include \"/etc/passwd\"\n".to_owned()),
+    ]);
+    let risky = crate::libraries::imported("Risky", risky_files, 0).unwrap();
+    app.install_library(risky).unwrap();
+    assert!(!app.trusts(), "unreviewed library include warning asks for trust");
+    fixture.install_tools();
+    app.ask_build(&ctx, false);
+    assert!(matches!(app.dialog, Some(Dialog::Build(..))));
+    let labels = dialog_labels(&mut app, &ctx);
+    assert!(
+        labels.contains("Review library includes before trusting") && labels.contains("/etc/passwd"),
+        "{labels}"
+    );
+    // Once explicitly trusted, subsequent user edits to the sketch keep trust.
+    app.dialog = None;
+    app.book.trust(&app.project).unwrap();
+    app.vouch();
+    assert!(app.trusts());
+    type_at_end(&mut app, "// safe edit");
+    assert!(app.trusts());
+
+    // Saving a project created in SiFlux remembers trust across restarts, until changed externally.
+    app.remove_library("Risky");
+    app.save(Some("OwnProject")).unwrap();
+    drop(app);
+    let mut app = fixture.app();
+    assert!(app.trusts(), "saved own project stays trusted on reopen");
+    let main = fixture.root().join("OwnProject").join("OwnProject.ino");
+    fs::write(&main, "// changed outside\n").unwrap();
+    app.look_at_disk(None);
+    assert!(!app.trusts(), "external edit on disk revokes trust");
+
+    // Project -> Forget project trust also clears trust on a project created in SiFlux.
+    app.new_project("Sketch");
+    assert!(app.trusts());
+    frame(&mut app, &ctx, vec![]);
+    let pos = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find_map(|(text, rect, clip)| (text == "Project" && clip.contains_rect(rect)).then(|| rect.center()))
+        .expect("Project menu");
+    click(&mut app, &ctx, pos);
+    frame(&mut app, &ctx, vec![]);
+    let pos = text_shapes(frame(&mut app, &ctx, vec![]))
+        .find_map(|(text, rect, _)| (text == "Forget project trust").then(|| rect.center()))
+        .expect("Forget project trust item");
+    click(&mut app, &ctx, pos);
+    frame(&mut app, &ctx, vec![]);
+    assert!(!app.trusts(), "Forget project trust revokes in-memory trust too");
+}
+
+#[test]
 fn edits_of_an_assistant_keep_trust() {
     let (_fixture, mut app, ctx) = desktop();
-    app.book.trust(&app.project, named("uno")).unwrap();
+    app.replace(Project::new("Sketch"), false).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     let main = app.active.clone();
     let mut reply = answer();
@@ -200,12 +280,12 @@ fn edits_of_an_assistant_keep_trust() {
     frame(&mut app, &ctx, vec![]);
     app.receive_agent(&reply.to_string()).unwrap();
     frame(&mut app, &ctx, vec![]);
-    assert!(app.trusts() && !app.book.trusted(&app.project, named("uno")));
+    assert!(app.trusts() && !app.book.trusted(&app.project));
     app.keep_trust();
-    assert!(app.book.trusted(&app.project, named("uno")), "it is remembered with the next build");
-    // Another board is another decision.
+    assert!(app.book.trusted(&app.project), "it is remembered with the next build");
+    // Switching boards keeps trust.
     app.select_board(named("mega2560")).unwrap();
-    assert!(!app.trusts());
+    assert!(app.trusts());
     app.select_board(named("uno")).unwrap();
     // An assistant can't get around the question about a project that is not trusted.
     app.book.forget_trust(&app.project.name).unwrap();

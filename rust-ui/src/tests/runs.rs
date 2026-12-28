@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 pub(super) fn trusted() -> (Fixture, App, Context) {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     (fixture, app, ctx)
 }
@@ -146,6 +146,7 @@ fn a_reply_without_a_request_ends_the_loop() {
 fn nothing_starts_without_trust_auto_or_tools() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
+    app.replace(Project::new("Sketch"), false).unwrap();
     let ask = |app: &mut App, text: &str| {
         app.agent.scripted = Some(change(app, text, "build").to_string());
         app.send_agent("Blink", ctx.clone()).unwrap();
@@ -154,7 +155,7 @@ fn nothing_starts_without_trust_auto_or_tools() {
         shown(app, &ctx)
     };
     let text = ask(&mut app, "// one\n");
-    assert!(text.contains("Trust Untitled on") && text.contains("by itself"), "{text}");
+    assert!(text.contains("Trust Untitled?") && text.contains("by itself"), "{text}");
     assert!(text.contains(crate::assistant::runs::reach().0), "{text}");
     dialog_click(&mut app, &ctx, "Skip");
     assert!(app.agent.build.is_none() && !app.trusts());
@@ -237,6 +238,7 @@ pub(super) fn error(reply: &Receiver<Value>) -> String {
 fn external_apps_build_once_the_user_trusts_the_project() {
     let (fixture, mut app, ctx) = desktop();
     fixture.install_tools();
+    app.replace(Project::new("Sketch"), false).unwrap();
     app.bridge.approved = vec![1, 2];
     let revised = revision(&mut app, 1);
     let run = |app: &mut App, connection, arguments: Value| {
@@ -365,7 +367,7 @@ fn an_app_sees_what_the_circuit_does() {
         void loop() { Serial.println(\"tick\"); delay(500); }\n";
     project.files.insert(project.main(), sketch.into());
     app.replace(project, false).unwrap();
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.vouch();
     app.bridge.approved = vec![1];
     let revised = revision(&mut app, 1);

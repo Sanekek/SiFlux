@@ -405,8 +405,9 @@ fn another_board_does_not_stop_an_undo() {
 #[test]
 fn settings_need_a_new_build_but_no_new_trust() {
     let (_fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Sketch"), false).unwrap();
     app.select_board(named("esp32s3")).unwrap();
-    app.book.trust(&app.project, app.board()).unwrap();
+    app.book.trust(&app.project).unwrap();
     app.monitor.pretend_result(&app.project, app.board(), json!({"compiler_output":""}));
     assert!(app.trusts() && !app.stale());
     app.select_board(named(BIG)).unwrap();
@@ -422,7 +423,7 @@ fn settings_need_a_new_build_but_no_new_trust() {
         app.dialog = None;
     }
     app.select_board(named("esp32c3")).unwrap();
-    assert!(!app.trusts());
+    assert!(app.trusts(), "switching boards keeps trust");
 }
 
 #[test]

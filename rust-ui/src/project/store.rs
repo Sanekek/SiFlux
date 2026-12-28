@@ -840,25 +840,24 @@ impl Book {
         Ok(self.0.join(format!(".rust-trust-{name}")))
     }
 
-    /// Of everything that a build uses. Settings of a board only pick among what SiFlux knows, so they need no
-    /// new trust.
-    fn fingerprint(project: &Project, board: Board) -> Result<String> {
+    /// Of everything that a build uses. Switching boards or changing board settings needs no new trust.
+    fn fingerprint(project: &Project) -> Result<String> {
         let files: Vec<_> = project.firmware().collect();
         let parts = (&project.name, files, &project.graph, &project.libraries);
-        let bytes = serde_json::to_vec(&("local-build-v2", board.id, parts))?;
+        let bytes = serde_json::to_vec(&("local-build-v3", parts))?;
         let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
         Ok(serde_json::to_string(hash.as_ref())?)
     }
 
-    pub fn trusted(&self, project: &Project, board: Board) -> bool {
+    pub fn trusted(&self, project: &Project) -> bool {
         self.trust_path(&project.name)
             .and_then(|path| read(&path, 128))
-            .is_ok_and(|saved| Self::fingerprint(project, board).is_ok_and(|current| current == saved))
+            .is_ok_and(|saved| Self::fingerprint(project).is_ok_and(|current| current == saved))
     }
 
-    pub fn trust(&self, project: &Project, board: Board) -> Result<()> {
+    pub fn trust(&self, project: &Project) -> Result<()> {
         let path = self.trust_path(&project.name)?;
-        self.replace_record(".rust-trust-new.tmp", &path, Self::fingerprint(project, board)?.as_bytes())
+        self.replace_record(".rust-trust-new.tmp", &path, Self::fingerprint(project)?.as_bytes())
     }
 
     pub fn forget_trust(&self, name: &str) -> Result<()> {

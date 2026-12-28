@@ -37,6 +37,8 @@ pub struct Pane {
     collapsed: bool,
     /// Bumped on every project edit so cached comparisons know to rebuild.
     pub revision: u64,
+    /// Cached `(revision, has_library_warnings)` so per-frame trust checks do not rescan libraries.
+    pub(crate) warnings_cache: std::cell::Cell<Option<(u64, bool)>>,
     pub(crate) compare: Option<compare::View>,
     /// Comparison tabs showing whole files instead of changes with context.
     pub(super) whole: BTreeSet<String>,
@@ -196,7 +198,7 @@ impl App {
         self.project = next;
         self.libraries.collapsed = false;
         self.libraries.expanded.insert(dir);
-        self.edited();
+        self.edited_here();
         if restored && added.len() == 1 {
             self.notice = format!("Restored the original of {label}");
             return Ok(());
@@ -245,7 +247,7 @@ impl App {
         let Some(library) = self.project.library_mut(dir) else { return false };
         let copied = library.make_editable();
         if matches!(copied, Ok(true)) {
-            self.edited();
+            self.edited_here();
         }
         copied.unwrap_or_else(|e| {
             self.notice = e.to_string();
@@ -258,7 +260,7 @@ impl App {
         match library.revert_file(path) {
             Ok(()) => {
                 self.notice = format!("Reverted {path} to the original");
-                self.edited();
+                self.edited_here();
             }
             Err(e) => self.notice = e.to_string(),
         }
@@ -529,7 +531,7 @@ impl App {
         match library.revert_all() {
             Ok(()) => {
                 self.notice = format!("{} restored to the original", library.label());
-                self.edited();
+                self.edited_here();
             }
             Err(e) => self.notice = e.to_string(),
         }

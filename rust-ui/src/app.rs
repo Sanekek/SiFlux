@@ -262,6 +262,7 @@ impl App {
         self.monitor = monitor;
     }
     pub fn edited(&mut self) {
+        self.own = false;
         self.libraries.revision += 1;
         self.draft_due = Some(Instant::now() + Duration::from_millis(700));
     }

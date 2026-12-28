@@ -234,7 +234,7 @@ impl App {
             let all = self.app_uploads_allowed();
             let mut detail = text::LayoutJob::default();
             if self.bridge.allowed(*connection) {
-                part(&mut detail, if self.trusts() { "Edits, builds" } else { "Edits" }, MUTED);
+                part(&mut detail, if self.trusted_record() { "Edits, builds" } else { "Edits" }, MUTED);
                 if held || all {
                     part(&mut detail, ", ", MUTED);
                     part(&mut detail, "uploads", theme::TEAL);

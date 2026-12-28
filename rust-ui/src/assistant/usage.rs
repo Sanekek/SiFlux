@@ -925,6 +925,9 @@ impl Usage {
                                 Provider::OpenRouter => {
                                     "Add your OpenRouter API key to view credit limits and spend.".to_owned()
                                 }
+                                Provider::Copilot => {
+                                    "GitHub Copilot CLI does not expose account usage non-interactively. Run `copilot` and use `/usage` in a terminal, or check GitHub billing.".to_owned()
+                                }
                                 _ => format!(
                                     "Standard {} API keys do not expose account usage. Check your provider dashboard for billing and limits.",
                                     provider.label()

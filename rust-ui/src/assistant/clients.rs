@@ -4,6 +4,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 pub mod opencode;
 pub mod sandbox;
 
@@ -179,5 +180,15 @@ mod tests {
         let error =
             opencode::request("Say ok", "siflux-missing/none", false, &stop, &|_| {}).unwrap_err().to_string();
         assert!(!error.contains("Cannot start"), "{error}");
+        if copilot::installed() {
+            sandbox::workspace(|work| {
+                check_version(&mut copilot::command(work)?, "GitHub Copilot", [1, 0, 129], &stop)
+            })
+            .unwrap();
+            if let Err(error) = copilot::models(&stop) {
+                let text = error.to_string();
+                assert!(!text.contains("Cannot start") && !text.contains("SiFlux requires"), "{text}");
+            }
+        }
     }
 }

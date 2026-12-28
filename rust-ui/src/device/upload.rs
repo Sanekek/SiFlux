@@ -3,7 +3,10 @@
 use crate::{
     App, Dialog, Result,
     assistant::uploads::{Asker, Sent},
-    device::ports::{HeaderIcon, Ports, action_button, friendly_bridge, modal_header, serial_hint, target_card},
+    device::ports::{
+        HeaderIcon, MODAL_WIDTH, PickerResult, Ports, action_button, friendly_bridge, identity_hint, modal_footer,
+        modal_header, serial_hint, target_card,
+    },
     project::{After, Snapshot},
     theme::{INK, MUTED, PAPER, SEP, TEAL, rgb},
 };
@@ -663,7 +666,13 @@ struct ConfirmTarget<'a> {
     manifest: &'a serde_json::Value,
 }
 
-fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, details: &mut bool) -> Choice {
+fn confirmation(
+    ui: &mut Ui,
+    width: f32,
+    target: &ConfirmTarget<'_>,
+    checked: &mut bool,
+    details: &mut bool,
+) -> Choice {
     let ConfirmTarget { sketch, board, port, location, reconnects, manifest } = *target;
     let regions = manifest["regions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let esp = manifest["chip_id"].is_u64();
@@ -675,98 +684,107 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
         format!("{end} bytes · No chip erase")
     };
 
-    let mut rows = vec![
-        ("Sketch", format!("{sketch} · {size_summary}"), true),
-        ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
-    ];
-    rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
-    target_card(ui, &rows);
+    Frame::NONE.inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
+        ui.set_width(width - 32.);
+        ui.spacing_mut().item_spacing = vec2(8., 10.);
+        let mut rows = vec![
+            ("Sketch", format!("{sketch} · {size_summary}"), true),
+            ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
+        ];
+        rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
+        target_card(ui, &rows);
 
-    let restart = if reconnects { "board, which may reconnect once on this USB port" } else { "board" };
-    let replaces = format!(
-        "Replaces the sketch on {} and restarts the {restart}. Close other serial tools first.",
-        board.label()
-    );
-    for note in std::iter::once(replaces.as_str()).chain(serial_hint(board, port)) {
-        ui.label(RichText::new(note).color(MUTED).size(12.));
-    }
-
-    let toggle_label = format!(
-        "Firmware & USB details ({mcu}, SHA-256{})",
-        if esp { format!(", {} regions", regions.len()) } else { String::new() }
-    );
-    let toggle = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.;
-        let (place, arrow) = ui.allocate_exact_size(vec2(9., 18.), Sense::click());
-        crate::theme::paint_fold(ui.painter(), place.center(), *details, MUTED);
-        let label = Button::new(RichText::new(toggle_label).color(MUTED).size(11.5)).frame(false);
-        arrow.union(ui.add(label)).on_hover_cursor(CursorIcon::PointingHand)
-    });
-    if toggle.inner.clicked() {
-        *details = !*details;
-    }
-
-    if *details {
-        Frame::NONE.fill(PAPER).stroke(SEP).corner_radius(3).inner_margin(Margin::symmetric(10, 8)).show(
-            ui,
-            |ui| {
-                ui.set_width(ui.available_width());
-                ScrollArea::vertical().max_height(150.).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.;
-                    ui.label(
-                        RichText::new(format!(
-                            "USB: {:04x}:{:04x} · {} · Serial: {}",
-                            port.vendor,
-                            port.product,
-                            port.driver.as_deref().unwrap_or("Unknown"),
-                            port.serial.as_deref().unwrap_or("Unavailable")
-                        ))
-                        .color(MUTED)
-                        .size(11.),
-                    );
-                    if esp {
-                        for region in regions {
-                            let role = region["role"].as_str().unwrap_or("region");
-                            let start = region["bytes_half_open"][0].as_u64().unwrap_or(0);
-                            let end = region["bytes_half_open"][1].as_u64().unwrap_or(0);
-                            let len = end.saturating_sub(start);
-                            ui.label(
-                                RichText::new(format!("{role} · 0x{start:x} · {len} bytes")).color(INK).size(11.),
-                            );
-                            ui.add(
-                                Label::new(
-                                    RichText::new(region["sha256"].as_str().unwrap_or_default())
-                                        .monospace()
-                                        .color(MUTED)
-                                        .size(10.5),
-                                )
-                                .wrap(),
-                            );
-                        }
-                    } else {
-                        let region = regions.first().unwrap_or(&serde_json::Value::Null);
-                        for (name, hash) in
-                            [("Flash SHA-256", &region["sha256"]), ("HEX SHA-256", &manifest["hex_sha256"])]
-                        {
-                            // Only the programs for AVR boards come from a HEX file.
-                            let Some(hash) = hash.as_str() else { continue };
-                            ui.label(RichText::new(name).color(INK).size(11.));
-                            ui.add(Label::new(RichText::new(hash).monospace().color(MUTED).size(10.5)).wrap());
-                        }
-                    }
-                });
-            },
+        let restart = if reconnects { "board, which may reconnect once on this USB port" } else { "board" };
+        let replaces = format!(
+            "Replaces the sketch on {} and restarts the {restart}. Close other serial tools first.",
+            board.label()
         );
-    }
+        for note in std::iter::once(replaces.as_str()).chain(serial_hint(board, port)) {
+            ui.add(Label::new(RichText::new(note).color(MUTED).size(11.5)).wrap());
+        }
 
-    ui.checkbox(checked, "Confirmed board, USB port and wiring");
-    ui.add_space(4.);
-    ui.horizontal(|ui| {
-        let cancel = action_button(ui, "Cancel", false, true).clicked();
+        let toggle_label = format!(
+            "Firmware & USB details ({mcu}, SHA-256{})",
+            if esp { format!(", {} regions", regions.len()) } else { String::new() }
+        );
+        let toggle = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            let (place, arrow) = ui.allocate_exact_size(vec2(9., 18.), Sense::click());
+            crate::theme::paint_fold(ui.painter(), place.center(), *details, MUTED);
+            let label = Button::new(RichText::new(toggle_label).color(MUTED).size(11.5)).frame(false);
+            arrow.union(ui.add(label)).on_hover_cursor(CursorIcon::PointingHand)
+        });
+        if toggle.inner.clicked() {
+            *details = !*details;
+        }
+
+        if *details {
+            Frame::new().fill(PAPER).stroke(SEP).corner_radius(3).inner_margin(Margin::symmetric(10, 8)).show(
+                ui,
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 4.;
+                        ui.label(
+                            RichText::new(format!(
+                                "USB: {:04x}:{:04x} · {} · Serial: {}",
+                                port.vendor,
+                                port.product,
+                                port.driver.as_deref().unwrap_or("Unknown"),
+                                port.serial.as_deref().unwrap_or("Unavailable")
+                            ))
+                            .color(MUTED)
+                            .size(11.),
+                        );
+                        if esp {
+                            for region in regions {
+                                let role = region["role"].as_str().unwrap_or("region");
+                                let start = region["bytes_half_open"][0].as_u64().unwrap_or(0);
+                                let end = region["bytes_half_open"][1].as_u64().unwrap_or(0);
+                                let len = end.saturating_sub(start);
+                                ui.label(
+                                    RichText::new(format!("{role} · 0x{start:x} · {len} bytes"))
+                                        .color(INK)
+                                        .size(11.),
+                                );
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(region["sha256"].as_str().unwrap_or_default())
+                                            .monospace()
+                                            .color(MUTED)
+                                            .size(10.5),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        } else {
+                            let region = regions.first().unwrap_or(&serde_json::Value::Null);
+                            for (name, hash) in
+                                [("Flash SHA-256", &region["sha256"]), ("HEX SHA-256", &manifest["hex_sha256"])]
+                            {
+                                // Only the programs for AVR boards come from a HEX file.
+                                let Some(hash) = hash.as_str() else { continue };
+                                ui.label(RichText::new(name).color(INK).size(11.));
+                                ui.add(Label::new(RichText::new(hash).monospace().color(MUTED).size(10.5)).wrap());
+                            }
+                        }
+                    });
+                },
+            );
+        }
+
+        ui.checkbox(checked, "Confirmed board, USB port and wiring");
+    });
+
+    modal_footer(ui, width, |ui| {
         let back = action_button(ui, "Change port", false, true).clicked();
-        let approve = ui
+        let (cancel, approve) = ui
             .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                action_button(ui, "Upload", true, *checked).clicked()
+                ui.spacing_mut().item_spacing.x = 8.;
+                let approve = action_button(ui, "Upload", true, *checked).clicked();
+                let cancel = action_button(ui, "Cancel", false, true).clicked();
+                (cancel, approve)
             })
             .inner;
         if cancel {
@@ -779,7 +797,6 @@ fn confirmation(ui: &mut Ui, target: &ConfirmTarget<'_>, checked: &mut bool, det
             Choice::Wait
         }
     })
-    .inner
 }
 
 /// For a board that may still wait in upload mode.
@@ -817,110 +834,101 @@ impl Flow {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
+        if let Self::Pick(ports, asked) = self {
+            let sketch = app.project.main();
+            return match ports.show_picker(
+                ui,
+                "Upload sketch",
+                Some(&sketch),
+                HeaderIcon::Upload,
+                "Continue",
+                app.selected_port.as_ref(),
+                identity_hint,
+            ) {
+                PickerResult::Keep => true,
+                PickerResult::Cancel => false,
+                PickerResult::Picked(port) => {
+                    app.selected_port = Some(port);
+                    app.on_board = true;
+                    match *asked {
+                        Some((asker, keep)) => {
+                            if let Err(e) = app.begin_upload(ui.ctx(), asker, keep, None) {
+                                match asker {
+                                    Asker::Chat => app.agent.status = e.to_string(),
+                                    Asker::App(_) => app.notice = e.to_string(),
+                                }
+                            }
+                        }
+                        None => app.continue_upload_with_port(ui.ctx()),
+                    }
+                    false
+                }
+            };
+        }
+
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        let width = 508.;
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(8., 0.);
+        ui.set_width(MODAL_WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         let (title, icon) = match self {
             Self::Confirm { .. } => (format!("Upload to {}", app.board_name()), HeaderIcon::Upload),
             Self::Finished(Outcome::Uncertain(_)) => ("Flash state uncertain".into(), HeaderIcon::Warning),
             _ => ("Upload sketch".into(), HeaderIcon::Upload),
         };
-        modal_header(ui, width, &title, Some(&app.project.main()), icon);
+        let (_, closed) = modal_header(ui, MODAL_WIDTH, &title, Some(&app.project.main()), icon, true);
 
-        Frame::NONE
-            .inner_margin(Margin::symmetric(16, 14))
-            .show(ui, |ui| {
-                ui.set_width(width - 32.);
-                ui.spacing_mut().item_spacing = vec2(8., 10.);
-                match self {
-                    Self::Finished(outcome) => {
-                        let (color, text) = outcome_text(outcome);
-                        ui.colored_label(color, text);
-                        return ui
-                            .horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    !escape && !action_button(ui, "Close", true, true).clicked()
-                                })
-                                .inner
-                            })
-                            .inner;
-                    }
-                    Self::Pick(ports, asked) => {
-                        if escape {
+        match self {
+            Self::Finished(outcome) => {
+                let (color, text) = outcome_text(outcome);
+                Frame::NONE.inner_margin(Margin::symmetric(16, 15)).show(ui, |ui| {
+                    ui.set_width(MODAL_WIDTH - 32.);
+                    ui.add(Label::new(RichText::new(text).color(color).size(12.)).wrap());
+                });
+                let close = modal_footer(ui, MODAL_WIDTH, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        action_button(ui, "Close", true, true).clicked()
+                    })
+                    .inner
+                });
+                return !closed && !escape && !close;
+            }
+            Self::Confirm { review, checked, details } => {
+                if app.stale() || app.monitor.source.is_none() {
+                    app.notice = "Project or board changed. Start a new upload.".into();
+                    return false;
+                }
+                let Some(firmware) = app.monitor.firmware.clone() else {
+                    self.finish(app, Outcome::NotStarted("No validated application image.".into()));
+                    return true;
+                };
+                if closed || escape {
+                    return false;
+                }
+                let (port, location, manifest) = review.target();
+                let sketch = app.project.main();
+                let target = ConfirmTarget {
+                    sketch: &sketch,
+                    board: review.board(),
+                    port,
+                    location,
+                    reconnects: review.may_reconnect(),
+                    manifest,
+                };
+                match confirmation(ui, MODAL_WIDTH, &target, checked, details) {
+                    Choice::Wait => return true,
+                    Choice::Cancel => return false,
+                    Choice::Back => *self = Self::Pick(Ports::load(ui.ctx()), None),
+                    Choice::Approve => {
+                        if let Self::Confirm { review, checked: true, .. } = self.take() {
+                            app.start_upload_job(ui.ctx(), *review, firmware);
                             return false;
-                        }
-                        ui.strong("Choose a USB serial port");
-                        let selected = ports.list_with(ui, "Select");
-                        let cancelled = ui
-                            .horizontal(|ui| {
-                                ports.refresh(ui);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    action_button(ui, "Cancel", false, true).clicked()
-                                })
-                                .inner
-                            })
-                            .inner;
-                        if cancelled {
-                            return false;
-                        }
-                        if let Some(port) = selected {
-                            app.selected_port = Some(port);
-                            app.on_board = true;
-                            match *asked {
-                                Some((asker, keep)) => {
-                                    if let Err(e) = app.begin_upload(ui.ctx(), asker, keep, None) {
-                                        match asker {
-                                            Asker::Chat => app.agent.status = e.to_string(),
-                                            Asker::App(_) => app.notice = e.to_string(),
-                                        }
-                                    }
-                                }
-                                None => app.continue_upload_with_port(ui.ctx()),
-                            }
-                            return false;
-                        }
-                        return true;
-                    }
-                    Self::Confirm { review, checked, details } => {
-                        if app.stale() || app.monitor.source.is_none() {
-                            app.notice = "Project or board changed. Start a new upload.".into();
-                            return false;
-                        }
-                        let Some(firmware) = app.monitor.firmware.clone() else {
-                            self.finish(app, Outcome::NotStarted("No validated application image.".into()));
-                            return true;
-                        };
-                        if escape {
-                            return false;
-                        }
-                        let (port, location, manifest) = review.target();
-                        let sketch = app.project.main();
-                        let target = ConfirmTarget {
-                            sketch: &sketch,
-                            board: review.board(),
-                            port,
-                            location,
-                            reconnects: review.may_reconnect(),
-                            manifest,
-                        };
-                        match confirmation(ui, &target, checked, details) {
-                            Choice::Wait => return true,
-                            Choice::Cancel => return false,
-                            Choice::Back => *self = Self::Pick(Ports::load(ui.ctx()), None),
-                            Choice::Approve => {
-                                if let Self::Confirm { review, checked: true, .. } = self.take() {
-                                    app.start_upload_job(ui.ctx(), *review, firmware);
-                                    return false;
-                                }
-                            }
                         }
                     }
                 }
-                ui.ctx().request_repaint();
-                true
-            })
-            .inner
+            }
+            Self::Pick(..) => unreachable!("handled above"),
+        }
+        ui.ctx().request_repaint();
+        true
     }
 }
 
@@ -975,9 +983,15 @@ mod tests {
         for skipped in [0, 1] {
             let ctx = Context::default();
             theme::setup(&ctx);
-            let mut ports = Ports::Ready(Ok(Inventory { ports: vec![port()], skipped, truncated: false }));
+            let mut ports = Ports::from_scan(Ok(Inventory { ports: vec![port()], skipped, truncated: false }));
             let mut selected = None;
-            let mut draw = |ui: &mut Ui| selected = ports.list_with(ui, "Select");
+            let mut draw = |ui: &mut Ui| {
+                if let PickerResult::Picked(p) =
+                    ports.show_picker(ui, "Upload sketch", None, HeaderIcon::Upload, "Select", None, |_| {})
+                {
+                    selected = Some(p);
+                }
+            };
             frame(&ctx, None, &mut draw);
             let labels = frame(&ctx, None, &mut draw);
             let pos = labels.iter().find(|(text, _)| text == "Select").unwrap().1.center();
@@ -1006,7 +1020,7 @@ mod tests {
                 manifest: &manifest,
             };
             let labels = frame(&ctx, click, |ui| {
-                choice = confirmation(ui, &target, &mut checked, &mut details);
+                choice = confirmation(ui, MODAL_WIDTH, &target, &mut checked, &mut details);
             });
             (choice, labels)
         };
@@ -1098,7 +1112,7 @@ mod tests {
             manifest: &manifest,
         };
         let labels = frame(&ctx, None, |ui| {
-            let _ = confirmation(ui, &target, &mut checked, &mut details);
+            let _ = confirmation(ui, MODAL_WIDTH, &target, &mut checked, &mut details);
         });
         for expected in [
             "ttyUSB0",
@@ -1134,7 +1148,7 @@ mod tests {
             manifest: &manifest,
         };
         let labels = frame(&ctx, None, |ui| {
-            let _ = confirmation(ui, &target, &mut false, &mut true);
+            let _ = confirmation(ui, MODAL_WIDTH, &target, &mut false, &mut true);
         });
         let text = labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n");
         for expected in ["268192 bytes · No chip erase", "(esp8266, SHA-256)", "D1 mini", &"c".repeat(64)] {
@@ -1159,7 +1173,7 @@ mod tests {
                 manifest: &manifest,
             };
             let labels = frame(&ctx, None, |ui| {
-                let _ = confirmation(ui, &target, &mut false, &mut false);
+                let _ = confirmation(ui, MODAL_WIDTH, &target, &mut false, &mut false);
             });
             labels.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("\n")
         };

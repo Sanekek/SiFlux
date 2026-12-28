@@ -1,6 +1,6 @@
 //! Saves the program that a build made for an added board. SiFlux itself can only upload to some of them, but many
 //! others show a drive that takes the file.
-use super::ports::{HeaderIcon, action_button, modal_header};
+use super::ports::{HeaderIcon, action_button, modal_footer, modal_header};
 use crate::{
     App, Dialog, Result,
     libraries::catalog::net::Job,
@@ -118,9 +118,6 @@ impl Saving {
 
     pub fn show(&mut self, ui: &mut Ui, app: &mut App) -> bool {
         let ctx = ui.ctx().clone();
-        ui.set_width(WIDTH);
-        ui.spacing_mut().item_spacing = vec2(8., 0.);
-        modal_header(ui, WIDTH, "Save program", Some(&self.name), HeaderIcon::Upload);
         match self.request.as_ref().map(|request| request.result.try_recv()) {
             Some(Ok(selection)) => self.folder_chosen(&ctx, selection),
             Some(Err(TryRecvError::Disconnected)) => {
@@ -139,30 +136,58 @@ impl Saving {
                 Err(e) => self.error = format!("Cannot save the file. {e}"),
             }
         }
+        ui.set_width(WIDTH);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let busy = self.request.is_some() || self.job.is_some();
+        let (_, closed) = modal_header(ui, WIDTH, "Save program", Some(&self.name), HeaderIcon::Upload, !busy);
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        let mut keep = true;
-        Frame::NONE.inner_margin(16).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 9.;
-            if self.request.is_some() || self.job.is_some() {
-                let waiting = self.request.is_some();
+        if self.request.is_some() || self.job.is_some() {
+            let waiting = self.request.is_some();
+            Frame::NONE.inner_margin(Margin::symmetric(16, 16)).show(ui, |ui| {
+                ui.set_width(WIDTH - 32.);
                 ui.label(if waiting { "Choose where to save the file." } else { "Saving…" });
-                ctx.request_repaint_after(std::time::Duration::from_millis(100));
-                if waiting && (action_button(ui, "Cancel", false, true).clicked() || escape) {
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            if waiting {
+                let cancelled = modal_footer(ui, WIDTH, |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        action_button(ui, "Cancel", false, true).clicked()
+                    })
+                    .inner
+                });
+                if cancelled || escape {
                     self.request = None;
                 }
-                return;
             }
-            if let Some(path) = self.taken.clone() {
+            return true;
+        }
+        if let Some(path) = self.taken.clone() {
+            Frame::NONE.inner_margin(Margin::symmetric(16, 16)).show(ui, |ui| {
+                ui.set_width(WIDTH - 32.);
                 ui.add(Label::new(format!("{} already exists. Replace it?", path.display())).wrap());
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    if action_button(ui, "Replace", true, true).clicked() {
-                        self.save(&ctx, path, true);
-                    } else if action_button(ui, "Back", false, true).clicked() || escape {
-                        self.taken = None;
-                    }
-                });
-                return;
+            });
+            let (replace, back) = modal_footer(ui, WIDTH, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.;
+                    let replace = action_button(ui, "Replace", true, true).clicked();
+                    let back = action_button(ui, "Back", false, true).clicked();
+                    (replace, back)
+                })
+                .inner
+            });
+            if closed {
+                return false;
             }
+            if replace {
+                self.save(&ctx, path, true);
+            } else if back || escape {
+                self.taken = None;
+            }
+            return true;
+        }
+        Frame::NONE.inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
+            ui.set_width(WIDTH - 32.);
+            ui.spacing_mut().item_spacing.y = 9.;
             let note = if app.saves_program() {
                 "SiFlux cannot upload to this board with its settings. Save the program and put it on the board yourself."
             } else {
@@ -179,19 +204,24 @@ impl Saving {
             if !self.error.is_empty() {
                 ui.add(Label::new(RichText::new(&self.error).color(AMBER)).wrap());
             }
-            ui.add_space(4.);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                if action_button(ui, "Save to folder…", true, true).clicked() {
-                    self.error.clear();
-                    match folder::choose(ctx.clone(), "Choose where to save the program") {
-                        Ok(request) => self.request = Some(request),
-                        Err(e) => self.error = format!("Cannot open the folder chooser. {e}"),
-                    }
-                }
-                keep = !action_button(ui, "Close", false, true).clicked() && !escape;
-            });
         });
-        keep
+        let (save, close) = modal_footer(ui, WIDTH, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
+                let save = action_button(ui, "Save to folder…", true, true).clicked();
+                let close = action_button(ui, "Close", false, true).clicked();
+                (save, close)
+            })
+            .inner
+        });
+        if save {
+            self.error.clear();
+            match folder::choose(ctx.clone(), "Choose where to save the program") {
+                Ok(request) => self.request = Some(request),
+                Err(e) => self.error = format!("Cannot open the folder chooser. {e}"),
+            }
+        }
+        !closed && !close && !escape
     }
 }
 

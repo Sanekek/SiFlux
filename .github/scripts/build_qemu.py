@@ -219,14 +219,15 @@ def parse_ldd_mingw_dlls(output: str) -> tuple[list[str], list[str]]:
         dll, resolved = m.group(1), m.group(2).strip()
         if resolved.lower() == "not found":
             missing.append(dll)
-        elif resolved.lower().startswith("/mingw64/bin/"):
+        elif resolved.lower().startswith(("/ucrt64/bin/", "/mingw64/bin/")):
             mingw.append(dll)
     return sorted(set(mingw)), sorted(set(missing))
 
 
 def resolve_mingw_bin() -> Path:
+    prefix = os.environ.get("MINGW_PREFIX", "/ucrt64")
     if shutil.which("cygpath"):
-        out = subprocess.check_output(["cygpath", "-w", "/mingw64/bin"], text=True).strip()
+        out = subprocess.check_output(["cygpath", "-w", f"{prefix}/bin"], text=True).strip()
         if out:
             return Path(out)
     return Path(sys.executable).resolve().parent

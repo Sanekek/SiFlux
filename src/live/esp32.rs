@@ -219,7 +219,6 @@ fn virtual_flash(
 
 pub(super) struct EspBuild {
     pub result: Value,
-    #[cfg(target_os = "linux")]
     pub firmware: Option<crate::desktop::ports::upload::Firmware>,
 }
 
@@ -286,22 +285,18 @@ pub(super) fn build(
     let boot = load("blink.ino.bootloader.bin", 0x8000)?;
     let partitions = load("blink.ino.partitions.bin", 0xc00)?;
     let ota = load("boot_app0.bin", 8192)?;
-    #[cfg(target_os = "linux")]
     let mut firmware = None;
     match prepare_firmware(board, chip, &boot, &partitions, &ota, &image) {
         Ok(manifest) => {
             result["firmware"] = manifest;
-            #[cfg(target_os = "linux")]
-            {
-                firmware = Some(crate::desktop::ports::upload::Firmware::esp32(
-                    board,
-                    chip,
-                    boot.clone(),
-                    partitions.clone(),
-                    ota.clone(),
-                    image.clone(),
-                ));
-            }
+            firmware = Some(crate::desktop::ports::upload::Firmware::esp32(
+                board,
+                chip,
+                boot.clone(),
+                partitions.clone(),
+                ota.clone(),
+                image.clone(),
+            ));
         }
         Err(error) => result["firmware_error"] = json!(error.to_string()),
     }
@@ -330,11 +325,7 @@ pub(super) fn build(
         control.check(deadline)?;
     }
     fs::remove_file(dir.join("incomplete"))?;
-    Ok(EspBuild {
-        result,
-        #[cfg(target_os = "linux")]
-        firmware,
-    })
+    Ok(EspBuild { result, firmware })
 }
 
 #[cfg(test)]

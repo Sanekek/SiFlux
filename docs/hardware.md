@@ -2,7 +2,7 @@
 
 Only a person at the desktop can upload or open a port, or allow an assistant to
 [upload](assistant.md#uploads) to one board. The CLI cannot. Port discovery,
-the serial monitor and AVR uploads work on Linux, Windows and macOS; ESP32 and
+the serial monitor, and AVR and ESP32 uploads work on Linux, Windows and macOS;
 ESP8266 uploads need Linux for now.
 
 Contents: [Rules the code enforces](#rules-the-code-enforces) · [Upload](#upload) · [Serial monitor](#serial-monitor) · [Bench status](#bench-status)
@@ -17,9 +17,9 @@ Contents: [Rules the code enforces](#rules-the-code-enforces) · [Upload](#uploa
 - Monitor and upload share one per-device lock and exclusive port access
   (`TIOCEXCL` on Linux and macOS, non-shared open on Windows). A port that is
   already in use is refused. Close other serial tools first. On Windows,
-  AVRDUDE reaches the held COM port through a single-accept loopback relay on
-  `127.0.0.1` verified against the child process ID. On macOS, cross-process
-  locking is per serial port and does not scan existing holders.
+  AVRDUDE and esptool reach the held COM port through a single-accept loopback
+  relay on `127.0.0.1` verified against the child process tree. On macOS,
+  cross-process locking is per serial port and does not scan existing holders.
 - An upload binds the exact board, USB device, image hashes and flash regions.
   Any change needs a new review. Stored build trust never skips it.
 - After a disconnect nothing reopens and nothing retries. Many boards have the same

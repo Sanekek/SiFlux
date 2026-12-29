@@ -8,8 +8,13 @@ use super::{attachment_at, connection, scan};
 #[cfg(not(target_os = "linux"))]
 use crate::boards::Family;
 #[cfg(target_os = "linux")]
-use crate::live::{esp32, esp8266};
-use crate::{Result, boards::Board, live::firmware, process};
+use crate::live::esp8266;
+use crate::{
+    Result,
+    boards::Board,
+    live::{esp32, firmware},
+    process,
+};
 use serde_json::Value;
 #[cfg(target_os = "linux")]
 use std::{
@@ -24,7 +29,6 @@ use std::{
 };
 
 mod avrdude;
-#[cfg(target_os = "linux")]
 mod esptool;
 #[cfg(target_os = "linux")]
 mod esptool3;
@@ -62,9 +66,8 @@ pub fn check_available(board: Board) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
         match board.family() {
-            Family::Avr | Family::Added => Ok(()),
+            Family::Avr | Family::Added | Family::Esp32 => Ok(()),
             Family::Esp8266 => Ok(crate::platform::linux_only("Uploading to ESP8266 boards")?),
-            Family::Esp32 => Ok(crate::platform::linux_only("Uploading to ESP32 boards")?),
         }
     }
 }
@@ -281,24 +284,9 @@ fn settled_at(sys: &Path, port: &Port, before: &str) -> Option<String> {
 
 #[derive(Clone)]
 pub(crate) enum Payload {
-    Avr {
-        hex: Vec<u8>,
-        flash: Vec<u8>,
-    },
-    Esp32 {
-        #[allow(dead_code, reason = "used on Linux uploads")]
-        chip: u16,
-        #[allow(dead_code, reason = "used on Linux uploads")]
-        boot: Vec<u8>,
-        #[allow(dead_code, reason = "used on Linux uploads")]
-        partitions: Vec<u8>,
-        #[allow(dead_code, reason = "used on Linux uploads")]
-        ota: Vec<u8>,
-        app: Vec<u8>,
-    },
-    Esp8266 {
-        image: Vec<u8>,
-    },
+    Avr { hex: Vec<u8>, flash: Vec<u8> },
+    Esp32 { chip: u16, boot: Vec<u8>, partitions: Vec<u8>, ota: Vec<u8>, app: Vec<u8> },
+    Esp8266 { image: Vec<u8> },
 }
 
 impl Payload {
@@ -314,16 +302,13 @@ impl Payload {
     fn prepare(&self, board: Board) -> Result<Value> {
         match self {
             Self::Avr { hex, flash } => firmware::prepare(board, hex, flash),
-            #[cfg(target_os = "linux")]
             Self::Esp32 { chip, boot, partitions, ota, app } => {
                 esp32::prepare_firmware(board, *chip, boot, partitions, ota, app)
             }
             #[cfg(target_os = "linux")]
             Self::Esp8266 { image } => esp8266::prepare_firmware(board, image),
             #[cfg(not(target_os = "linux"))]
-            Self::Esp32 { .. } | Self::Esp8266 { .. } => {
-                Err("Uploading to ESP boards needs Linux for now.".into())
-            }
+            Self::Esp8266 { .. } => Err("Uploading to ESP8266 boards needs Linux for now.".into()),
         }
     }
 }
@@ -340,7 +325,6 @@ impl Firmware {
         Self { board, payload: Payload::Avr { hex, flash } }
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn esp32(
         board: Board,
         chip: u16,
@@ -642,11 +626,12 @@ impl Upload {
     pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
         match lease.payload {
             Payload::Avr { .. } => avrdude::run(&self.control, root, lease, progress),
+            Payload::Esp32 { .. } => esptool::run(&self.control, root, lease, progress),
             #[cfg(target_os = "linux")]
-            Payload::Esp32 { .. } | Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
+            Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
             #[cfg(not(target_os = "linux"))]
-            Payload::Esp32 { .. } | Payload::Esp8266 { .. } => {
-                Outcome::NotStarted("Uploading to ESP boards needs Linux for now.".into())
+            Payload::Esp8266 { .. } => {
+                Outcome::NotStarted("Uploading to ESP8266 boards needs Linux for now.".into())
             }
         }
     }

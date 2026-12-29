@@ -1,9 +1,15 @@
 //! One supervised esptool attempt: 5.3.1 with four files for ESP32 chips, 3.0 with one for the ESP8266.
-//! The physical tty stays in the parent under TIOCEXCL; esptool only sees a PTY.
+//! The physical port stays in the parent. Only a temporary PTY or PID-verified loopback socket reaches esptool.
+#[cfg(not(target_os = "linux"))]
+use super::relay::{self, Relay};
 use super::stage::Stage;
 use super::{
-    Lease, Outcome, Payload, Port, Progress, SYS, esptool3, rom,
+    Lease, Outcome, Payload, Port, Progress, rom,
     route::{self, Route},
+};
+#[cfg(target_os = "linux")]
+use super::{
+    SYS, esptool3,
     serial::{self, Relay},
 };
 use crate::{
@@ -21,6 +27,8 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+const BIN_NAME: &str = if cfg!(windows) { "esptool.exe" } else { "esptool" };
 
 /// Without the time that the bytes of the program take.
 const TIMEOUT: Duration = Duration::from_secs(360);
@@ -152,17 +160,17 @@ fn refusal(said: &str) -> Option<String> {
 
 enum Backend {
     Installed,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Fixture(&'static [u8]),
     /// The board disconnects and comes back with this port.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Reconnects {
         script: &'static [u8],
         port: std::fs::File,
         by_reset: bool,
     },
     /// An ESP8266 behind this port. The installed tool runs if there is no script.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Simulated {
         script: Option<&'static [u8]>,
         port: std::fs::File,
@@ -180,19 +188,26 @@ impl Backend {
         deadline: Instant,
     ) -> Result<()> {
         match self {
+            #[cfg(target_os = "linux")]
             Self::Installed if esp8266 => esptool3::stage(control, root, work, deadline),
-            Self::Installed => {
-                let path =
-                    root.join("esp32/data/packages/esp32/tools/esptool_py").join(ESPTOOL_VERSION).join("esptool");
-                let binary = pinned(&path, 32_000_000, ESPTOOL_SHA256)?;
-                work.write_mode("esptool", &binary, 0o500)
+            #[cfg(not(target_os = "linux"))]
+            Self::Installed if esp8266 => {
+                let _ = (control, deadline);
+                Err("Uploading to ESP8266 boards needs Linux for now.".into())
             }
-            #[cfg(test)]
+            Self::Installed => {
+                let _ = (control, deadline);
+                let path =
+                    root.join("esp32/data/packages/esp32/tools/esptool_py").join(ESPTOOL_VERSION).join(BIN_NAME);
+                let binary = pinned(&path, 32_000_000, ESPTOOL_SHA256)?;
+                work.write(BIN_NAME, &binary, true)
+            }
+            #[cfg(all(test, target_os = "linux"))]
             Self::Simulated { script: None, .. } => esptool3::stage(control, root, work, deadline),
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             Self::Fixture(script)
             | Self::Reconnects { script, .. }
-            | Self::Simulated { script: Some(script), .. } => work.write_mode("esptool", script, 0o500),
+            | Self::Simulated { script: Some(script), .. } => work.write_mode(BIN_NAME, script, 0o500),
         }
     }
 }
@@ -204,13 +219,20 @@ pub(super) fn run(
     progress: impl FnMut(Progress),
 ) -> Outcome {
     let timeout = TIMEOUT + Duration::from_secs(lease.payload.bytes() / BYTES_PER_SECOND);
-    attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
+    #[cfg(target_os = "linux")]
+    {
+        attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        attempt(control, root, lease, Backend::Installed, timeout, progress)
+    }
 }
 
 fn attempt(
     control: &process::Control,
     root: &Path,
-    sys: &Path,
+    #[cfg(target_os = "linux")] sys: &Path,
     mut lease: Lease,
     backend: Backend,
     timeout: Duration,
@@ -235,7 +257,7 @@ fn attempt(
         let mut files = Vec::new();
         let mut sizes = Vec::new();
         for (offset, name, bytes) in regions {
-            stage.write_mode(name, bytes, 0o400)?;
+            stage.write(name, bytes, false)?;
             if live::read(&stage.path().join(name), bytes.len() as u64)? != bytes {
                 return Err("Staged firmware changed".into());
             }
@@ -255,9 +277,17 @@ fn attempt(
             let device = &lease.grant.review.device;
             let authorize = || -> Result<()> {
                 check()?;
-                lease.validate(sys)
+                #[cfg(target_os = "linux")]
+                {
+                    lease.validate(sys)
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    lease.validate()
+                }
             };
             authorize()?;
+            #[cfg(target_os = "linux")]
             match &backend {
                 Backend::Installed if native => {
                     let relay = if start {
@@ -299,12 +329,46 @@ fn attempt(
                     Ok(Some(relay))
                 }
             }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = &backend;
+                if carrier.is_some() {
+                    return Err("Uploading to ESP8266 boards needs Linux for now.".into());
+                }
+                let relay = if native {
+                    let relay = if start {
+                        Relay::open_usb_jtag(device, &reset, authorize)?
+                    } else {
+                        relay::wait_until_open_is_allowed(device, authorize)?;
+                        #[cfg(windows)]
+                        {
+                            Relay::open_esp_waiting(device, 115_200, authorize)?
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            Relay::open_waiting(device, 115_200, authorize)?
+                        }
+                    };
+                    rom::prepare(relay.physical(), chip, rom::by_hand(board), authorize)?;
+                    relay
+                } else {
+                    Relay::open_esp(device, authorize)?
+                };
+                Ok(Some(relay))
+            }
         };
         let mut relay = match open(&lease, true) {
             // The reset can make the chip connect again.
+            #[cfg(target_os = "linux")]
             Err(_) if reset.get() && left(&lease, sys, check)? => {
                 let before = lease.grant.review.device.port.clone();
                 lease.follow(sys, check, |port| same_chip(&before, port))?;
+                open(&lease, false)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err(_) if reset.get() && left(&lease, check)? => {
+                let before = lease.grant.review.device.port.clone();
+                lease.follow(check, |port| same_chip(&before, port))?;
                 open(&lease, false)?
             }
             other => other?,
@@ -312,9 +376,19 @@ fn attempt(
         let device = &lease.grant.review.device;
         let authorize = || -> Result<()> {
             check()?;
-            lease.validate(sys)
+            #[cfg(target_os = "linux")]
+            {
+                lease.validate(sys)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                lease.validate()
+            }
         };
+        #[cfg(not(windows))]
         let port = relay.as_ref().map_or("fixture", |r| r.name.as_str()).to_owned();
+        #[cfg(windows)]
+        let port = relay.as_ref().map_or_else(|| "fixture".to_owned(), Relay::socket_url);
         let args = arguments(chip_arg, &port, files);
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         progress(Progress::WritingAndVerifying);
@@ -338,11 +412,22 @@ fn attempt(
                 errors.extend_from_slice(&chunk[..chunk.len().min(room)]);
             }
         };
+        let check_device = || {
+            #[cfg(target_os = "linux")]
+            {
+                device.check(sys)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                device.check()
+            }
+        };
+        #[cfg(target_os = "linux")]
         let logs = process::run_with_stream(
             control,
             root,
             stage.path(),
-            &stage.path().join("esptool"),
+            &stage.path().join(BIN_NAME),
             crate::platform::Reach::Everything,
             &args,
             deadline,
@@ -356,7 +441,7 @@ fn attempt(
                     }
                 }
                 if Instant::now() >= next {
-                    device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                    check_device().map_err(|_| io::Error::other("USB connection lost or changed"))?;
                     next = Instant::now() + Duration::from_millis(100);
                 }
                 if let Some(relay) = &mut relay {
@@ -365,6 +450,38 @@ fn attempt(
                 Ok(())
             },
         );
+        #[cfg(not(target_os = "linux"))]
+        let logs = {
+            let child_pid = std::sync::atomic::AtomicU32::new(0);
+            process::run_with_stream_pid(
+                control,
+                root,
+                stage.path(),
+                &stage.path().join(BIN_NAME),
+                crate::platform::Reach::Everything,
+                &args,
+                deadline,
+                process::PAUSE,
+                Some(&on_stdout),
+                Some(&on_stderr),
+                &child_pid,
+                || {
+                    if let Ok(mut g) = parser.lock() {
+                        for update in g.1.drain(..) {
+                            progress(update);
+                        }
+                    }
+                    if Instant::now() >= next {
+                        check_device().map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                        next = Instant::now() + Duration::from_millis(100);
+                    }
+                    if let Some(relay) = &mut relay {
+                        relay.pump(child_pid.load(std::sync::atomic::Ordering::Acquire))?;
+                    }
+                    Ok(())
+                },
+            )
+        };
         if let Ok(mut g) = parser.lock() {
             for update in g.1.drain(..) {
                 progress(update);
@@ -381,10 +498,13 @@ fn attempt(
             && let Some(relay) = &relay
         {
             // Back to the old sketch.
+            #[cfg(target_os = "linux")]
             let _ = relay.hard_reset(carrier.is_some());
+            #[cfg(not(target_os = "linux"))]
+            let _ = relay.hard_reset();
         }
         let logs = logs?;
-        device.check(sys)?;
+        check_device()?;
         progress(Progress::CheckingReport);
         control.check(deadline)?;
         if logs.iter().any(|log| log.discarded_bytes != 0) {
@@ -395,7 +515,11 @@ fn attempt(
             let family = board.family().name();
             return Err(format!("Expected {count} verified {family} regions, saw {verified}").into());
         }
-        let running = match relay.as_ref().map(|relay| relay.hard_reset(carrier.is_some())) {
+        #[cfg(target_os = "linux")]
+        let reset_result = relay.as_ref().map(|relay| relay.hard_reset(carrier.is_some()));
+        #[cfg(not(target_os = "linux"))]
+        let reset_result = relay.as_ref().map(Relay::hard_reset);
+        let running = match reset_result {
             // The new sketch may switch the USB of its chip off as soon as it starts. Someone has to restart
             // an ESP8266 whose adapter cannot.
             Some(Err(_)) if native || carrier.is_some() => false,
@@ -430,16 +554,27 @@ fn runs(esp8266: Option<Carrier>, said: &str) -> bool {
 }
 
 /// Make sure that an ESP8266 waits for a program. Otherwise the board goes back to its old sketch.
+#[cfg(target_os = "linux")]
 fn check_esp8266(relay: &Relay, carrier: Carrier, authorize: impl Fn() -> Result<()>) -> Result<()> {
     rom::check_esp8266(relay.physical(), carrier, authorize).inspect_err(|_| {
         let _ = relay.hard_reset(true);
     })
 }
 
-/// Whether the board disconnected in its reset. Linux can take a moment to notice behind a USB hub.
-fn left(lease: &Lease, sys: &Path, check: impl Fn() -> Result<()>) -> Result<bool> {
+/// Whether the board disconnected in its reset. The OS can take a moment to notice behind a USB hub.
+fn left(lease: &Lease, #[cfg(target_os = "linux")] sys: &Path, check: impl Fn() -> Result<()>) -> Result<bool> {
     let deadline = Instant::now() + Duration::from_millis(500);
-    while lease.grant.review.device.check(sys).is_ok() {
+    let present = || {
+        #[cfg(target_os = "linux")]
+        {
+            lease.grant.review.device.check(sys).is_ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            lease.grant.review.device.check().is_ok()
+        }
+    };
+    while present() {
         check()?;
         if Instant::now() >= deadline {
             return Ok(false);
@@ -512,5 +647,5 @@ impl EspProgress {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) mod tests;

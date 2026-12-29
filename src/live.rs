@@ -699,7 +699,6 @@ impl Tools {
         chip: u16,
     ) -> Result<Value> {
         let esp = esp32::build(control, &self.root, dir, sketch, chip, run, hashes)?;
-        #[cfg(target_os = "linux")]
         if !sketch.simulate
             && sketch.panel.is_none()
             && let Some(firmware) = esp.firmware

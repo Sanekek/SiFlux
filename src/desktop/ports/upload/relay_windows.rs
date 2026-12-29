@@ -1,11 +1,14 @@
-//! Windows upload relay. SiFlux owns the COM port exclusively and gives AVRDUDE a single-use
-//! loopback TCP socket (`net:127.0.0.1:<port>`) verified against the child process PID.
+//! Windows upload relay. SiFlux owns the COM port exclusively and gives the uploader a single-use
+//! loopback TCP socket (`net:127.0.0.1:<port>` for AVRDUDE, `socket://127.0.0.1:<port>` for esptool)
+//! verified against the child process tree.
 use super::super::sys::{Device, open_upload_handle};
 use crate::Result;
 use std::{
+    cell::Cell,
+    collections::HashMap,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
-    os::windows::io::{AsRawHandle, OwnedHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
     time::{Duration, Instant},
 };
@@ -13,12 +16,18 @@ use windows_sys::Win32::{
     Devices::Communication::{
         CLRDTR, CLRRTS, EscapeCommFunction, PURGE_RXCLEAR, PURGE_TXABORT, PURGE_TXCLEAR, PurgeComm, SETDTR, SETRTS,
     },
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, FILETIME, GetLastError, INVALID_HANDLE_VALUE},
     Media::{timeBeginPeriod, timeEndPeriod},
     NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
     },
     Storage::FileSystem::{QueryDosDeviceW, ReadFile, WriteFile},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
+        Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
 };
 
 const AF_INET: u32 = 2;
@@ -157,6 +166,136 @@ fn tcp_client_pid(peer_port: u16, local_port: u16) -> io::Result<Option<u32>> {
     }
 }
 
+/// Nonblocking `Read` + `Write` adapter over an exclusively held Windows COM port handle.
+pub(super) struct ComPort<'a>(&'a OwnedHandle);
+
+impl Read for ComPort<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut read = 0u32;
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        // SAFETY: `self.0` is a live COM handle and `buf` is writable for `len` bytes.
+        let ok = unsafe { ReadFile(self.0.as_raw_handle(), buf.as_mut_ptr(), len, &mut read, null_mut()) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // With ReadIntervalTimeout = MAXDWORD and zero total timeouts, 0 bytes means empty.
+        if read == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(read as usize)
+    }
+}
+
+impl Write for ComPort<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut written = 0u32;
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        // SAFETY: `self.0` is a live COM handle and `buf` is readable for `len` bytes.
+        let ok = unsafe { WriteFile(self.0.as_raw_handle(), buf.as_ptr(), len, &mut written, null_mut()) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if written == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(written as usize)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Checks whether `peer_pid` is `root_pid` or a descendant of it in a snapshot of `(pid -> parent_pid)`.
+fn is_descendant_in(parents: &HashMap<u32, u32>, peer_pid: u32, root_pid: u32) -> bool {
+    if peer_pid == 0 || root_pid == 0 {
+        return false;
+    }
+    if peer_pid == root_pid {
+        return true;
+    }
+    // Require the spawned root to still be live so a recycled PID cannot match an unrelated ancestor.
+    if !parents.contains_key(&root_pid) {
+        return false;
+    }
+    let mut current = peer_pid;
+    for _ in 0..8 {
+        let Some(&parent) = parents.get(&current) else {
+            return false;
+        };
+        if parent == root_pid {
+            return true;
+        }
+        if parent == 0 || parent == current {
+            return false;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn process_creation_time(pid: u32) -> io::Result<u64> {
+    // SAFETY: takes no pointers; returns a process handle or null on error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly created valid process handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let (mut created, mut exit, mut kernel, mut user) =
+        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: `handle` is live and all four FILETIME out-pointers are valid locals.
+    check_bool(unsafe {
+        GetProcessTimes(handle.as_raw_handle(), &mut created, &mut exit, &mut kernel, &mut user)
+    })?;
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// PyInstaller `--onefile` tools like `esptool.exe` spawn a child Python process that opens the socket.
+fn is_owned_by_child(peer_pid: u32, child_pid: u32) -> io::Result<bool> {
+    if peer_pid == 0 || child_pid == 0 {
+        return Ok(false);
+    }
+    if peer_pid == child_pid {
+        return Ok(true);
+    }
+    // SAFETY: takes no pointers; returns a new snapshot handle or INVALID_HANDLE_VALUE.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a newly created valid snapshot handle.
+    let snap = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry =
+        PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut parents = HashMap::new();
+    // SAFETY: `snap` is open and `entry.dwSize` is initialized.
+    let mut more = unsafe { Process32FirstW(snap.as_raw_handle(), &mut entry) };
+    while more != 0 {
+        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snap.as_raw_handle(), &mut entry) };
+    }
+    if !is_descendant_in(&parents, peer_pid, child_pid) {
+        return Ok(false);
+    }
+    // Guard against PID reuse: a real child cannot predate the spawned uploader.
+    Ok(process_creation_time(peer_pid)? >= process_creation_time(child_pid)?)
+}
+
+/// Restarts the built-in USB of an ESP32 chip in upload mode. The hardware acts on the order in which the
+/// lines change: DTR alone selects the mode, RTS alone resets.
+const UPLOAD_MODE: [(u32, u64); 6] =
+    [(CLRRTS, 0), (CLRDTR, 100), (SETDTR, 100), (SETRTS, 0), (CLRDTR, 100), (CLRRTS, 0)];
+/// The step that resets the chip.
+const RESET: usize = 4;
+
+/// Restarts an ESP32 chip into its program, through a USB-UART chip or built-in USB.
+const PROGRAM: [(u32, u64, bool); 3] = [(CLRDTR, 0, false), (SETRTS, 100, true), (CLRRTS, 0, false)];
+
 pub(super) struct Relay {
     listener: Option<TcpListener>,
     local_port: u16,
@@ -168,15 +307,15 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    fn bind() -> io::Result<(TcpListener, u16, String)> {
+    fn bind() -> io::Result<(TcpListener, u16)> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        Ok((listener, port, format!("net:127.0.0.1:{port}")))
+        Ok((listener, port))
     }
 
     pub fn open(device: &Device, baud: u32, uno: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
-        let (listener, local_port, _name) = Self::bind()?;
+        let (listener, local_port) = Self::bind()?;
         // Open directly at `baud` with DTR/RTS disabled so no SetCommState runs after the reset pulse.
         let handle = open_upload_handle(device, baud, false, &authorize)?;
         escape(&handle, CLRDTR)?;
@@ -202,8 +341,22 @@ impl Relay {
     }
 
     pub fn open_waiting(device: &Device, baud: u32, authorize: impl Fn() -> Result<()>) -> Result<Self> {
-        let (listener, local_port, _name) = Self::bind()?;
-        let handle = open_upload_handle(device, baud, true, &authorize)?;
+        Self::open_with_dtr_rts(device, baud, true, authorize)
+    }
+
+    /// Open the port of an ESP32 board that already waits for a program, keeping DTR/RTS inactive.
+    pub fn open_esp_waiting(device: &Device, baud: u32, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        Self::open_with_dtr_rts(device, baud, false, authorize)
+    }
+
+    fn open_with_dtr_rts(
+        device: &Device,
+        baud: u32,
+        dtr_rts: bool,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let (listener, local_port) = Self::bind()?;
+        let handle = open_upload_handle(device, baud, dtr_rts, &authorize)?;
         purge(&handle, PURGE_RXCLEAR);
         Ok(Self {
             listener: Some(listener),
@@ -216,8 +369,91 @@ impl Relay {
         })
     }
 
+    /// Open the built-in USB of an ESP32 chip and restart it in upload mode. Sets `restarted` before
+    /// the chip can notice.
+    pub fn open_usb_jtag(
+        device: &Device,
+        restarted: &Cell<bool>,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let relay = Self::open_esp_waiting(device, 115_200, &authorize)?;
+        for (at, (func, pause)) in UPLOAD_MODE.into_iter().enumerate() {
+            authorize()?;
+            if at == RESET {
+                restarted.set(true);
+            }
+            escape(&relay.handle, func)?;
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        purge(&relay.handle, PURGE_RXCLEAR);
+        Ok(relay)
+    }
+
+    /// Open the COM port exclusively and run the classic EN/IO0 download-mode
+    /// reset sequence of ESP32 chips (IO0 low while EN pulses low -> high).
+    pub fn open_esp(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let relay = Self::open_esp_waiting(device, 115_200, &authorize)?;
+        escape(&relay.handle, CLRDTR)?;
+        escape(&relay.handle, SETRTS)?;
+        std::thread::sleep(Duration::from_millis(100));
+        authorize()?;
+        escape(&relay.handle, SETDTR)?;
+        escape(&relay.handle, CLRRTS)?;
+        std::thread::sleep(Duration::from_millis(50));
+        escape(&relay.handle, CLRDTR)?;
+        purge(&relay.handle, PURGE_RXCLEAR);
+        Ok(relay)
+    }
+
+    pub fn physical(&self) -> ComPort<'_> {
+        ComPort(&self.handle)
+    }
+
     pub fn name(&self) -> String {
         format!("net:127.0.0.1:{}", self.local_port)
+    }
+
+    pub fn socket_url(&self) -> String {
+        format!("socket://127.0.0.1:{}", self.local_port)
+    }
+
+    /// Pulse EN (RTS) to reboot the ESP32 chip into the newly written application,
+    /// then drain the ROM bootloader burst before the relay closes the handle.
+    pub fn hard_reset(&self) -> io::Result<Vec<u8>> {
+        for (func, pause, clear) in PROGRAM {
+            escape(&self.handle, func)?;
+            std::thread::sleep(Duration::from_millis(pause));
+            if clear {
+                purge(&self.handle, PURGE_RXCLEAR);
+            }
+        }
+        Ok(self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150)))
+    }
+
+    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) -> Vec<u8> {
+        const MAX_BYTES: usize = 64 * 1024;
+        let mut input = self.physical();
+        let mut buf = [0u8; 4096];
+        let deadline = Instant::now() + limit;
+        let mut last_rx = None;
+        let mut seen = Vec::new();
+        while Instant::now() < deadline && seen.len() < MAX_BYTES {
+            match input.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    seen.extend_from_slice(&buf[..n]);
+                    last_rx = Some(Instant::now());
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if last_rx.is_some_and(|t| t.elapsed() >= quiet) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        seen
     }
 
     fn close_client(&mut self) {
@@ -259,17 +495,18 @@ impl Relay {
         {
             match listener.accept() {
                 Ok((stream, peer)) => {
-                    if peer.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST)
-                        || child_pid == 0
-                        || tcp_client_pid(peer.port(), self.local_port)? != Some(child_pid)
-                    {
+                    let allowed = peer.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)
+                        && child_pid != 0
+                        && tcp_client_pid(peer.port(), self.local_port)?
+                            .is_some_and(|pid| is_owned_by_child(pid, child_pid).unwrap_or(false));
+                    if !allowed {
                         self.listener = None;
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "Unexpected process connected to the upload relay",
                         ));
                     }
-                    // Single-accept: stop listening as soon as AVRDUDE connects.
+                    // Single-accept: stop listening as soon as the uploader connects.
                     self.listener = None;
                     stream.set_nodelay(true)?;
                     stream.set_nonblocking(true)?;
@@ -377,7 +614,7 @@ mod tests {
     use super::*;
 
     fn test_relay() -> io::Result<(Relay, u16)> {
-        let (listener, local_port, _) = Relay::bind()?;
+        let (listener, local_port) = Relay::bind()?;
         let nul = std::fs::OpenOptions::new().read(true).write(true).open("NUL")?;
         let relay = Relay {
             listener: Some(listener),
@@ -418,5 +655,19 @@ mod tests {
         assert!(relay.client.is_none() && relay.rx.is_empty() && relay.tx.is_empty());
         relay.pump(pid)?;
         Ok(())
+    }
+
+    #[test]
+    fn descendant_pid_check_accepts_pyinstaller_child_and_rejects_others() {
+        let parents = HashMap::from([(10, 1), (20, 10), (30, 20), (40, 1), (50, 50), (60, 61), (61, 60)]);
+        assert!(is_descendant_in(&parents, 10, 10));
+        assert!(is_descendant_in(&parents, 20, 10));
+        assert!(is_descendant_in(&parents, 30, 10));
+        assert!(!is_descendant_in(&parents, 40, 10));
+        assert!(!is_descendant_in(&parents, 50, 10));
+        assert!(!is_descendant_in(&parents, 60, 10));
+        assert!(!is_descendant_in(&parents, 20, 999));
+        assert!(!is_descendant_in(&parents, 0, 10));
+        assert!(!is_descendant_in(&parents, 10, 0));
     }
 }

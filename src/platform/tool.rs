@@ -77,12 +77,9 @@ impl Tool {
         }
         #[cfg(windows)]
         {
-            let limit = match reach {
-                Reach::Only { read, write } => windows::prepare_limit(program, home, read, write)?,
-                Reach::Everything => None,
-            };
+            let _ = reach;
             prepare(&mut cmd);
-            windows::start(cmd, pipes, limit)
+            windows::start(cmd, pipes, None)
         }
     }
 

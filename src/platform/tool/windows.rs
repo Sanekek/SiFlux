@@ -1,6 +1,7 @@
-//! Windows tool runner: every tool runs in a Job Object that dies with SiFlux, and `Reach::Only`
-//! tools run inside a network-less Windows AppContainer whose filesystem access is restricted to
-//! system paths, the explicitly granted read/write folders and the private staging home.
+//! Windows tool runner: every tool runs in a Job Object that dies with SiFlux.
+//! AppContainer isolation is implemented and tested here, but not yet enabled for `arduino-cli`
+//! builds because Go's `filepath.EvalSymlinks` opens `C:\Users`, which AppContainer denies for
+//! default `%LOCALAPPDATA%\SiFlux\Uno` tool folders without modifying OS-protected ACLs.
 use super::{Pipes, Tool};
 use std::{
     ffi::{OsStr, OsString, c_void},
@@ -23,9 +24,8 @@ use windows_sys::Win32::{
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, Authorization::*, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
-        EqualSid, GetAce, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE, PSID, SECURITY_CAPABILITIES,
+        EqualSid, GetAce, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE, PSID,
     },
-    Storage::FileSystem::{DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -33,6 +33,11 @@ use windows_sys::Win32::{
         JobObjects::*,
         Threading::*,
     },
+};
+#[cfg(test)]
+use windows_sys::Win32::{
+    Security::SECURITY_CAPABILITIES,
+    Storage::FileSystem::{DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE},
 };
 
 const PROFILE_NAME: &str = "SiFlux.Sandbox.Build";
@@ -121,11 +126,19 @@ pub(crate) fn sandbox_sid() -> Option<PSID> {
     app_container_sid()
 }
 
+/// AppContainer is implemented and tested below, but not yet enabled for `arduino-cli` builds
+/// because Go's `filepath.EvalSymlinks` calls `CreateFile` on `C:\Users`, which AppContainer denies
+/// for default `%LOCALAPPDATA%\SiFlux\Uno` tool folders without modifying OS-protected ACLs.
 pub fn limits_files() -> bool {
-    app_container_sid().is_some()
+    false
 }
 
 pub fn limits_sockets() -> bool {
+    false
+}
+
+#[cfg(test)]
+pub(super) fn has_appcontainer() -> bool {
     app_container_sid().is_some()
 }
 
@@ -361,7 +374,8 @@ pub struct PreparedLimit {
     write_guard: Option<WriteGuard>,
 }
 
-pub fn prepare_limit(
+#[cfg(test)]
+pub(super) fn prepare_limit(
     program: &Path,
     home: &Path,
     read: &[&Path],
@@ -531,6 +545,7 @@ pub fn start(mut cmd: Command, pipes: Pipes, limit: Option<PreparedLimit>) -> io
         (None, None)
     };
 
+    #[cfg(test)]
     if let Some(limit) = limit {
         return start_appcontainer(
             &cmd,
@@ -543,6 +558,8 @@ pub fn start(mut cmd: Command, pipes: Pipes, limit: Option<PreparedLimit>) -> io
             parent_stderr,
         );
     }
+    #[cfg(not(test))]
+    let _ = limit;
 
     cmd.stdin(child_stdin.map_or_else(Stdio::null, Stdio::from));
     cmd.stdout(child_stdout.map_or_else(Stdio::null, Stdio::from));
@@ -567,6 +584,7 @@ pub fn start(mut cmd: Command, pipes: Pipes, limit: Option<PreparedLimit>) -> io
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn start_appcontainer(
     cmd: &Command,
     limit: PreparedLimit,

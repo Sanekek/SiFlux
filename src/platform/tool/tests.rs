@@ -63,7 +63,9 @@ fn helper() {
             }
             let ro = fs::read_to_string("ro_write").unwrap();
             println!("ro_write={}", fs::write(ro.trim(), b"nope").is_ok());
-            println!("socket={}", std::net::TcpListener::bind("127.0.0.1:0").is_ok());
+            let addr = fs::read_to_string("addr").unwrap();
+            let connected = std::net::TcpStream::connect(addr.trim()).is_ok();
+            println!("socket={connected}");
             fs::write("written", []).unwrap();
         }
         "echo" => drop(io::copy(&mut io::stdin(), &mut io::stdout())),
@@ -184,8 +186,10 @@ fn a_tool_in_a_namespace_ends_with_everything_it_started() {
 #[cfg(windows)]
 #[test]
 fn a_limited_tool_reads_only_what_it_is_given_on_windows() {
+    use io::Read;
+    let active = windows::has_appcontainer();
     if std::env::var_os("CI").is_some() {
-        assert!(limits_files() && limits_sockets(), "AppContainer must be active on Windows CI");
+        assert!(active, "AppContainer must be active on Windows CI");
     }
     let [folder, given, other] = ["read", "given", "other"].map(Folder::new);
     let program = std::env::current_exe().unwrap();
@@ -193,15 +197,25 @@ fn a_limited_tool_reads_only_what_it_is_given_on_windows() {
     let paths: Vec<_> = cases.iter().map(|(path, _)| path.to_str().unwrap()).collect();
     fs::write(folder.0.join("paths"), paths.join("\n")).unwrap();
     fs::write(folder.0.join("ro_write"), given.0.join("denied").to_str().unwrap()).unwrap();
-    let reach = Reach::Only { read: &[&given.0], write: &[] };
-    let logs = run(&Control::default(), &folder.0, &folder.0, &program, reach, &HELPER, Instant::now() + SOON);
-    let output = String::from_utf8(logs.unwrap()[0].bytes.clone()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(folder.0.join("addr"), listener.local_addr().unwrap().to_string()).unwrap();
+    let limit = windows::prepare_limit(&program, &folder.0, &[&given.0], &[]).unwrap();
+    let mut cmd = windows::command(&program);
+    cmd.current_dir(&folder.0).env_clear();
+    windows::environment(&mut cmd, &folder.0).unwrap();
+    cmd.args(HELPER);
+    let pipes = Pipes { stdin: false, stdout: true, stderr: true };
+    let mut tool = windows::start(cmd, pipes, limit).unwrap();
+    let mut output = String::new();
+    tool.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    let status = tool.wait().unwrap();
+    assert!(status.success(), "{output}");
     for (path, readable) in cases {
-        let expected = readable || !limits_files() && path.exists();
+        let expected = readable || !active && path.exists();
         assert!(output.contains(&format!("{}={expected}", path.display())), "{output}");
     }
-    assert!(output.contains(&format!("ro_write={}", !limits_files())), "{output}");
-    assert!(output.contains(&format!("socket={}", !limits_sockets())), "{output}");
+    assert!(output.contains(&format!("ro_write={}", !active)), "{output}");
+    assert!(output.contains(&format!("socket={}", !active)), "{output}");
     assert!(folder.0.join("written").exists());
     // Granting read/execute to our AppContainer must keep the tool directory private.
     assert!(Dir::open(&given.0).unwrap().is_private().unwrap());

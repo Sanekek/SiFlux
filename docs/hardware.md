@@ -2,8 +2,7 @@
 
 Only a person at the desktop can upload or open a port, or allow an assistant to
 [upload](assistant.md#uploads) to one board. The CLI cannot. Port discovery,
-the serial monitor, and AVR and ESP32 uploads work on Linux, Windows and macOS;
-ESP8266 uploads need Linux for now.
+the serial monitor and uploads work on Linux, Windows and macOS.
 
 Contents: [Rules the code enforces](#rules-the-code-enforces) · [Upload](#upload) · [Serial monitor](#serial-monitor) · [Bench status](#bench-status)
 

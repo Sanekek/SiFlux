@@ -5,14 +5,10 @@ use super::Port;
 use super::sys::{self, Device, UsbLock};
 #[cfg(target_os = "linux")]
 use super::{attachment_at, connection, scan};
-#[cfg(not(target_os = "linux"))]
-use crate::boards::Family;
-#[cfg(target_os = "linux")]
-use crate::live::esp8266;
 use crate::{
     Result,
     boards::Board,
-    live::{esp32, firmware},
+    live::{esp32, esp8266, firmware},
     process,
 };
 use serde_json::Value;
@@ -30,7 +26,6 @@ use std::{
 
 mod avrdude;
 mod esptool;
-#[cfg(target_os = "linux")]
 mod esptool3;
 #[cfg(target_os = "macos")]
 #[path = "upload/relay_macos.rs"]
@@ -57,19 +52,8 @@ const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 const STEADY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 
 /// Whether physical board uploads are supported for `board` on this system.
-pub fn check_available(board: Board) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = board;
-        Ok(())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        match board.family() {
-            Family::Avr | Family::Added | Family::Esp32 => Ok(()),
-            Family::Esp8266 => Ok(crate::platform::linux_only("Uploading to ESP8266 boards")?),
-        }
-    }
+pub fn check_available(_board: Board) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -305,10 +289,7 @@ impl Payload {
             Self::Esp32 { chip, boot, partitions, ota, app } => {
                 esp32::prepare_firmware(board, *chip, boot, partitions, ota, app)
             }
-            #[cfg(target_os = "linux")]
             Self::Esp8266 { image } => esp8266::prepare_firmware(board, image),
-            #[cfg(not(target_os = "linux"))]
-            Self::Esp8266 { .. } => Err("Uploading to ESP8266 boards needs Linux for now.".into()),
         }
     }
 }
@@ -336,7 +317,6 @@ impl Firmware {
         Self { board, payload: Payload::Esp32 { chip, boot, partitions, ota, app } }
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn esp8266(board: Board, image: Vec<u8>) -> Self {
         Self { board, payload: Payload::Esp8266 { image } }
     }
@@ -626,13 +606,7 @@ impl Upload {
     pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
         match lease.payload {
             Payload::Avr { .. } => avrdude::run(&self.control, root, lease, progress),
-            Payload::Esp32 { .. } => esptool::run(&self.control, root, lease, progress),
-            #[cfg(target_os = "linux")]
-            Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
-            #[cfg(not(target_os = "linux"))]
-            Payload::Esp8266 { .. } => {
-                Outcome::NotStarted("Uploading to ESP8266 boards needs Linux for now.".into())
-            }
+            Payload::Esp32 { .. } | Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
         }
     }
 }

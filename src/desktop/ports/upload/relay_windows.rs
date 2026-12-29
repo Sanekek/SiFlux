@@ -14,7 +14,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Devices::Communication::{
-        CLRDTR, CLRRTS, EscapeCommFunction, PURGE_RXCLEAR, PURGE_TXABORT, PURGE_TXCLEAR, PurgeComm, SETDTR, SETRTS,
+        CLRDTR, CLRRTS, DCB, EscapeCommFunction, GetCommState, PURGE_RXCLEAR, PURGE_TXABORT, PURGE_TXCLEAR,
+        PurgeComm, SETDTR, SETRTS, SetCommState,
     },
     Foundation::{ERROR_INSUFFICIENT_BUFFER, FILETIME, GetLastError, INVALID_HANDLE_VALUE},
     Media::{timeBeginPeriod, timeEndPeriod},
@@ -36,6 +37,8 @@ const MAX_TCP_TABLE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TX_CHUNK: usize = 512;
 /// Bound consecutive nonblocking pump iterations per tick so Cancel stays responsive.
 const MAX_PUMP_TURNS: usize = 16;
+/// The speed in which the ROM of an ESP8266 talks.
+const ESP8266_BOOT: u32 = 74_880;
 
 fn check_bool(ok: i32) -> io::Result<()> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
@@ -44,6 +47,28 @@ fn check_bool(ok: i32) -> io::Result<()> {
 fn escape(handle: &OwnedHandle, func: u32) -> io::Result<()> {
     // SAFETY: `handle` is a live COM handle.
     check_bool(unsafe { EscapeCommFunction(handle.as_raw_handle(), func) })
+}
+
+fn set_baud(handle: &OwnedHandle, baud: u32) -> io::Result<()> {
+    let mut dcb = DCB { DCBlength: std::mem::size_of::<DCB>() as u32, ..Default::default() };
+    // SAFETY: `handle` is a live COM handle and `dcb.DCBlength` is initialized.
+    check_bool(unsafe { GetCommState(handle.as_raw_handle(), &mut dcb) })?;
+    dcb.BaudRate = baud;
+    // SAFETY: `handle` is a live COM handle and `dcb` came from `GetCommState`.
+    check_bool(unsafe { SetCommState(handle.as_raw_handle(), &dcb) })
+}
+
+/// Sets DTR and RTS together in a single `SetCommState` call so an ESP8266 reset circuit
+/// sees IO0 asserted at the same instant EN is released.
+fn set_dtr_rts_dcb(handle: &OwnedHandle, dtr: bool, rts: bool) -> io::Result<()> {
+    const DTR_MASK: u32 = 3 << 4;
+    const RTS_MASK: u32 = 3 << 12;
+    let mut dcb = DCB { DCBlength: std::mem::size_of::<DCB>() as u32, ..Default::default() };
+    // SAFETY: `handle` is a live COM handle and `dcb.DCBlength` is initialized.
+    check_bool(unsafe { GetCommState(handle.as_raw_handle(), &mut dcb) })?;
+    dcb._bitfield = (dcb._bitfield & !(DTR_MASK | RTS_MASK)) | (u32::from(dtr) << 4) | (u32::from(rts) << 12);
+    // SAFETY: `handle` is a live COM handle and `dcb` came from `GetCommState`.
+    check_bool(unsafe { SetCommState(handle.as_raw_handle(), &dcb) })
 }
 
 fn purge(handle: &OwnedHandle, flags: u32) {
@@ -390,17 +415,23 @@ impl Relay {
     }
 
     /// Open the COM port exclusively and run the classic EN/IO0 download-mode
-    /// reset sequence of ESP32 chips (IO0 low while EN pulses low -> high).
-    pub fn open_esp(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+    /// reset sequence of ESP chips (IO0 low while EN pulses low -> high).
+    pub fn open_esp(device: &Device, esp8266: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let relay = Self::open_esp_waiting(device, 115_200, &authorize)?;
         escape(&relay.handle, CLRDTR)?;
         escape(&relay.handle, SETRTS)?;
         std::thread::sleep(Duration::from_millis(100));
         authorize()?;
-        escape(&relay.handle, SETDTR)?;
-        escape(&relay.handle, CLRRTS)?;
-        std::thread::sleep(Duration::from_millis(50));
-        escape(&relay.handle, CLRDTR)?;
+        if esp8266 {
+            set_dtr_rts_dcb(&relay.handle, true, false)?;
+            std::thread::sleep(Duration::from_millis(50));
+            set_dtr_rts_dcb(&relay.handle, false, false)?;
+        } else {
+            escape(&relay.handle, SETDTR)?;
+            escape(&relay.handle, CLRRTS)?;
+            std::thread::sleep(Duration::from_millis(50));
+            escape(&relay.handle, CLRDTR)?;
+        }
         purge(&relay.handle, PURGE_RXCLEAR);
         Ok(relay)
     }
@@ -417,9 +448,12 @@ impl Relay {
         format!("socket://127.0.0.1:{}", self.local_port)
     }
 
-    /// Pulse EN (RTS) to reboot the ESP32 chip into the newly written application,
+    /// Pulse EN (RTS) to reboot the ESP chip into the newly written application,
     /// then drain the ROM bootloader burst before the relay closes the handle.
-    pub fn hard_reset(&self) -> io::Result<Vec<u8>> {
+    pub fn hard_reset(&self, esp8266: bool) -> io::Result<Vec<u8>> {
+        if esp8266 {
+            set_baud(&self.handle, ESP8266_BOOT)?;
+        }
         for (func, pause, clear) in PROGRAM {
             escape(&self.handle, func)?;
             std::thread::sleep(Duration::from_millis(pause));

@@ -16,11 +16,15 @@ use std::{
 // `libc` does not expose these Darwin modem-control ioctls.
 pub(super) const TIOCM_DTR: libc::c_int = 0x2;
 pub(super) const TIOCM_RTS: libc::c_int = 0x4;
+pub(super) const TIOCMGET: libc::c_ulong = 0x4004_746a;
 pub(super) const TIOCMBIC: libc::c_ulong = 0x8004_746b;
 pub(super) const TIOCMBIS: libc::c_ulong = 0x8004_746c;
+pub(super) const TIOCMSET: libc::c_ulong = 0x8004_746d;
 const TIOCNXCL: libc::c_ulong = 0x2000_740e;
 // Darwin thread-safe `_IOR('t', 83, [u8; 128])` alternative to `ptsname`.
 const TIOCPTYGNAME: libc::c_ulong = 0x4080_7453;
+/// The speed in which the ROM of an ESP8266 talks.
+const ESP8266_BOOT: u32 = 74_880;
 
 fn check(rc: libc::c_int) -> io::Result<()> {
     if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
@@ -83,6 +87,18 @@ fn set_line(file: &File, line: libc::c_int, asserted: bool) -> io::Result<()> {
     let request = if asserted { TIOCMBIS } else { TIOCMBIC };
     // SAFETY: both requests read one int from the pointer.
     check(unsafe { libc::ioctl(file.as_raw_fd(), request, &line) })
+}
+
+/// Asserts one line and releases another at the same moment so an ESP8266 reset circuit does not
+/// start the chip before GPIO0 is held low.
+fn swap_lines(file: &File, assert: libc::c_int, release: libc::c_int) -> io::Result<()> {
+    let mut lines: libc::c_int = 0;
+    // SAFETY: both requests use one int behind the pointer.
+    unsafe {
+        check(libc::ioctl(file.as_raw_fd(), TIOCMGET, &mut lines))?;
+        lines = (lines | assert) & !release;
+        check(libc::ioctl(file.as_raw_fd(), TIOCMSET, &lines))
+    }
 }
 
 fn drop_input(file: &File) -> io::Result<()> {
@@ -192,8 +208,8 @@ impl Relay {
     }
 
     /// Open a physical tty exclusively and run the classic EN/IO0 download-mode
-    /// reset sequence of ESP32 chips (IO0 low while EN pulses low -> high).
-    pub fn open_esp(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+    /// reset sequence of ESP chips (IO0 low while EN pulses low -> high).
+    pub fn open_esp(device: &Device, esp8266: bool, authorize: impl Fn() -> Result<()>) -> Result<Self> {
         let pty = pseudo()?;
         let physical = open_tty(device, 115_200, &authorize)?;
         // Wrap immediately so any error below runs `Drop` and clears `TIOCEXCL`.
@@ -202,8 +218,12 @@ impl Relay {
         set_line(&relay.physical, TIOCM_RTS, true)?;
         std::thread::sleep(Duration::from_millis(100));
         authorize()?;
-        set_line(&relay.physical, TIOCM_DTR, true)?;
-        set_line(&relay.physical, TIOCM_RTS, false)?;
+        if esp8266 {
+            swap_lines(&relay.physical, TIOCM_DTR, TIOCM_RTS)?;
+        } else {
+            set_line(&relay.physical, TIOCM_DTR, true)?;
+            set_line(&relay.physical, TIOCM_RTS, false)?;
+        }
         std::thread::sleep(Duration::from_millis(50));
         set_line(&relay.physical, TIOCM_DTR, false)?;
         drop_input(&relay.physical)?;
@@ -214,9 +234,12 @@ impl Relay {
         &self.physical
     }
 
-    /// Pulse EN (RTS) to reboot the ESP32 chip into the newly written application,
+    /// Pulse EN (RTS) to reboot the ESP chip into the newly written application,
     /// then drain the ROM bootloader burst before the relay closes the tty.
-    pub fn hard_reset(&self) -> io::Result<Vec<u8>> {
+    pub fn hard_reset(&self, esp8266: bool) -> io::Result<Vec<u8>> {
+        if esp8266 {
+            raw_at(&self.physical, ESP8266_BOOT)?;
+        }
         for (line, asserted, pause) in PROGRAM {
             set_line(&self.physical, line, asserted)?;
             std::thread::sleep(Duration::from_millis(pause));
@@ -302,8 +325,10 @@ mod tests {
     fn darwin_modem_constants_and_pty_relay() -> Result<()> {
         assert_eq!(TIOCM_DTR, 0x2);
         assert_eq!(TIOCM_RTS, 0x4);
+        assert_eq!(TIOCMGET, 0x4004_746a);
         assert_eq!(TIOCMBIC, 0x8004_746b);
         assert_eq!(TIOCMBIS, 0x8004_746c);
+        assert_eq!(TIOCMSET, 0x8004_746d);
         let (mut board, physical, _) = pseudo()?;
         let (master, slave, name) = pseudo()?;
         assert!(name.starts_with("/dev/"));

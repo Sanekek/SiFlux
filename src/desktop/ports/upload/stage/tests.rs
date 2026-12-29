@@ -29,6 +29,16 @@ fn stage_create_write_drop_and_recovery_work() -> Result<()> {
     drop(stage);
     assert!(!root.join(NAME).exists());
 
+    // ESP8266 stages a Python launcher and `serial/` package tree.
+    let esp8266_stage = Stage::create(&root)?;
+    esp8266_stage.write("launcher.py", b"import esptool\n", false)?;
+    esp8266_stage.folder("serial")?;
+    esp8266_stage.folder("serial/urlhandler")?;
+    esp8266_stage.write("serial/urlhandler/protocol_socket.py", b"# socket\n", false)?;
+    esp8266_stage.writing()?;
+    drop(esp8266_stage);
+    assert!(!root.join(NAME).exists());
+
     // Simulate a crashed write left behind in the staging directory.
     let mut crashed = Stage::create(&root)?;
     crashed.write("application.hex", b"hex", false)?;

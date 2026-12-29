@@ -4,12 +4,12 @@
 use super::relay::{self, Relay};
 use super::stage::Stage;
 use super::{
-    Lease, Outcome, Payload, Port, Progress, rom,
+    Lease, Outcome, Payload, Port, Progress, esptool3, rom,
     route::{self, Route},
 };
 #[cfg(target_os = "linux")]
 use super::{
-    SYS, esptool3,
+    SYS,
     serial::{self, Relay},
 };
 use crate::{
@@ -86,8 +86,11 @@ fn arguments(chip: &str, port: &str, files: Vec<String>) -> Vec<String> {
     .map(String::from)
     .to_vec();
     if chip == "esp8266" {
-        // Version 3 has the same words with underscores in them.
-        for arg in &mut args {
+        // Version 3 has the same option and subcommand words with underscores in them. Never rewrite `port`.
+        for (index, arg) in args.iter_mut().enumerate() {
+            if index == 3 {
+                continue;
+            }
             let word = arg.trim_start_matches('-');
             *arg = format!("{}{}", &arg[..arg.len() - word.len()], word.replace('-', "_"));
         }
@@ -188,13 +191,7 @@ impl Backend {
         deadline: Instant,
     ) -> Result<()> {
         match self {
-            #[cfg(target_os = "linux")]
             Self::Installed if esp8266 => esptool3::stage(control, root, work, deadline),
-            #[cfg(not(target_os = "linux"))]
-            Self::Installed if esp8266 => {
-                let _ = (control, deadline);
-                Err("Uploading to ESP8266 boards needs Linux for now.".into())
-            }
             Self::Installed => {
                 let _ = (control, deadline);
                 let path =
@@ -332,9 +329,6 @@ fn attempt(
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = &backend;
-                if carrier.is_some() {
-                    return Err("Uploading to ESP8266 boards needs Linux for now.".into());
-                }
                 let relay = if native {
                     let relay = if start {
                         Relay::open_usb_jtag(device, &reset, authorize)?
@@ -352,7 +346,11 @@ fn attempt(
                     rom::prepare(relay.physical(), chip, rom::by_hand(board), authorize)?;
                     relay
                 } else {
-                    Relay::open_esp(device, authorize)?
+                    let relay = Relay::open_esp(device, carrier.is_some(), authorize)?;
+                    if let Some(carrier) = carrier {
+                        check_esp8266(&relay, carrier, authorize)?;
+                    }
+                    relay
                 };
                 Ok(Some(relay))
             }
@@ -390,7 +388,12 @@ fn attempt(
         #[cfg(windows)]
         let port = relay.as_ref().map_or_else(|| "fixture".to_owned(), Relay::socket_url);
         let args = arguments(chip_arg, &port, files);
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let (program, mut full_args) = if carrier.is_some() && matches!(backend, Backend::Installed) {
+            esptool3::command(root, stage.path())
+        } else {
+            (stage.path().join(BIN_NAME), Vec::new())
+        };
+        full_args.extend(args.iter().map(String::as_str));
         progress(Progress::WritingAndVerifying);
         authorize()?;
         let mut next = Instant::now();
@@ -427,9 +430,9 @@ fn attempt(
             control,
             root,
             stage.path(),
-            &stage.path().join(BIN_NAME),
+            &program,
             crate::platform::Reach::Everything,
-            &args,
+            &full_args,
             deadline,
             process::PAUSE,
             Some(&on_stdout),
@@ -457,9 +460,9 @@ fn attempt(
                 control,
                 root,
                 stage.path(),
-                &stage.path().join(BIN_NAME),
+                &program,
                 crate::platform::Reach::Everything,
-                &args,
+                &full_args,
                 deadline,
                 process::PAUSE,
                 Some(&on_stdout),
@@ -498,10 +501,7 @@ fn attempt(
             && let Some(relay) = &relay
         {
             // Back to the old sketch.
-            #[cfg(target_os = "linux")]
             let _ = relay.hard_reset(carrier.is_some());
-            #[cfg(not(target_os = "linux"))]
-            let _ = relay.hard_reset();
         }
         let logs = logs?;
         check_device()?;
@@ -515,11 +515,7 @@ fn attempt(
             let family = board.family().name();
             return Err(format!("Expected {count} verified {family} regions, saw {verified}").into());
         }
-        #[cfg(target_os = "linux")]
-        let reset_result = relay.as_ref().map(|relay| relay.hard_reset(carrier.is_some()));
-        #[cfg(not(target_os = "linux"))]
-        let reset_result = relay.as_ref().map(Relay::hard_reset);
-        let running = match reset_result {
+        let running = match relay.as_ref().map(|relay| relay.hard_reset(carrier.is_some())) {
             // The new sketch may switch the USB of its chip off as soon as it starts. Someone has to restart
             // an ESP8266 whose adapter cannot.
             Some(Err(_)) if native || carrier.is_some() => false,
@@ -554,7 +550,6 @@ fn runs(esp8266: Option<Carrier>, said: &str) -> bool {
 }
 
 /// Make sure that an ESP8266 waits for a program. Otherwise the board goes back to its old sketch.
-#[cfg(target_os = "linux")]
 fn check_esp8266(relay: &Relay, carrier: Carrier, authorize: impl Fn() -> Result<()>) -> Result<()> {
     rom::check_esp8266(relay.physical(), carrier, authorize).inspect_err(|_| {
         let _ = relay.hard_reset(true);

@@ -1,4 +1,4 @@
-//! Windows and macOS, where ESP32 simulation, ESP8266 uploads and command-line assistants do not work yet.
+//! Windows and macOS, where ESP32 simulation, external apps and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
 
@@ -48,18 +48,15 @@ fn esp32_simulation_explains_what_is_missing() {
 }
 
 #[test]
-fn boards_and_uploads_explain_what_is_missing() {
+fn boards_and_uploads_open_on_every_system() {
     let (_fixture, mut app, ctx) = desktop();
     assert!(embedded_lab::desktop::ports::discover().is_ok());
-    for board in ["uno", "esp32"] {
+    for board in ["uno", "esp32", "d1-mini"] {
         app.select_board(named(board)).unwrap();
         app.ask_upload(&ctx);
         assert!(matches!(app.dialog, Some(Dialog::Upload(_))), "{board}");
         app.dialog = None;
     }
-    app.select_board(named("d1-mini")).unwrap();
-    app.ask_upload(&ctx);
-    assert!(app.notice.contains(WHY) && app.upload.is_none() && app.dialog.is_none(), "{}", app.notice);
 }
 
 #[test]

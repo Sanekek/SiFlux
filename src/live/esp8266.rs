@@ -1,6 +1,5 @@
 //! Builds for ESP8266 boards on every system. SiFlux has no simulator for them.
 use super::*;
-#[cfg(target_os = "linux")]
 use crate::desktop::ports::upload::Firmware;
 
 const PACKAGES: &str = "data/packages/esp8266";
@@ -10,7 +9,7 @@ pub(super) const LONGEST_PATH: usize = 206;
 const CORE: &str = "hardware/esp8266/3.1.2";
 const COMPILER: &str = "tools/xtensa-lx106-elf-gcc/3.1.0-gcc10.3-e5f9fec/bin/xtensa-lx106-elf-g++";
 /// Runs the build steps of the core. On Linux it only starts the Python of the system.
-const PYTHON: &str = "tools/python3/3.7.2-post1/python3";
+pub(crate) const PYTHON: &str = "tools/python3/3.7.2-post1/python3";
 
 const COMPILER_SHA256: &str = if cfg!(windows) {
     "ac810fe7a99f54f29db711d2da8f9effe10afb6485a33eb255cce84a02edeaec"
@@ -19,7 +18,7 @@ const COMPILER_SHA256: &str = if cfg!(windows) {
 } else {
     "73e00b9ece949c2d8c7cec41696cf3425c40577b07c5238c9328c6e35c90c5df"
 };
-const PYTHON_SHA256: &str = if cfg!(windows) {
+pub(crate) const PYTHON_SHA256: &str = if cfg!(windows) {
     "4695914575f30e2ffe1807bf6a032eaebe241809abf97f65f161b7d0ff0031c9"
 } else if cfg!(target_os = "macos") {
     "41cdb4be230415f56a10d80ddc4e2755e2593530f5ba6ed80056f585dcad282a"
@@ -189,14 +188,10 @@ pub(super) fn build(
         without_python_warnings(&mut logs[1]);
         result["compiler_output"] = json!(process::redact_compiler_output(&logs, &data_root(root, board), &work));
     }
-    #[cfg(target_os = "linux")]
-    {
-        result["firmware"] = prepare_firmware(board, &image)?;
-    }
+    result["firmware"] = prepare_firmware(board, &image)?;
     write_json(dir, "build.json", &result)?;
     fs::remove_dir_all(work)?;
     control.check(deadline)?;
-    #[cfg(target_os = "linux")]
     hand_over(control, Firmware::esp8266(board, image))?;
     fs::remove_file(dir.join("incomplete"))?;
     Ok(result)

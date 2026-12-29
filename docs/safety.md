@@ -18,8 +18,8 @@ Contents: [Project trust and builds](#project-trust-and-builds) · [Assistants a
 - The user can let external apps build what was made in SiFlux since it started without
   that question. This is off by default. A project that was opened, changed by another
   program, or has unreviewed library include warnings still needs the user's trust.
-- On Linux, these builds can read only the project, its libraries and the tools. Where
-  a system can't limit that, the trust window says so.
+- On Linux and macOS, these builds can read only the project, its libraries and
+  the tools. Where a system can't limit that, the trust window says so.
 - They get no shell, files outside the project or network listeners.
 
 ## Assistants and MCP

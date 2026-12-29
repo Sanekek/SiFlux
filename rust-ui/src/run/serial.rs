@@ -36,7 +36,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) 
                     }
                 } else if !draft.is_empty() {
                     let tip = if parsed.is_some() {
-                        "Unsupported Linux baud rate. Choose a standard rate such as 9600 or 115200."
+                        "Unsupported baud rate. Choose a standard rate such as 9600 or 115200."
                     } else {
                         "Enter a whole number from 1 to 4,294,967,295"
                     };
@@ -300,7 +300,10 @@ impl Monitor {
                 let (label, tip) = match &self.destination {
                     super::Destination::Board(Some(tty)) => (
                         "Connect",
-                        format!("Open /dev/{tty} at the selected baud rate. Sending requires approval."),
+                        format!(
+                            "Open {} at the selected baud rate. Sending requires approval.",
+                            embedded_lab::desktop::ports::port_path(tty)
+                        ),
                     ),
                     _ => ("Connect…", "Choose a USB port, then open the serial monitor.".to_owned()),
                 };
@@ -368,7 +371,9 @@ impl Monitor {
         let board = self.source.as_ref().map(|(_, board)| *board);
         let esp_mode = board.and_then(|board| esp_uart_mode(board.id));
         let board_hint = match &self.destination {
-            super::Destination::Board(Some(tty)) => Some(format!("Connect to /dev/{tty} to send")),
+            super::Destination::Board(Some(tty)) => {
+                Some(format!("Connect to {} to send", embedded_lab::desktop::ports::port_path(tty)))
+            }
             super::Destination::Board(None) => Some("Choose a USB port in the toolbar to send".to_owned()),
             super::Destination::Simulator => None,
         };

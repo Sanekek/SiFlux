@@ -1,24 +1,27 @@
-//! Linux physical serial monitor with optional operator-approved TX.
-//! Reuses the upload boundary's USB identification, single-use consent, TTL,
-//! advisory USB lock and exclusive tty open without pulsing DTR/RTS.
-use super::{
-    Port,
-    upload::{
-        Device, SYS, TTL,
-        serial::{drop_input, open_device_tty},
-    },
+//! Physical serial monitor with optional operator-approved TX.
+//! Enforces USB identification, single-use consent, TTL, per-USB-device locking
+//! and exclusive port open without pulsing DTR/RTS to trigger a manual reset.
+use super::Port;
+#[cfg(not(target_os = "linux"))]
+use super::sys::{self, Device};
+#[cfg(target_os = "linux")]
+use super::upload::{
+    Device, SYS,
+    serial::{drop_input, open_device_tty},
 };
 use crate::{Result, desktop::UART_MESSAGE_LIMIT};
+use std::time::{Duration, Instant, SystemTime};
+#[cfg(target_os = "linux")]
 use std::{
     fs::File,
     io::{self, Read, Write},
     path::Path,
     thread,
-    time::{Duration, Instant, SystemTime},
 };
 
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-const OLD_INPUT: Duration = Duration::from_millis(30);
+pub(super) const TTL: Duration = Duration::from_secs(30);
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const OLD_INPUT: Duration = Duration::from_millis(30);
 
 pub const BAUD_RATES: &[u32] = &[
     50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 74880, 115200,
@@ -29,7 +32,7 @@ fn supported(baud: u32) -> Result<()> {
     if is_supported_baud(baud) {
         return Ok(());
     }
-    Err(format!("Unsupported Linux baud rate {baud}. Choose a standard rate such as 9600 or 115200.").into())
+    Err(format!("Unsupported baud rate {baud}. Choose a standard rate such as 9600 or 115200.").into())
 }
 
 pub fn is_supported_baud(baud: u32) -> bool {
@@ -37,7 +40,17 @@ pub fn is_supported_baud(baud: u32) -> bool {
 }
 
 pub fn review(port: &Port, baud: u32) -> Result<Review> {
-    Review::prepare(Path::new(SYS), port, baud)
+    #[cfg(target_os = "linux")]
+    {
+        Review::prepare(Path::new(SYS), port, baud)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        supported(baud)?;
+        let device = Device::identify(port)?;
+        device.check()?;
+        Ok(Review { device, baud })
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -54,6 +67,7 @@ pub struct Review {
 }
 
 impl Review {
+    #[cfg(target_os = "linux")]
     fn prepare(sys: &Path, port: &Port, baud: u32) -> Result<Self> {
         supported(baud)?;
         let device = Device::identify(sys, port)?;
@@ -101,6 +115,7 @@ impl Grant {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     pub fn open(self) -> Result<Session> {
         let write = self.allow_tx;
         self.open_at(Path::new(SYS), |device, baud, authorize| {
@@ -110,6 +125,21 @@ impl Grant {
         })
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub fn open(self) -> Result<Session> {
+        let write = self.allow_tx;
+        self.check_ttl()?;
+        self.review.device.check()?;
+        let lock = self.review.device.lock_usb()?;
+        let authorize = || {
+            self.check_ttl()?;
+            self.review.device.check()
+        };
+        let stream = sys::open(&self.review.device, write, self.review.baud, lock, &authorize)?;
+        Ok(Session { device: self.review.device, stream, baud: self.review.baud, allow_tx: self.allow_tx })
+    }
+
+    #[cfg(target_os = "linux")]
     fn open_at(
         self,
         sys: &Path,
@@ -129,6 +159,7 @@ impl Grant {
 
 /// A USB-UART chip hands over what it received before the port was open, often at another speed. It takes
 /// a few milliseconds, during which a board that restarts says nothing yet. Built-in USB has no such chip.
+#[cfg(target_os = "linux")]
 fn drop_old_input(port: &Port, file: &File) -> io::Result<()> {
     if port.driver.as_deref() != Some("cdc_acm") {
         thread::sleep(OLD_INPUT);
@@ -155,12 +186,15 @@ pub enum WriteError {
     Disconnected(String),
 }
 
-/// Holds the exclusive tty descriptor and the per-USB-device lock.
+/// Holds the exclusive serial descriptor/handle and the per-USB-device lock.
 /// Dropping the session releases both so uploads or other tools can open it.
 #[must_use]
 pub struct Session {
     device: Device,
+    #[cfg(target_os = "linux")]
     file: File,
+    #[cfg(not(target_os = "linux"))]
+    stream: sys::Stream,
     baud: u32,
     allow_tx: bool,
 }
@@ -183,9 +217,21 @@ impl Session {
     }
 
     pub fn set_baud(&mut self, baud: u32) -> Result<()> {
-        self.set_baud_at(Path::new(SYS), baud)
+        #[cfg(target_os = "linux")]
+        {
+            self.set_baud_at(Path::new(SYS), baud)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            supported(baud)?;
+            self.device.check()?;
+            self.stream.set_baud(baud, self.baud)?;
+            self.baud = baud;
+            Ok(())
+        }
     }
 
+    #[cfg(target_os = "linux")]
     fn set_baud_at(&mut self, sys: &Path, baud: u32) -> Result<()> {
         supported(baud)?;
         self.device.check(sys)?;
@@ -195,18 +241,44 @@ impl Session {
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> ReadStatus {
-        match self.file.read(buf) {
-            Ok(0) => ReadStatus::Closed("Serial connection closed".into()),
-            Ok(n) => ReadStatus::Bytes(n),
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => ReadStatus::Empty,
-            Err(e) => ReadStatus::Closed(e.to_string()),
+        #[cfg(target_os = "linux")]
+        {
+            match self.file.read(buf) {
+                Ok(0) => ReadStatus::Closed("Serial connection closed".into()),
+                Ok(n) => ReadStatus::Bytes(n),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => ReadStatus::Empty,
+                Err(e) => ReadStatus::Closed(e.to_string()),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.stream.read(buf)
         }
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> std::result::Result<usize, WriteError> {
-        self.write_at(Path::new(SYS), bytes)
+        #[cfg(target_os = "linux")]
+        {
+            self.write_at(Path::new(SYS), bytes)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if !self.allow_tx {
+                return Err(WriteError::Rejected("Sending is disabled for this read-only session.".into()));
+            }
+            if bytes.is_empty() || bytes.len() > UART_MESSAGE_LIMIT {
+                return Err(WriteError::Rejected(format!(
+                    "Send between 1 and {UART_MESSAGE_LIMIT} bytes per message."
+                )));
+            }
+            if let Err(error) = self.device.check() {
+                return Err(WriteError::Disconnected(error.to_string()));
+            }
+            self.stream.write(bytes, Instant::now() + WRITE_TIMEOUT)
+        }
     }
 
+    #[cfg(target_os = "linux")]
     fn write_at(&mut self, sys: &Path, bytes: &[u8]) -> std::result::Result<usize, WriteError> {
         if !self.allow_tx {
             return Err(WriteError::Rejected("Sending is disabled for this read-only session.".into()));
@@ -258,18 +330,33 @@ impl Session {
     }
 
     pub fn is_unplugged(&self) -> bool {
-        self.device.is_unplugged(Path::new(SYS))
+        #[cfg(target_os = "linux")]
+        {
+            self.device.is_unplugged(Path::new(SYS))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.device.is_unplugged()
+        }
     }
 
     pub fn check_connected(&self) -> Result<()> {
-        self.device.check(Path::new(SYS))
+        #[cfg(target_os = "linux")]
+        {
+            self.device.check(Path::new(SYS))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.stream.check_comm()?;
+            self.device.check()
+        }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn check_at(&self, sys: &Path) -> Result<()> {
         self.device.check(sys)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

@@ -25,16 +25,18 @@
 | Code helper | Yes | Yes | Yes |
 | ESP8266 builds | Yes | Yes | Yes, with Rosetta |
 | ESP32 builds and simulation | Yes | | |
-| Uploads, serial monitor | Yes | | |
+| USB port list, serial monitor | Yes | Yes | Yes |
+| Uploads | Yes | | |
 | Repair sessions | Yes | | |
 | Command-line assistants, MCP bridge | Yes | | |
 
 CI installs the compiler, builds sketches and simulates them on all three systems.
 On Windows 11 the window, compiler setup, AVR builds and simulation, wiring,
-saving and buzzer sound have been verified on a real PC. Nobody has used SiFlux
-on a real Mac yet, and nobody has heard its sound on a Mac. Next: first
-pre-release and Mac check, then serial monitor, uploads, ESP32 and command-line
-assistants.
+saving and buzzer sound have been verified on a real PC. USB port discovery and
+the serial monitor are implemented on Windows and macOS, awaiting real-board
+testing. Nobody has used SiFlux on a real Mac yet, and nobody has heard its
+sound on a Mac. Next: real-board serial monitor tests on Windows, then uploads,
+ESP32 and command-line assistants.
 
 ## Boards
 

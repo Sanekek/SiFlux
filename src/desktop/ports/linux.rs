@@ -1,0 +1,182 @@
+//! Passive Linux USB serial inventory via sysfs.
+//! Never open a tty, query a USB endpoint, or derive authority from a row.
+use super::{ENTRY_LIMIT, Inventory, OWN_SERIAL, PORT_LIMIT, Port, display_text};
+use crate::{Result, live::read};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub(super) fn discover() -> Result<Inventory> {
+    scan(Path::new("/sys"))
+}
+
+pub(super) fn attachment(port: &Port) -> Option<String> {
+    attachment_at(Path::new("/sys"), port)
+}
+
+pub(super) fn attachment_at(sys: &Path, port: &Port) -> Option<String> {
+    let (now, usb, _) = connection(sys, port.tty.clone()).ok()?;
+    (now == *port).then(|| place(&usb).ok()).flatten()
+}
+
+/// The USB place and the number that Linux gave this connection.
+fn place(usb: &Path) -> Result<String> {
+    let number: u32 = std::str::from_utf8(&read(&usb.join("devnum"), 12)?)?.trim_end().parse()?;
+    let place = usb.file_name().and_then(|name| name.to_str()).ok_or("Missing USB location")?;
+    Ok(format!("{place}:{number}"))
+}
+
+pub(super) fn scan(sys: &Path) -> Result<Inventory> {
+    let mut inventory = Inventory::default();
+    let mut candidates = Vec::new();
+    for (index, entry) in fs::read_dir(sys.join("class/tty"))?.enumerate() {
+        if index == ENTRY_LIMIT {
+            inventory.truncated = true;
+            break;
+        }
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if let Some(number) = name.strip_prefix("ttyACM").or_else(|| name.strip_prefix("ttyUSB"))
+            && !number.is_empty()
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            candidates.push(name);
+        }
+    }
+    candidates.sort_unstable();
+    inventory.truncated |= candidates.len() > PORT_LIMIT;
+    for tty in candidates.into_iter().take(PORT_LIMIT) {
+        match inspect(sys, tty) {
+            Ok(port) => inventory.ports.push(port),
+            Err(_) => inventory.skipped += 1,
+        }
+    }
+    Ok(inventory)
+}
+
+fn usb_id(path: &Path) -> Result<u16> {
+    let raw = read(path, 6)?;
+    let value = std::str::from_utf8(&raw)?.trim_end();
+    if value.len() != 4 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid USB identifier".into());
+    }
+    Ok(u16::from_str_radix(value, 16)?)
+}
+
+fn inspect(sys: &Path, tty: String) -> Result<Port> {
+    Ok(connection(sys, tty)?.0)
+}
+
+pub(super) fn connection(sys: &Path, tty: String) -> Result<(Port, PathBuf, PathBuf)> {
+    let link = sys.join("class/tty").join(&tty);
+    let target = link.canonicalize()?;
+    let devices = sys.join("devices");
+    if !target.starts_with(&devices) || target.file_name() != Some(tty.as_ref()) {
+        return Err("Unexpected tty location".into());
+    }
+    // CDC ACM and USB serial drivers have different tty nesting depths.
+    // The USB interface (e.g. 1-2:1.0) sits directly under its device (1-2).
+    let interface = target
+        .ancestors()
+        .take(8)
+        .find(|dir| {
+            let Some((device, _)) = dir.file_name().and_then(|s| s.to_str()).and_then(|s| s.split_once(':'))
+            else {
+                return false;
+            };
+            device.contains('-') && dir.parent().and_then(Path::file_name) == Some(device.as_ref())
+        })
+        .ok_or("Missing USB interface")?;
+    let usb = interface.parent().ok_or("Missing USB device")?;
+    let vendor = usb_id(&usb.join("idVendor"))?;
+    let product = usb_id(&usb.join("idProduct"))?;
+    let driver = fs::read_link(interface.join("driver"))
+        .ok()
+        .and_then(|path| display_text(path.file_name()?.as_encoded_bytes()));
+    let serial = read(&usb.join("serial"), 130).ok().and_then(|raw| display_text(&raw));
+    let connection =
+        if serial.as_ref().is_some_and(|serial| serial.len() >= OWN_SERIAL) { None } else { Some(place(usb)?) };
+    if link.canonicalize()? != target {
+        return Err("Port changed during discovery".into());
+    }
+    Ok((Port { tty, vendor, product, driver, serial, connection }, usb.to_owned(), target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn refresh_handles_usb_interfaces_duplicates_and_port_reuse() -> Result<()> {
+        let root = std::env::temp_dir().join(crate::live::new_id("ports µ")?);
+        let class = root.join("class/tty");
+        fs::create_dir_all(&class)?;
+        fs::create_dir(class.join("ttyS0"))?;
+        fs::create_dir(class.join("ttyUSBwrong"))?;
+        assert!(scan(&root)?.ports.is_empty());
+        for (path, name, driver) in [("1-2", "ttyUSB0", "ch341"), ("1-3", "ttyACM0", "cdc_acm")] {
+            let usb = root.join("devices/usb1").join(path);
+            let interface = usb.join(format!("{path}:1.0"));
+            let parent = if driver == "ch341" { interface.join(name) } else { interface.clone() };
+            let target = parent.join("tty").join(name);
+            fs::create_dir_all(&target)?;
+            symlink(&target, class.join(name))?;
+            symlink(format!("../../drivers/{driver}"), interface.join("driver"))?;
+            fs::write(usb.join("idVendor"), "2341\r\n")?;
+            fs::write(usb.join("idProduct"), "0043\n")?;
+            fs::write(usb.join("serial"), "duplicate\n")?;
+            fs::write(usb.join("devnum"), "14\n")?;
+        }
+        let rows = scan(&root)?;
+        assert_eq!(rows.skipped, 0);
+        assert_eq!(rows.ports.len(), 2);
+        assert_eq!(rows.ports[0].tty, "ttyACM0");
+        assert_eq!(rows.ports[0].driver.as_deref(), Some("cdc_acm"));
+        assert_eq!(rows.ports[1].driver.as_deref(), Some("ch341"));
+        assert_eq!(rows.ports[1].serial.as_deref(), Some("duplicate"));
+        assert_eq!(rows.ports[0].connection.as_deref(), Some("1-3:14"));
+        assert_eq!((rows.ports[0].vendor, rows.ports[0].product), (0x2341, 0x43));
+        fs::remove_file(class.join("ttyUSB0"))?;
+        let usb = root.join("devices/usb1/1-3");
+        fs::remove_file(usb.join("serial"))?;
+        assert!(scan(&root)?.ports[0].serial.is_none());
+        fs::write(usb.join("serial"), "bad\x1b[0m")?;
+        assert!(scan(&root)?.ports[0].serial.is_none());
+        let replacement = root.join("devices/usb1/1-2");
+        let target = replacement.join("1-2:1.0/tty/ttyACM0");
+        fs::create_dir_all(&target)?;
+        fs::write(replacement.join("serial"), "0123456789AB")?;
+        fs::remove_file(class.join("ttyACM0"))?;
+        symlink(target, class.join("ttyACM0"))?;
+        let refreshed = scan(&root)?;
+        assert_eq!(refreshed.ports.len(), 1);
+        assert_eq!(refreshed.ports[0].serial.as_deref(), Some("0123456789AB"));
+        assert!(refreshed.ports[0].connection.is_none());
+        let usb = replacement;
+        fs::write(usb.join("idVendor"), "bad!")?;
+        assert_eq!(scan(&root)?.skipped, 1);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn missing_tree_escaped_links_and_truncation_are_visible() -> Result<()> {
+        let root = std::env::temp_dir().join(crate::live::new_id("ports")?);
+        assert!(scan(&root).is_err());
+        let class = root.join("class/tty");
+        fs::create_dir_all(&class)?;
+        let outside = root.join("outside/ttyUSB0");
+        fs::create_dir_all(&outside)?;
+        symlink(outside, class.join("ttyUSB0"))?;
+        for i in 1..=PORT_LIMIT {
+            symlink("missing", class.join(format!("ttyUSB{i}")))?;
+        }
+        let rows = scan(&root)?;
+        assert!(rows.truncated && rows.ports.is_empty());
+        assert_eq!(rows.skipped, PORT_LIMIT);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}

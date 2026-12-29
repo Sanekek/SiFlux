@@ -14,10 +14,10 @@ use eframe::egui::*;
 use embedded_lab::desktop::{
     Board,
     ports::{
-        Port, attachment,
+        Port, attachment, port_path,
         upload::{
-            Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, after_upload, recover_upload,
-            settled,
+            self, Decision, Firmware, Interrupted, Outcome, Progress, Review, Upload, after_upload,
+            recover_upload, settled,
         },
     },
 };
@@ -85,6 +85,10 @@ impl App {
             self.ask_program(ctx);
             return;
         }
+        if let Err(error) = upload::check_available() {
+            self.notice = error.to_string();
+            return;
+        }
         if self.monitor.busy() || self.upload_busy() || !self.agent.ready() || !self.finish_fields() {
             return;
         }
@@ -99,6 +103,10 @@ impl App {
     }
 
     pub(crate) fn continue_upload_with_port(&mut self, ctx: &Context) {
+        if let Err(error) = upload::check_available() {
+            self.notice = error.to_string();
+            return;
+        }
         if self.upload_busy() || self.agent.uploads.busy() {
             self.notice = "Wait until the current upload ends, or stop it.".into();
             return;
@@ -152,7 +160,7 @@ impl App {
             Checked { review, place }
         }) {
             Ok(handle) => {
-                self.notice = format!("Checking /dev/{}…", port.tty);
+                self.notice = format!("Checking {}…", port_path(&port.tty));
                 self.upload = Some(InlineUpload::Checking { port, asked, handle });
             }
             Err(error) => self.upload_failed(format!("Upload did not start. {error}"), false),
@@ -169,7 +177,7 @@ impl App {
         }
         match Job::start(review, firmware, asked, ctx.clone()) {
             Ok(job) => {
-                self.notice = format!("Uploading to /dev/{tty}…");
+                self.notice = format!("Uploading to {}…", port_path(&tty));
                 if reconnects {
                     self.notice += " The board may reconnect once.";
                 }
@@ -400,8 +408,9 @@ pub(crate) fn show_inline_banner(
             } else {
                 build_progress
             };
-            let meta =
-                selected_port.map(|p| format!("{sketch} · /dev/{}", p.tty)).unwrap_or_else(|| sketch.to_owned());
+            let meta = selected_port
+                .map(|p| format!("{sketch} · {}", port_path(&p.tty)))
+                .unwrap_or_else(|| sketch.to_owned());
             if crate::run::build_view::progress_banner(
                 ui,
                 pct,
@@ -416,7 +425,7 @@ pub(crate) fn show_inline_banner(
             return action;
         }
         InlineUpload::Checking { port, .. } => {
-            let stage = format!("Checking /dev/{}…", port.tty);
+            let stage = format!("Checking {}…", port_path(&port.tty));
             let meta = friendly_bridge(port);
             if crate::run::build_view::progress_banner(ui, 5, TEAL, &stage, meta, None, true) {
                 action = InlineAction::Dismiss;
@@ -425,7 +434,7 @@ pub(crate) fn show_inline_banner(
         }
         InlineUpload::Running { tty, job } => {
             let (pct, stage) = if job.stopping { (0, "Cancelling upload…") } else { job.progress() };
-            let meta = format!("/dev/{tty}");
+            let meta = port_path(tty);
             if crate::run::build_view::progress_banner(
                 ui,
                 pct,
@@ -453,8 +462,9 @@ pub(crate) fn show_inline_banner(
                     ui.set_height(20.);
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.;
-                        ui.label(RichText::new(format!("✔ Uploaded {size} · /dev/{tty}")).color(TEAL))
-                            .on_hover_text(format!("Verified {bytes} bytes on /dev/{tty}"));
+                        let path = port_path(tty);
+                        ui.label(RichText::new(format!("✔ Uploaded {size} · {path}")).color(TEAL))
+                            .on_hover_text(format!("Verified {bytes} bytes on {path}"));
                         if let Some(start) = start {
                             ui.label(RichText::new(*start).color(INK));
                         }
@@ -689,7 +699,7 @@ fn confirmation(
         ui.spacing_mut().item_spacing = vec2(8., 10.);
         let mut rows = vec![
             ("Sketch", format!("{sketch} · {size_summary}"), true),
-            ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), false),
+            ("Port", format!("{} · {} (USB {location})", port_path(&port.tty), friendly_bridge(port)), false),
         ];
         rows.extend(board.summary().map(|settings| ("Settings", settings, false)));
         target_card(ui, &rows);

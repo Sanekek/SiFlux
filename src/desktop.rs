@@ -1,8 +1,7 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
-/// USB boards. Windows and macOS get the same functions, which report that nothing is there yet.
-#[cfg_attr(not(target_os = "linux"), path = "desktop/ports/unavailable.rs")]
+/// USB boards. Discovery and the serial monitor work on Linux, Windows and macOS; uploads need Linux for now.
 pub mod ports;
 pub mod serial;
 use crate::boards;

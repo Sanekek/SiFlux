@@ -1,7 +1,6 @@
-//! Windows and macOS, where ESP32, boards and command-line assistants do not work yet.
+//! Windows and macOS, where ESP32, uploads and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
-use crate::device::ports;
 
 const WHY: &str = "needs Linux for now";
 
@@ -41,13 +40,9 @@ fn esp32_builds_explain_what_is_missing() {
 #[test]
 fn boards_and_uploads_explain_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
-    app.dialog = Some(Dialog::Ports(ports::Ports::load(&ctx)));
-    let text = settle(&mut app, &ctx);
-    assert!(text.contains(WHY), "{text}");
-    app.dialog = None;
+    assert!(embedded_lab::desktop::ports::discover().is_ok());
     app.ask_upload(&ctx);
-    let text = settle(&mut app, &ctx);
-    assert!(text.contains(WHY) && app.upload.is_none(), "{text}");
+    assert!(app.notice.contains(WHY) && app.upload.is_none() && app.dialog.is_none(), "{}", app.notice);
 }
 
 #[test]

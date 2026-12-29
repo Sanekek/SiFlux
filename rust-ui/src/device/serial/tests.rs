@@ -62,15 +62,17 @@ fn a_lost_board_leaves_the_status_bar_and_the_selection() {
     let (_fixture, mut app, _) = crate::tests::desktop();
     let own_serial = port();
     let shared_chip = Port { connection: Some("3-1:14".into()), ..port() };
+    let path = port_path("ttyUSB0");
+    let closed_msg = format!("Serial monitor closed {path}. Port busy");
     for (port, unplugged, kept, notice) in [
         (&shared_chip, true, false, "was disconnected. Connect it and choose its port again."),
         (&own_serial, true, true, "was disconnected."),
-        (&shared_chip, false, true, "Serial monitor closed /dev/ttyUSB0. Port busy"),
+        (&shared_chip, false, true, closed_msg.as_str()),
     ] {
         let mut shared = Shared::new(Status::Connected, 115200);
         shared.end("Port busy".into(), unplugged);
         app.selected_port = Some(port.clone());
-        app.notice = "Connected to /dev/ttyUSB0".into();
+        app.notice = format!("Connected to {path}");
         app.monitor.physical = Some(Physical::pretend(shared));
         app.poll_serial_end();
         assert_eq!(app.selected_port.is_some(), kept, "{notice}");

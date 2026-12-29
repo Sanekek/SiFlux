@@ -60,7 +60,7 @@ jobs:
               --disable-tools \
               --disable-guest-agent \
               --disable-user \
-              --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
+              --extra-cflags="-O2" \
               || { cat meson-logs/meson-log.txt && false; }
             ninja -C /work/build qemu-system-xtensa qemu-system-riscv32
             strip /work/build/qemu-system-xtensa /work/build/qemu-system-riscv32
@@ -116,20 +116,21 @@ jobs:
           persist-credentials: false
       - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
         with:
-          msystem: MINGW64
+          msystem: UCRT64
+          update: true
           cache: true
           install: >-
             diffutils
             patch
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-glib2
-            mingw-w64-x86_64-libgcrypt
-            mingw-w64-x86_64-libiconv
-            mingw-w64-x86_64-meson
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-pixman
-            mingw-w64-x86_64-pkg-config
-            mingw-w64-x86_64-python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-libgcrypt
+            mingw-w64-ucrt-x86_64-libiconv
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pixman
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
       - name: Fetch and patch sources
         run: |
           python3 .github/scripts/build_qemu.py fetch --cache cache
@@ -153,12 +154,12 @@ jobs:
             --disable-tools \
             --disable-guest-agent \
             --disable-user \
-            --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
+            --extra-cflags="-O2" \
             || { cat meson-logs/meson-log.txt && false; }
           MSYS_BASE=$(cygpath -w / | sed 's/\\/\//g; s|/$||')
           MSYS_BASE=${MSYS_BASE/:/\$:}
           sed -i -E \
-            "s|[^ ]*/mingw64/lib/libintl\.dll\.a|${MSYS_BASE}/mingw64/lib/libintl.a|g; s|[^ ]*/mingw64/lib/libiconv\.dll\.a|${MSYS_BASE}/mingw64/lib/libiconv.a|g" \
+            "s|[^ ]*/ucrt64/lib/libintl\.dll\.a|${MSYS_BASE}/ucrt64/lib/libintl.a|g; s|[^ ]*/ucrt64/lib/libiconv\.dll\.a|${MSYS_BASE}/ucrt64/lib/libiconv.a|g" \
             build.ninja
           ninja qemu-system-xtensa.exe qemu-system-riscv32.exe
           strip qemu-system-xtensa.exe qemu-system-riscv32.exe
@@ -209,9 +210,8 @@ jobs:
       - name: Configure and build QEMU
         run: |
           export PATH="$(python3 -m site --user-base)/bin:$PATH"
-          mkdir -p work/build
-          cd work/build
-          ../src/configure \
+          cd work/src
+          ./configure \
             --target-list=xtensa-softmmu,riscv32-softmmu \
             --python=python3 \
             --disable-download \
@@ -226,10 +226,10 @@ jobs:
             --disable-tools \
             --disable-guest-agent \
             --disable-user \
-            --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
-            || { cat meson-logs/meson-log.txt && false; }
-          ninja qemu-system-xtensa qemu-system-riscv32
-          strip qemu-system-xtensa qemu-system-riscv32
+            --extra-cflags="-O2" \
+            || { cat build/meson-logs/meson-log.txt && false; }
+          ninja -C build qemu-system-xtensa qemu-system-riscv32
+          strip build/qemu-system-xtensa build/qemu-system-riscv32
       - name: Package macOS simulator
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -248,7 +248,7 @@ jobs:
             --target macos-arm64 \
             --version "$VERSION" \
             --src work/src \
-            --build work/build \
+            --build work/src/build \
             --out-dir dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -454,7 +454,7 @@ impl App {
                 return;
             }
             // Without a simulator, a build is what remains of a check.
-            let simulate = action == "check" && embedded_lab::desktop::can_simulate(self.board().id);
+            let simulate = action == "check" && embedded_lab::desktop::check_simulate(self.board().id).is_ok();
             if simulate && self.project.standalone_only() {
                 self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
                 self.agent.pause_queue();

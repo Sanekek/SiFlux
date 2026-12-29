@@ -187,7 +187,7 @@ pub use crate::language;
 pub fn rename_folders(text: &str, folders: &[(&std::path::Path, &str)]) -> String {
     process::redact(text, folders, cfg!(windows))
 }
-pub use crate::live::{can_check, can_simulate, check_pin};
+pub use crate::live::{can_check, can_simulate, check_pin, check_simulate};
 
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
@@ -430,6 +430,9 @@ fn request_with_tools(
         return crate::design::propose(bytes);
     }
     let (sketch, kit) = prepared(input)?;
+    if sketch.simulate {
+        check_simulate(sketch.board.id)?;
+    }
     live::check_host(sketch.board.family())?;
     crate::platform::check_tool_support()?;
     if let Some(graph) = kit {

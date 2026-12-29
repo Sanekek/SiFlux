@@ -405,9 +405,10 @@ impl Watch {
         &mut self,
         ui: &mut Ui,
         on_sim: bool,
-        sim_available: bool,
+        sim_unavailable: Option<&str>,
         current: Option<&Port>,
     ) -> Option<Pick> {
+        let sim_available = sim_unavailable.is_none();
         self.tick(ui.ctx());
         let width = 264.;
         ui.set_width(width);
@@ -423,14 +424,7 @@ impl Watch {
                 (if sim_available { "" } else { "Build only" }, MUTED),
                 true,
             );
-            if sim
-                .on_hover_text(if sim_available {
-                    "Offline · nothing touches USB"
-                } else {
-                    "No simulator for this board"
-                })
-                .clicked()
-            {
+            if sim.on_hover_text(sim_unavailable.unwrap_or("Offline · nothing touches USB")).clicked() {
                 picked = Some(Pick::Simulator);
             }
             menu_separator(ui);

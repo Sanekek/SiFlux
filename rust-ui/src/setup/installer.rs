@@ -9,7 +9,7 @@ use crate::{
     libraries::catalog::net::{self, Redirects, Remote, Transfer},
 };
 use embedded_lab::{
-    desktop::{AVRDUDE, Family, PROGRAMS, language, packages, tool},
+    desktop::{AVRDUDE, Family, PROGRAMS, language, packages},
     platform::{self, Dir},
 };
 use serde::Deserialize;
@@ -84,8 +84,12 @@ impl Part {
                  runs them. Everything else in this list needs it too."
             }
             Self::Esp32 => {
-                "Builds sketches for ESP32 boards. Running them in the simulator needs one more download, \
-                 which the setup guide explains."
+                if cfg!(target_os = "linux") {
+                    "Builds sketches for ESP32 boards. Running them in the simulator needs one more download, \
+                     which the setup guide explains."
+                } else {
+                    "Builds sketches for ESP32 boards. Simulation and ESP32 uploads need Linux for now."
+                }
             }
             Self::Esp8266 => {
                 "Builds sketches for NodeMCU, D1 mini and other ESP8266 boards. SiFlux has no simulator for \
@@ -230,9 +234,13 @@ impl Part {
     fn finish(self, stage: &Stage) -> Result<()> {
         let folder = &stage.path();
         let programs = match self {
-            Self::Avr => PROGRAMS.iter().chain([&AVRDUDE]).map(|name| tool(folder, name)).collect(),
+            Self::Avr => PROGRAMS
+                .iter()
+                .chain([&AVRDUDE])
+                .map(|name| stage.join_rel(&format!("{name}{}", env::consts::EXE_SUFFIX)))
+                .collect(),
             Self::Esp32 | Self::Esp8266 => vec![],
-            Self::Helper => vec![tool(&folder.join("bin"), "clangd")],
+            Self::Helper => vec![stage.join_rel(&format!("bin/clangd{}", env::consts::EXE_SUFFIX))],
         };
         for program in programs {
             platform::make_program(&program).map_err(|e| {
@@ -284,7 +292,7 @@ fn install(
     for archive in archives {
         let checksum = Checksum::Sha256(archive.sha256.clone());
         let expected = Expected { name: archive.name(), size: archive.size, checksum: &checksum };
-        let to = stage.path().join(&archive.to);
+        let to = stage.join_rel(&archive.to);
         let unpack = |file: &File| {
             fs::create_dir_all(&to)?;
             unpack::unpack(archive.name(), file, &to, !base || !archive.to.is_empty(), &shared.transfer.stop)

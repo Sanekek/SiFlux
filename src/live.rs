@@ -27,6 +27,17 @@ pub fn can_simulate(board: &str) -> bool {
     })
 }
 
+/// Says why this computer cannot simulate a board.
+pub fn check_simulate(board: &str) -> Result<()> {
+    if !can_simulate(board) {
+        return Err(NO_SIMULATOR.into());
+    }
+    if boards::find(board).is_some_and(|found| found.family() == Family::Esp32) {
+        platform::linux_only("Simulating ESP32 boards")?;
+    }
+    Ok(())
+}
+
 /// Whether SiFlux can check a sketch for a board, with or without wiring.
 pub fn can_check(board: &str, wired: bool) -> bool {
     can_simulate(board) && (wired || check_pin(board).is_some())
@@ -126,14 +137,12 @@ pub const AVRDUDE: &str = "data/packages/arduino/tools/avrdude/8.0.0-arduino1/bi
 pub fn check_host(family: Family) -> Result<()> {
     match family {
         Family::Avr => {}
-        Family::Esp32 => {
-            platform::linux_only("Building for ESP32 boards")?;
-            platform::check_python()?;
-        }
+        // Windows ships `gen_esp32part.exe`; Unix runs `gen_esp32part.py` with Python 3.
+        Family::Esp32 if cfg!(unix) => platform::check_python()?,
         // The tools for the other systems bring their own Python.
         Family::Esp8266 if cfg!(target_os = "linux") => platform::check_python()?,
         // The files of added boards say which systems they are for.
-        Family::Esp8266 | Family::Added => {}
+        Family::Esp32 | Family::Esp8266 | Family::Added => {}
     }
     if cfg!(all(target_os = "linux", not(target_arch = "x86_64"))) {
         return Err("Building on Linux needs an x86-64 processor for now.".into());

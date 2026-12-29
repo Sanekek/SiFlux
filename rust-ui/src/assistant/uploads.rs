@@ -9,7 +9,7 @@ use crate::{
 };
 use eframe::egui::Context;
 use embedded_lab::desktop::{
-    Board, can_simulate,
+    Board, check_simulate,
     ports::{Port, monitor::is_supported_baud},
 };
 use std::{
@@ -256,7 +256,7 @@ impl App {
         if self.proven().is_some() {
             return Need::Build;
         }
-        let run = if can_simulate(self.board().id) { Kind::Simulation } else { Kind::Build };
+        let run = if check_simulate(self.board().id).is_ok() { Kind::Simulation } else { Kind::Build };
         let last = self.last_run().filter(|_| self.agent.uploads.ran == Some(self.monitor.number()));
         if last.is_some_and(|report| report.ok && report.kind == run) {
             Need::CircuitCheck
@@ -272,7 +272,7 @@ impl App {
         match wish {
             Action::Build => false,
             Action::Simulate => true,
-            Action::Upload => self.proven().is_none() && can_simulate(self.board().id),
+            Action::Upload => self.proven().is_none() && check_simulate(self.board().id).is_ok(),
         }
     }
 

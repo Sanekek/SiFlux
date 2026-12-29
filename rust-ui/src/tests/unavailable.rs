@@ -1,4 +1,4 @@
-//! Windows and macOS, where ESP32 builds, ESP uploads and command-line assistants do not work yet.
+//! Windows and macOS, where ESP32 simulation, ESP uploads and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
 
@@ -16,7 +16,7 @@ fn settle(app: &mut App, ctx: &Context) -> String {
 }
 
 #[test]
-fn esp32_builds_explain_what_is_missing() {
+fn esp32_simulation_explains_what_is_missing() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("Blink");
     app.select_board(named("esp32")).unwrap();
@@ -24,15 +24,25 @@ fn esp32_builds_explain_what_is_missing() {
     app.ask_build(&ctx, true);
     assert!(app.notice.contains(WHY) && app.dialog.is_none(), "{}", app.notice);
     assert!(app.project == project && !app.monitor.busy());
-    // An assistant's edit still applies, but it cannot lead to a request to trust a build.
+    app.toggle_breakpoint("blink.ino", 1);
+    app.ask_build_live(&ctx);
+    assert!(app.notice.contains(WHY) && !app.notice.contains("ignores the breakpoints"), "{}", app.notice);
+    app.debugger.clear();
+    // Plain ESP32 builds are available and ask for setup/trust as usual.
+    app.ask_build(&ctx, false);
+    assert!(matches!(app.dialog, Some(Dialog::Setup(_) | Dialog::Build(..))), "{:?}", app.notice);
+    app.dialog = None;
+    // An assistant's build action queues a build on ESP32.
     let mut reply = answer();
     reply["files"] = json!([{"name":app.active,"text":"// edited\n"}]);
     reply["action"] = json!("build");
     app.receive_agent(&reply.to_string()).unwrap();
-    assert!(app.project.files[&app.active] == "// edited\n" && app.agent.build.is_none());
-    assert!(app.agent.status.contains(WHY), "{}", app.agent.status);
-    // The engine refuses too, whatever the window does.
-    let snapshot = app.project.snapshot(named("esp32"), false).unwrap();
+    assert!(app.project.files[&app.active] == "// edited\n");
+    assert!(
+        matches!(app.agent.build, Some((_, board, crate::assistant::runs::Action::Build)) if board.id == "esp32")
+    );
+    // The engine refuses simulation too, whatever the window does.
+    let snapshot = app.project.snapshot(named("esp32"), true).unwrap();
     let result = embedded_lab::desktop::Operation::default().run(&snapshot.bytes);
     assert!(result["error"].as_str().unwrap().contains(WHY), "{result}");
 }

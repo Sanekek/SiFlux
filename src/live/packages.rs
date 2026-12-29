@@ -72,21 +72,45 @@ pub fn installed(root: &Path, family: Family) -> Installed {
     if known { Installed::Yes } else { Installed::Other }
 }
 
+fn esp32_path_ok(root: &Path, windows: bool) -> bool {
+    let bytes = root.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if windows {
+        if bytes.starts_with(b"\\\\") || bytes.starts_with(b"//") {
+            return false;
+        }
+        let rest = if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && bytes.get(2).is_some_and(|b| matches!(b, b'\\' | b'/'))
+        {
+            &bytes[2..]
+        } else {
+            bytes
+        };
+        rest.iter().all(|b| b.is_ascii_alphanumeric() || b"\\/ ._+-".contains(b))
+    } else {
+        bytes.iter().all(|b| b.is_ascii_alphanumeric() || b"/ ._+-".contains(b))
+    }
+}
+
 /// Says why the tools of a family cannot work in this tool folder.
 pub fn check_folder(root: &Path, family: Family) -> Result<()> {
     platform::check_tool_path(root)?;
     match family {
         Family::Avr | Family::Added => {}
         Family::Esp8266 => platform::check_path_length(root, esp8266::LONGEST_PATH)?,
-        // The build steps of the core put this path into shell commands.
+        // The build steps of the core put this path into shell commands (bash on Unix, cmd on Windows).
         Family::Esp32 => {
-            if !root
-                .as_os_str()
-                .as_encoded_bytes()
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(b))
-            {
-                return Err("The ESP32 compiler cannot work in this tool folder. Set SIFLUX_TOOLS to a new folder whose path has only plain letters, digits and / . _ + -, then start SiFlux again.".into());
+            platform::check_path_length(root, esp32::LONGEST_PATH)?;
+            if !esp32_path_ok(root, cfg!(windows)) {
+                return Err(if cfg!(windows) {
+                    "The ESP32 compiler cannot work in this tool folder. Set SIFLUX_TOOLS to a new folder whose path has only plain letters, digits, spaces and \\ . _ + - (for example C:\\SiFlux\\Tools), then start SiFlux again."
+                } else {
+                    "The ESP32 compiler cannot work in this tool folder. Set SIFLUX_TOOLS to a new folder whose path has only plain letters, digits, spaces and / . _ + -, then start SiFlux again."
+                }
+                .into());
             }
         }
     }
@@ -199,5 +223,39 @@ mod tests {
         fs::write(root.join("platform.local.txt"), "").unwrap();
         assert!(check(&good).contains("ESP8266 compiler is changed: platform.local.txt"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn esp32_paths_allow_spaces_and_reject_shell_characters() {
+        for ok in ["/Users/me/Library/Application Support/SiFlux/Uno", "/opt/esp-32+1.0_a"] {
+            assert!(esp32_path_ok(Path::new(ok), false), "{ok}");
+        }
+        for bad in ["", "/tool'root", "/tool\"root", "/tool$(echo)", "/tool&x", "/tool;x", "/tmp/µ", r"C:\Uno"] {
+            assert!(!esp32_path_ok(Path::new(bad), false), "{bad}");
+        }
+        for ok in [r"C:\Users\Alice Smith\AppData\Local\SiFlux\Uno", "D:/SiFlux/Tools-1.0_a+b"] {
+            assert!(esp32_path_ok(Path::new(ok), true), "{ok}");
+        }
+        for bad in [
+            "",
+            r"C:",
+            r"C:foo",
+            r"\\server\share\Tools",
+            "//server/share/Tools",
+            r"\\?\C:\Tools",
+            r"C:\tool&root",
+            r"C:\tool%VAR%",
+            r"C:\tool(1)",
+            r"C:\tool'root",
+            r#"C:\tool"root"#,
+            r"C:\tool$x",
+            r"C:\tool;x",
+            r"C:\tool^x",
+            r"C:\tool!x",
+            r"C:\tool:bad",
+            r"C:\tmp\µ",
+        ] {
+            assert!(!esp32_path_ok(Path::new(bad), true), "{bad}");
+        }
     }
 }

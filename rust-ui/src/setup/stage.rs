@@ -82,6 +82,12 @@ impl<'a> Stage<'a> {
         self.0.join(STAGE)
     }
 
+    /// Joins a `/`-separated relative path onto the stage directory using native separators
+    /// so Windows `\\?\` verbatim paths stay valid past 260 characters.
+    pub fn join_rel(&self, rel: &str) -> PathBuf {
+        rel.split('/').filter(|part| !part.is_empty()).fold(self.path(), |path, part| path.join(part))
+    }
+
     fn clear(&self) -> io::Result<()> {
         let gone = |path| match fs::remove_dir_all(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -103,14 +109,14 @@ impl<'a> Stage<'a> {
 
     /// Bring the tools of Arduino CLI from the folder with the compiler.
     pub fn bring_tools(&self, root: &Path, shared: &Shared) -> Result<()> {
-        copy(&root.join(BUILTIN), &self.path().join(BUILTIN), shared)
+        copy(&root.join(BUILTIN), &self.join_rel(BUILTIN), shared)
             .map_err(|e| because("Cannot copy the tools of the Arduino compiler.", e))
     }
 
     /// Leaves no packages to choose from, so that Arduino CLI cannot install anything.
     pub fn close_lists(&self) -> Result<()> {
-        fs::write(self.path().join("data/package_index.json"), r#"{"packages":[]}"#)?;
-        fs::write(self.path().join("data/library_index.json"), r#"{"libraries":[]}"#)?;
+        fs::write(self.join_rel("data/package_index.json"), r#"{"packages":[]}"#)?;
+        fs::write(self.join_rel("data/library_index.json"), r#"{"libraries":[]}"#)?;
         Ok(())
     }
 

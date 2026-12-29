@@ -56,5 +56,45 @@
       "size": 83577947,
       "sha256": "e9cc641f8e4a0b644b52836d7a6b59f3c6d3261213c5ccc41f8f3c3035d06aa4"
     }
+  ],
+  "macos": [
+    {
+      "to": "data/packages/esp32/tools/esp-rv32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/riscv32-esp-elf-14.2.0_20260121-aarch64-apple-darwin.tar.gz",
+      "size": 590046059,
+      "sha256": "cb32336452a4c8996b38814761a945fe7856fada1f4d57950cbabe9b0ecbfc52"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp-x32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/xtensa-esp-elf-14.2.0_20260121-aarch64-apple-darwin.tar.gz",
+      "size": 326793686,
+      "sha256": "763755178c15299f8d6f3c88b121f9f43d06be499f11be4a5de51bf3e75b3022"
+    },
+    {
+      "to": "data/packages/esp32/tools/esptool_py/5.3.1",
+      "path": "/espressif/esptool/releases/download/v5.3.1/esptool-v5.3.1-macos-arm64.tar.gz",
+      "size": 61218014,
+      "sha256": "f63f7203d88cfe4c17aea34d6cf82769458ce204e49a05816c6384c2d299e6ca"
+    }
+  ],
+  "windows": [
+    {
+      "to": "data/packages/esp32/tools/esp-rv32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/riscv32-esp-elf-14.2.0_20260121-x86_64-w64-mingw32.zip",
+      "size": 705866147,
+      "sha256": "c2734714e59f684b74d1cb278f75b4ae9ec546aa1e55d73786ef039410e4a8f7"
+    },
+    {
+      "to": "data/packages/esp32/tools/esp-x32/2601",
+      "path": "/espressif/crosstool-NG/releases/download/esp-14.2.0_20260121/xtensa-esp-elf-14.2.0_20260121-x86_64-w64-mingw32.zip",
+      "size": 413859845,
+      "sha256": "82cbe0353c2e7c96acc8755c854aaa2d93d346c6a378fc692e60b3912c560108"
+    },
+    {
+      "to": "data/packages/esp32/tools/esptool_py/5.3.1",
+      "path": "/espressif/esptool/releases/download/v5.3.1/esptool-v5.3.1-windows-amd64.zip",
+      "size": 63962426,
+      "sha256": "2b4a73c45db27426685896f64ce3e557f63a64f43cc100cb65c0cc3486af96d3"
+    }
   ]
 }

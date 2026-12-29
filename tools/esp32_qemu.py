@@ -110,7 +110,7 @@ def prepare_panel(src):
     end = text.index("\n};", start) + 3
     text = (text[:start] + text[start:end].replace("gpio_ops", "upstream_gpio_ops")
             + '\n#include "esp-panel.inc.c"\n' + text[end:])
-    start = text.index('    trace13 = ')
+    start = text.index('    trace13 = open_trace13();')
     end = text.index("\n}", start)
     unit.write_text(text[:start] + '    panel_init(errp);' + text[end:])
     shutil.copyfile(PANEL, unit.with_name(PANEL.name))

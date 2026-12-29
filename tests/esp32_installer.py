@@ -56,6 +56,31 @@ class Unpack(unittest.TestCase):
             self.unpack("input.tar.gz", self.archive("../outside"))
         self.assertEqual([p.name for p in self.root.iterdir()], ["cache"])
 
+    def test_prepare_panel_replaces_only_realize_open(self):
+        src = self.root / "src"
+        unit = src / "hw/gpio/esp32_gpio.c"
+        unit.parent.mkdir(parents=True)
+        unit.write_text(
+            "static void stop13(void *o) {\n"
+            "    if (trace13) {\n"
+            "        trace13 = NULL;\n"
+            "    }\n"
+            "}\n"
+            "static const MemoryRegionOps gpio_ops = {\n"
+            "    .read = r,\n"
+            "};\n"
+            "static void esp32_gpio_realize(DeviceState *dev, Error **errp) {\n"
+            "    trace13 = open_trace13();\n"
+            "    if (!trace13) return;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        esp32_qemu.prepare_panel(src)
+        out = unit.read_text(encoding="utf-8")
+        self.assertIn("trace13 = NULL;", out)
+        self.assertIn('    panel_init(errp);\n}', out)
+        self.assertNotIn("open_trace13()", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,18 @@ pub fn check_tool_support() -> Result<(), String> {
 
 /// Fails if tools cannot find Python 3, which the build steps of some boards run.
 pub fn check_python() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        // `/usr/bin/python3` is always a stub on macOS; look inside Command Line Tools or Xcode instead.
+        let folders =
+            ["/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin"];
+        if folders.iter().any(|folder| Path::new(folder).join("python3").is_file()) {
+            return Ok(());
+        }
+        return Err(
+            "Builds for this board need Python 3. Open Terminal, run “xcode-select --install”, then try again."
+                .into(),
+        );
+    }
     python_in(&["/usr/bin", "/bin"])
 }
 

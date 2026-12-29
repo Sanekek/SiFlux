@@ -32,7 +32,7 @@ This works for every entry of the list.
 | System | Needs |
 | --- | --- |
 | Linux x86-64 | util-linux and unprivileged namespaces. `unshare -Urnpf --kill-child=KILL /usr/bin/true` must succeed |
-| Windows x86-64 | A tool folder with only letters of the Windows language, and for ESP8266 a path of at most 52 characters. Set `SIFLUX_TOOLS` if your user name has others or is long |
+| Windows x86-64 | A tool folder with only letters of the Windows language, and at most 52 characters for ESP8266 or 50 for ESP32. Set `SIFLUX_TOOLS` if your user name has others or is long |
 | macOS on Apple silicon | Rosetta: `softwareupdate --install-rosetta` |
 
 The compiler goes to a private folder of its own, never into an Arduino IDE:
@@ -62,15 +62,21 @@ releases on GitHub: 118 MB on Linux, 100 MB on macOS and 30 MB on Windows. It go
 
 ## ESP32 tools
 
-Linux x86-64 only. Choose **ESP32 boards**, then **Install for ESP32**. This downloads
-1.4 GB from Espressif's releases on GitHub (Arduino-ESP32 3.3.12, esptool 5.3.1) and
-needs about 5.2 GB of space. They go to `esp32` in the tool folder.
+Choose **ESP32 boards**, then **Install for ESP32**. This downloads
+Arduino-ESP32 3.3.12 and esptool 5.3.1 from Espressif's releases on GitHub:
+1.4 GB on Linux, 1.3 GB on macOS (Apple Silicon) and 1.5 GB on Windows. It needs
+about 5.2 GB of space and goes to `esp32` in the tool folder.
 
-Builds also need Python 3 from your system. The path of the tool folder may contain
-only ASCII letters, digits, `/`, `_`, `.`, `+` and `-`. Set `SIFLUX_TOOLS` to another
-folder if yours has others.
+Linux builds also need Python 3 from your system; macOS builds need Xcode
+Command Line Tools (`xcode-select --install`); Windows builds include the tools
+they need and do not require Python. The path of the tool folder may contain only
+ASCII letters, digits, spaces and `/`, `_`, `.`, `+` and `-` (or `\` and a drive
+letter on Windows), and at most 50 characters on Windows. Set `SIFLUX_TOOLS` to a
+short new folder (for example `C:\SiFlux\Tools`) if yours is too long on Windows or
+has other characters.
 
-The simulator for these boards still needs a terminal and Python 3.12 or newer:
+The **simulator** for these boards is Linux x86-64 only for now and still needs
+a terminal and Python 3.12 or newer:
 
 1. Put these files in one folder:
 

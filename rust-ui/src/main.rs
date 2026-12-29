@@ -1,5 +1,5 @@
-// ESP32, USB boards and command-line assistants only work on Linux so far. Elsewhere they say so,
-// which leaves some of their helpers unused.
+// ESP32 simulation, ESP uploads, external apps and command-line assistants only work on Linux so far.
+// Elsewhere they say so, which leaves some of their helpers unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 // Windows would open a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

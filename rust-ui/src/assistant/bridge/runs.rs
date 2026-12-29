@@ -456,6 +456,9 @@ impl App {
         if simulate && !desktop::can_simulate(board) {
             return Err("SiFlux has no simulator for this board. Use the action build.".into());
         }
+        if simulate {
+            desktop::check_simulate(board)?;
+        }
         if simulate && self.project.standalone_only() {
             return Err(crate::project::ESP_ADC_SIMULATION_LIMIT.into());
         }

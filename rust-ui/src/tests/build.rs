@@ -81,9 +81,15 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
             assert!(!app.monitor.busy());
             (app.dialog.take(), app.notice.clone())
         };
-        if board.family() == Family::Esp32 && !BUILDS_ESP32 {
+        if board.family() == Family::Esp32 && !SIMULATES_ESP32 {
             let (dialog, notice) = press();
             assert!(dialog.is_none() && notice.contains("needs Linux for now"), "{notice}");
+            fixture.forget_tools();
+            app.ask_build(&ctx, false);
+            assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))));
+            fixture.install_tools();
+            app.ask_build(&ctx, false);
+            assert!(matches!(app.dialog.take(), Some(Dialog::Build(b, _)) if b.board == board && !b.simulate));
             continue;
         }
         fixture.forget_tools();
@@ -93,7 +99,6 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_build_asks_for_what_its_board_needs() {
     let (fixture, mut app, ctx) = desktop();
@@ -103,16 +108,24 @@ fn a_build_asks_for_what_its_board_needs() {
         dialog_labels(app, &ctx)
     };
     app.select_board(named("esp32")).unwrap();
-    // The compiler cannot work below a folder with spaces.
-    TOOLS.set(Some(fixture.path().join("Tools")));
+    // The compiler cannot work below a folder with shell characters.
+    let bad = if cfg!(windows) { PathBuf::from(r"C:\bad&dir") } else { fixture.path().join("bad&dir") };
+    TOOLS.set(Some(bad));
     let text = asked(&mut app);
     assert!(text.contains("only plain letters") && !text.contains("Install for ESP32"), "{text}");
     fixture.forget_tools();
     let text = asked(&mut app);
+    let (esp_dl, total_dl) = if cfg!(windows) {
+        ("1.5 GB", "1.6 GB")
+    } else if cfg!(target_os = "macos") {
+        ("1.3 GB", "1.4 GB")
+    } else {
+        ("1.4 GB", "1.5 GB")
+    };
     for expected in [
         "ESP32 boards",
         "Install for ESP32",
-        "1.5 GB",
+        total_dl,
         "5.6 GB",
         "Arduino",
         "GitHub",
@@ -123,7 +136,7 @@ fn a_build_asks_for_what_its_board_needs() {
     let root = fixture.install_tools();
     fs::remove_dir_all(root.join("esp32")).unwrap();
     let text = asked(&mut app);
-    for expected in ["1.4 GB", "5.2 GB", "GitHub"] {
+    for expected in [esp_dl, "5.2 GB", "GitHub"] {
         assert!(text.contains(expected), "{expected} missing from {text}");
     }
     assert!(!text.contains("Includes the Arduino AVR compiler."), "{text}");
@@ -138,8 +151,10 @@ fn a_build_asks_for_what_its_board_needs() {
     dialog_click(&mut app, &ctx, "Remove…");
     let text = dialog_labels(&mut app, &ctx);
     assert!(
-        text.contains(&format!("Remove {}? Installing it again downloads 1.4 GB.", root.join("esp32").display()))
-            && !text.contains("Close"),
+        text.contains(&format!(
+            "Remove {}? Installing it again downloads {esp_dl}.",
+            root.join("esp32").display()
+        )) && !text.contains("Close"),
         "{text}"
     );
     dialog_click(&mut app, &ctx, "Keep");

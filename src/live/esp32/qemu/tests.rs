@@ -20,6 +20,7 @@ fn virtual_time_and_incomplete_observations() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
     let root = env::temp_dir().canonicalize()?.join(new_id("c6")?);
@@ -48,6 +49,7 @@ fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn panel_requires_its_own_verified_worker() -> Result<()> {
     let root = env::temp_dir().canonicalize()?.join(new_id("panel")?);
@@ -69,6 +71,15 @@ fn panel_requires_its_own_verified_worker() -> Result<()> {
     assert!(preflight(&root, "esp32c3", true).is_err());
     fs::remove_dir_all(root)?;
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn preflight_requires_linux_for_now() {
+    for panel in [false, true] {
+        let error = preflight(Path::new("unused"), "esp32c3", panel).unwrap_err().to_string();
+        assert!(error.contains("needs Linux for now"), "{error}");
+    }
 }
 
 #[cfg(target_os = "linux")]

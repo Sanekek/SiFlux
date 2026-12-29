@@ -23,10 +23,6 @@ fn upload_uses_separate_build_trust() {
             assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
             continue;
         }
-        if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
-            assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
-            continue;
-        }
         let text = dialog_labels(&mut app, &ctx);
         assert!(text.contains("Build for upload review") && text.contains("Build once"), "{text}");
         assert!(matches!(&app.dialog, Some(Dialog::Build(snapshot, _))

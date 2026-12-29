@@ -182,6 +182,7 @@ fn verify(dir: &Path, name: &str, expected: &str) -> Result<()> {
 }
 
 pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value> {
+    platform::linux_only("Simulating ESP32 boards")?;
     let dir = tool_dir(root, machine, panel);
     let ready = dir.join("ready.json");
     if panel && !ready.is_file() {

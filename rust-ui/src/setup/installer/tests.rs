@@ -3,6 +3,7 @@ use crate::{
     libraries::{archive, item},
     tests::Fixture,
 };
+use embedded_lab::desktop::tool;
 use ring::digest;
 use std::{thread, time::Duration};
 
@@ -223,12 +224,13 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
     fs::remove_dir_all(plain).unwrap();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn tools_that_stopped_working_can_still_be_removed() {
     let base = Fixture::new();
-    // This path has spaces, as after a move.
-    let root = base.path().join("Uno");
+    // Use a short folder with a shell character so `check_folder` rejects it on every OS.
+    let holder = base.plain().with_file_name(format!("{}&e", base.plain().file_name().unwrap().to_str().unwrap()));
+    fs::create_dir(&holder).unwrap();
+    let root = holder.join("Uno");
     setup(&root, &supply(), &Shared::default()).unwrap();
     fs::create_dir(root.join("esp32")).unwrap();
     fs::write(root.join("esp32").join(packages::NOTE), packages::note(Family::Esp32)).unwrap();
@@ -238,6 +240,31 @@ fn tools_that_stopped_working_can_still_be_removed() {
     assert!(status.can_remove() && status.missing().is_empty() && !status.ready(Family::Esp32));
     take_away(status.chosen, &root).unwrap();
     assert!(!root.join("esp32").exists() && root.join("ready").exists());
+    fs::remove_dir_all(&holder).unwrap();
+}
+
+#[test]
+fn esp32_install_and_remove_handles_long_archive_paths() {
+    let base = Fixture::new();
+    // Keep the parent private and short enough for ESP32's 50-char Windows path limit on CI runners.
+    let holder = base.plain().with_file_name(format!("e{:x}", std::process::id()));
+    platform::create_dir(&holder).unwrap();
+    let root = holder.join("U");
+    let good = Shared::default();
+    setup(&root, &supply(), &good).unwrap();
+    let to = "data/packages/esp32/tools/esp32-arduino-libs/idf-release_v5.5-test";
+    let nested = "libs/esp32c6/include/esp_matter/connectedhomeip/connectedhomeip/src/app/clusters/software-diagnostics-server/012345678901234567890123456789012345678901234567890123456789/software-diagnostics-logic.h";
+    let core = [pack(to, "libs.zip", vec![(format!("top/{nested}"), "// ok\n".into())])];
+    setup_part(Part::Esp32, &root, &core, &good).unwrap();
+    assert!(matches!(State::of(Part::Esp32, &root), State::Ready));
+    let esp32 = Dir::open(&root.join("esp32")).unwrap();
+    let long_file =
+        format!("{to}/{nested}").split('/').fold(esp32.path().to_path_buf(), |path, part| path.join(part));
+    assert_eq!(fs::read_to_string(long_file).unwrap(), "// ok\n");
+    drop(esp32);
+    take_away(Part::Esp32, &root).unwrap();
+    assert!(!root.join("esp32").exists());
+    fs::remove_dir_all(&holder).unwrap();
 }
 
 #[test]
@@ -332,9 +359,20 @@ fn every_system_has_pins_for_all_programs() {
     }
     let pins: std::collections::BTreeMap<String, Vec<Archive>> =
         serde_json::from_str(include_str!("../../../../tools/esp32-archives.json")).unwrap();
+    assert_eq!(pins["common"].len(), 6);
+    for system in ["linux", "macos", "windows"] {
+        let tools = &pins[system];
+        assert_eq!(tools.len(), 3, "{system}");
+        for dest in ["tools/esp-rv32/2601", "tools/esp-x32/2601", "tools/esptool_py/5.3.1"] {
+            assert!(
+                tools.iter().any(|a| a.to == format!("data/packages/esp32/{dest}")),
+                "{system}: missing {dest}"
+            );
+        }
+    }
     for a in pins.values().flatten() {
         assert!(a.to.starts_with("data/packages/esp32/") && a.path.starts_with("/espressif/"), "{}", a.path);
-        assert!([".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end)) && a.sha256.len() == 64);
+        assert!(a.size > 0 && [".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end)) && a.sha256.len() == 64);
     }
     let pins: std::collections::BTreeMap<String, Vec<Archive>> =
         serde_json::from_str(include_str!("../../../../tools/esp8266-archives.json")).unwrap();

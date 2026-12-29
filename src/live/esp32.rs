@@ -1,6 +1,30 @@
-//! Linux desktop ESP32 application builds. No device access.
+//! Desktop ESP32 application builds. Simulation needs Linux for now; no device access.
 use super::*;
 pub(crate) mod qemu;
+
+/// Longest path opened by `esp-rv32` relative to the tool folder:
+/// `esp32/data/packages/…/bin/../lib/gcc/riscv32-esp-elf/14.2.0/../../../../riscv32-esp-elf/include/c++/…`.
+pub(super) const LONGEST_PATH: usize = 208;
+
+const GEN_PART: (&str, &str) = if cfg!(windows) {
+    ("tools/gen_esp32part.exe", "f45c4726611870fcfd6f5e8c47c55b11fe61b782cee23b9985170f9bbeba81b1")
+} else {
+    ("tools/gen_esp32part.py", "b82195fe2ff6b0841a8c8927e07cc90efc31695168f4c6b776194fa9b4f2950c")
+};
+const RV32_SHA256: &str = if cfg!(windows) {
+    "8dc9eeb8a7f3908baf0e7a7b2374dae7fe830dc79d005454136c3f8689905687"
+} else if cfg!(target_os = "macos") {
+    "d2bf984231d1513fee6a13c21c3da569a2f82844a5509816d6c79afb26643233"
+} else {
+    "13976d952160abd3f9a711b0d92733bc182753766cf905c94f2c36c5f40d6554"
+};
+const X32_SHA256: &str = if cfg!(windows) {
+    "89b89fd786af7dcce46388476c7592bc867db24d4e53947fa547f8db346eb825"
+} else if cfg!(target_os = "macos") {
+    "a74434aa9be158155bd6e6cc0772780031d2f5fa13458f9e9ce4b8e19b331306"
+} else {
+    "eab5c333330a4c6fbbcc789a3d833f8068c8cd75ff10ce4c708c625020b9cb65"
+};
 
 pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
     packages::check(root, Family::Esp32)?;
@@ -14,23 +38,14 @@ pub(crate) fn preflight_esp(root: &Path, board: Board) -> Result<()> {
         &[
             ("boards.txt", "31c820f215889dfb1da31fc437c59f6a5684f483de84f867942f9bcbf4828f37"),
             ("platform.txt", "a205ad3ee8db95e95b4ba2419413af78dfb79145782ac847146f1396e875b187"),
-            ("tools/gen_esp32part.py", "b82195fe2ff6b0841a8c8927e07cc90efc31695168f4c6b776194fa9b4f2950c"),
+            GEN_PART,
         ],
     )?;
-    verify(
-        &packages.join("tools/esptool_py/5.3.1/esptool"),
-        "4be9c2060450b6a5add9d909e353b405bab40a4781ddd79cf9fa9eb92f3f6a40",
-    )?;
+    verify(&tool(&packages, "tools/esptool_py/5.3.1/esptool"), ESPTOOL_SHA256)?;
     if matches!(board.pins, Pins::Esp32(5 | 13, _)) {
-        verify(
-            &packages.join("tools/esp-rv32/2601/bin/riscv32-esp-elf-g++"),
-            "13976d952160abd3f9a711b0d92733bc182753766cf905c94f2c36c5f40d6554",
-        )?;
+        verify(&tool(&packages, "tools/esp-rv32/2601/bin/riscv32-esp-elf-g++"), RV32_SHA256)?;
     } else {
-        verify(
-            &packages.join("tools/esp-x32/2601/bin/xtensa-esp-elf-g++"),
-            "eab5c333330a4c6fbbcc789a3d833f8068c8cd75ff10ce4c708c625020b9cb65",
-        )?;
+        verify(&tool(&packages, "tools/esp-x32/2601/bin/xtensa-esp-elf-g++"), X32_SHA256)?;
     }
     let space = board.space().ok_or("Unsupported ESP32 profile")?;
     verify(&core.join("tools/partitions").join(space.file), space.sha256)?;
@@ -78,7 +93,13 @@ fn validate_image(bytes: &[u8], chip: u16) -> Result<()> {
 
 pub(crate) const BOOT_APP0_SHA256: &str = "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0";
 pub(crate) const ESPTOOL_VERSION: &str = "5.3.1";
-pub(crate) const ESPTOOL_SHA256: &str = "4be9c2060450b6a5add9d909e353b405bab40a4781ddd79cf9fa9eb92f3f6a40";
+pub(crate) const ESPTOOL_SHA256: &str = if cfg!(windows) {
+    "a939e28fe2fbb53e65e46f0246a4d71b9fd6c052ef0e046182df4a4fe8bec946"
+} else if cfg!(target_os = "macos") {
+    "cb6109272050558582626b676b2bbf3737ed126df5faef373c5c66fae9c27097"
+} else {
+    "4be9c2060450b6a5add9d909e353b405bab40a4781ddd79cf9fa9eb92f3f6a40"
+};
 
 pub(crate) const fn chip_name(chip: u16) -> Option<&'static str> {
     match chip {
@@ -218,7 +239,7 @@ pub(super) fn build(
     run: &str,
     hashes: Value,
 ) -> Result<EspBuild> {
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(300);
     control.check(deadline)?;
     let board = sketch.board;
     preflight(root, board)?;

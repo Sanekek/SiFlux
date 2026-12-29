@@ -27,11 +27,13 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
         data["libraries"] = json!(libraries);
     }
     data["board"] = json!(board);
-    data["can_run_check"] = json!(embedded_lab::desktop::can_simulate(board.id) && !standalone);
+    let can_check = embedded_lab::desktop::check_simulate(board.id).is_ok() && !standalone;
+    data["can_run_check"] = json!(can_check);
     if standalone {
         data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
     }
-    if design.is_none()
+    if can_check
+        && design.is_none()
         && let Some(pin) = embedded_lab::desktop::check_pin(board.id)
     {
         data["check"] = json!(format!("Without wiring, a check watches {pin} and the serial output only."));

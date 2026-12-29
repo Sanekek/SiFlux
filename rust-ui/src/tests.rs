@@ -63,8 +63,8 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-/// Whether SiFlux can build for ESP32 here. Where it cannot, it says so instead of asking for trust.
-const BUILDS_ESP32: bool = cfg!(target_os = "linux");
+/// Whether SiFlux can simulate ESP32 boards here. Where it cannot, it says so instead of asking for trust.
+const SIMULATES_ESP32: bool = cfg!(target_os = "linux");
 
 thread_local! {
     static TOOLS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -126,8 +126,7 @@ impl Fixture {
     fn app(&self) -> App {
         App::new(Ok(self.book())).unwrap()
     }
-    /// A folder beside this one, because the compiler for ESP32 cannot work below spaces and the one for
-    /// ESP8266 needs a short path on Windows.
+    /// A folder beside this one, because ESP8266 and ESP32 need short paths without shell characters on Windows.
     pub(crate) fn plain(&self) -> PathBuf {
         let name = self.0.file_name().unwrap().to_str().unwrap();
         self.0.with_file_name(name.replace("SiFlux µ ", "t").replace(' ', "-"))

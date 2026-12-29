@@ -216,12 +216,23 @@ fn virtual_flash_checks_offsets_and_bounds() {
 #[test]
 fn missing_tools_and_shell_characters_are_explained() {
     let board: Board = serde_json::from_str(r#""esp32""#).unwrap();
-    for path in ["/tool root", "/tool'root", "/tool$(echo)", "/tmp/µ"] {
-        assert!(preflight_esp(Path::new(path), board).unwrap_err().to_string().contains("only plain letters"));
+    let bad_paths: &[&str] = if cfg!(windows) {
+        &[r"C:\tool&root", r"C:\tool%root", r"C:\tool(1)", r"C:\tool:bad"]
+    } else {
+        &["/tool&root", "/tool'root", "/tool$(echo)", "/tmp/µ"]
+    };
+    for path in bad_paths {
+        assert!(
+            preflight_esp(Path::new(path), board).unwrap_err().to_string().contains("only plain letters"),
+            "{path}"
+        );
     }
-    let temp = std::env::temp_dir().join(new_id("esp32").unwrap());
-    // Every path on Windows has a character that shells know.
-    let expected = if cfg!(windows) { "only plain letters" } else { "Install it in Tools" };
-    assert!(preflight_esp(&temp, board).unwrap_err().to_string().contains(expected));
+    let temp = if cfg!(windows) {
+        PathBuf::from(r"C:\").join(&new_id("e").unwrap()[..8])
+    } else {
+        std::env::temp_dir().join(new_id("esp32").unwrap())
+    };
+    let error = preflight_esp(&temp, board).unwrap_err().to_string();
+    assert!(error.contains("Install it in Tools"), "{error}");
     assert!(!temp.exists());
 }

@@ -560,7 +560,12 @@ impl App {
     }
     pub fn begin_snapshot(&mut self, ctx: &Context, snapshot: Result<Snapshot>) {
         // Say what is missing before asking anyone to trust a project.
-        match snapshot.and_then(|b| Ok((self.has_tools(b.board)?, b))) {
+        match snapshot.and_then(|b| {
+            if b.simulate {
+                embedded_lab::desktop::check_simulate(b.board.id)?;
+            }
+            Ok((self.has_tools(b.board)?, b))
+        }) {
             Ok((true, b)) => self.approve_build(ctx, b),
             Ok((false, _)) => {}
             Err(e) => self.notice = e.to_string(),

@@ -19,6 +19,10 @@ fn upload_uses_separate_build_trust() {
     for board in ["uno", "leonardo", "esp32", "d1-mini"] {
         app.select_board(named(board)).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
+        if embedded_lab::desktop::ports::upload::check_available().is_err() {
+            assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
+            continue;
+        }
         if embedded_lab::desktop::family(board) == Some(Family::Esp32) && !BUILDS_ESP32 {
             assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
             continue;
@@ -30,10 +34,14 @@ fn upload_uses_separate_build_trust() {
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
-    // Without a selected port, clicking Upload opens the port picker first.
+    // Without a selected port, clicking Upload opens the port picker on Linux or explains why on other systems.
     app.selected_port = None;
     app.select_board(named("uno")).unwrap();
     dialog_click(&mut app, &ctx, "Upload");
+    if embedded_lab::desktop::ports::upload::check_available().is_err() {
+        assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
+        return;
+    }
     assert!(matches!(app.dialog, Some(Dialog::Upload(_))));
     // Let the background port scan settle so the modal height stays fixed when clicking Cancel.
     let deadline = Instant::now() + Duration::from_secs(3);

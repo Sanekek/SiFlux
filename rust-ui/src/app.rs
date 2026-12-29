@@ -642,7 +642,9 @@ impl App {
             return;
         }
         if idle && plain(Key::U) {
-            self.on_board |= !self.saves_program();
+            if !self.saves_program() && embedded_lab::desktop::ports::upload::check_available().is_ok() {
+                self.on_board = true;
+            }
             self.ask_upload(ctx);
             return;
         }

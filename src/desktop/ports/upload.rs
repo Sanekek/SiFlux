@@ -34,6 +34,11 @@ pub(super) const TTL: Duration = Duration::from_secs(30);
 /// How long a board with built-in USB may take to come back after its restart.
 const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
+/// Whether physical board uploads are supported on this system.
+pub fn check_available() -> Result<()> {
+    Ok(())
+}
+
 pub(super) struct Device {
     pub(super) port: Port,
     pub(super) location: String,

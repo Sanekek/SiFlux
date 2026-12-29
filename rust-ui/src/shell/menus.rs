@@ -298,7 +298,9 @@ impl App {
         }
         let uploads = !self.saves_program();
         if uploads && item(ui, "Upload…", &Shortcut::Upload.label(ui.ctx()), idle && self.agent.ready()) {
-            self.on_board = true;
+            if embedded_lab::desktop::ports::upload::check_available().is_ok() {
+                self.on_board = true;
+            }
             self.ask_upload(ui.ctx())
         }
         let key = if uploads { String::new() } else { Shortcut::Upload.label(ui.ctx()) };

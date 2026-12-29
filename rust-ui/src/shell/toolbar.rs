@@ -291,8 +291,8 @@ impl App {
                 (false, _) if sim_ok => "Runs in the offline simulator. Click to pick a USB board.".into(),
                 (false, _) => "No simulator for this board · Build only. Click to pick a USB board.".into(),
                 (true, Some(port)) => format!(
-                    "Uploads to /dev/{} ({}). Click to change.",
-                    port.tty,
+                    "Uploads to {} ({}). Click to change.",
+                    embedded_lab::desktop::ports::port_path(&port.tty),
                     crate::device::ports::friendly_bridge(port)
                 ),
                 (true, None) => "Choose a USB port for upload and serial monitor.".into(),
@@ -451,13 +451,15 @@ impl App {
         let tip = match &self.selected_port {
             _ if saves => "Build and save the program for the board".into(),
             Some(port) if self.confirm_hardware => {
-                format!("Build and review upload to /dev/{}", port.tty)
+                format!("Build and review upload to {}", embedded_lab::desktop::ports::port_path(&port.tty))
             }
-            Some(port) => format!("Build and upload to /dev/{}", port.tty),
+            Some(port) => format!("Build and upload to {}", embedded_lab::desktop::ports::port_path(&port.tty)),
             None => "Choose a USB port and upload".to_owned(),
         };
         if res.on_hover_text(Shortcut::Upload.hint(ui.ctx(), &tip)).clicked() && enabled {
-            self.on_board |= !saves;
+            if !saves && embedded_lab::desktop::ports::upload::check_available().is_ok() {
+                self.on_board = true;
+            }
             self.ask_upload(ui.ctx());
         }
     }

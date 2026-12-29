@@ -1,4 +1,4 @@
-//! Linux physical serial monitor UI and confirmation flow.
+//! Physical serial monitor UI and confirmation flow.
 //! Build trust never grants device consent. Opening a port holds it exclusively
 //! until disconnected. Extra-safety mode prompts before every connection.
 use crate::{
@@ -15,6 +15,7 @@ use embedded_lab::desktop::{
     ports::{
         Port,
         monitor::{self, Decision, ReadStatus, Review, WriteError},
+        port_path,
     },
     serial::{LineEnd, LineEnds},
 };
@@ -411,13 +412,13 @@ impl Physical {
 
     pub(crate) fn status_label(&self) -> (Color32, String) {
         match &self.status {
-            Status::Opening => (theme::rgb(0xdfbf93), format!("Opening /dev/{}…", self.tty)),
+            Status::Opening => (theme::rgb(0xdfbf93), format!("Opening {}…", port_path(&self.tty))),
             Status::Connected => {
                 let mode = if self.allow_tx { "Read/write" } else { "Read-only" };
-                (TEAL, format!("/dev/{} · {mode}", self.tty))
+                (TEAL, format!("{} · {mode}", port_path(&self.tty)))
             }
             Status::Disconnected(reason) => {
-                (theme::rgb(0xdfbf93), format!("Disconnected · /dev/{} · {reason}", self.tty))
+                (theme::rgb(0xdfbf93), format!("Disconnected · {} · {reason}", port_path(&self.tty)))
             }
         }
     }
@@ -436,12 +437,13 @@ impl App {
     pub(crate) fn poll_serial_end(&mut self) {
         let Some(physical) = &mut self.monitor.physical else { return };
         let Some(Ended { reason, unplugged }) = physical.take_ended() else { return };
+        let path = port_path(&physical.tty);
         let tty = &physical.tty;
         if !unplugged {
-            self.notice = format!("Serial monitor closed /dev/{tty}. {reason}");
+            self.notice = format!("Serial monitor closed {path}. {reason}");
             return;
         }
-        self.notice = format!("The board on /dev/{tty} was disconnected.");
+        self.notice = format!("The board on {path} was disconnected.");
         if self.selected_port.as_ref().is_some_and(|port| port.tty == *tty) {
             self.agent.uploads.board_left();
         }
@@ -472,7 +474,7 @@ impl App {
             res
         }) {
             Ok(handle) => {
-                self.notice = format!("Connecting to /dev/{tty}…");
+                self.notice = format!("Connecting to {}…", port_path(&tty));
                 self.serial_connect = Some(QuickConnect { tty, asked, hint, handle });
             }
             Err(error) => {
@@ -505,7 +507,7 @@ impl App {
                     Ok(session) => {
                         self.monitor.set_physical(session);
                         self.monitor.open_serial();
-                        self.notice = format!("Connected to /dev/{}", pending.tty);
+                        self.notice = format!("Connected to {}", port_path(&pending.tty));
                         if let Some(hint) = pending.hint {
                             self.notice += ". ";
                             self.notice += hint;
@@ -731,7 +733,7 @@ fn confirmation(
         target_card(
             ui,
             &[
-                ("Port", format!("/dev/{} · {} (USB {location})", port.tty, friendly_bridge(port)), true),
+                ("Port", format!("{} · {} (USB {location})", port_path(&port.tty), friendly_bridge(port)), true),
                 ("Settings", format!("{baud} baud · 8N1 · {mode}"), false),
                 (
                     "USB",

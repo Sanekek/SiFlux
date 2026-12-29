@@ -682,7 +682,9 @@ impl App {
     pub(crate) fn upload_hints(&self, who: &str) -> [String; 2] {
         let name = self.board().name;
         let port = self.selected_port.as_ref().filter(|_| self.on_board);
-        let place = port.map(|port| format!(" on /dev/{}", port.tty)).unwrap_or_default();
+        let place = port
+            .map(|port| format!(" on {}", embedded_lab::desktop::ports::port_path(&port.tty)))
+            .unwrap_or_default();
         let reads = if self.confirm_hardware {
             String::new()
         } else {
@@ -727,7 +729,7 @@ mod tests {
             project.files.insert(project.main(), text.into());
             rate(&project)
         };
-        let known = if cfg!(target_os = "linux") { Some(115200) } else { None };
+        let known = Some(115200);
         assert_eq!(rate_of("void setup() {\r\n  Serial.begin( 115200 );\r\n}"), known);
         assert_eq!(rate_of("// Serial.begin(9600);\nSerial.begin(115200, SERIAL_8N1);"), known);
         assert_eq!(rate_of("Serial1.begin(9600);\nSerial.begin(BAUD);\n"), None);

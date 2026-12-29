@@ -2,7 +2,7 @@ use crate::theme::{self, AMBER, INK, MUTED, SEP, TEAL, dialog_close, dialog_head
 use eframe::egui::*;
 use embedded_lab::desktop::{
     Board, Setting,
-    ports::{Inventory, Port, discover},
+    ports::{Inventory, Port, discover, port_path},
 };
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -36,11 +36,11 @@ pub fn friendly_bridge(port: &Port) -> &str {
         (0x303a, _) => "ESP32 USB-Serial",
         (0x067b, _) => "Prolific USB-Serial",
         _ => match port.driver.as_deref() {
-            Some("ch341") => "CH340 USB-Serial",
-            Some("cp210x") => "CP210x USB-UART",
-            Some("ftdi_sio") => "FTDI USB-Serial",
-            Some("cdc_acm") => "USB-CDC Serial",
-            Some("pl2303") => "Prolific USB-Serial",
+            Some("ch341" | "CH341SER" | "CH341SER_A64" | "AppleUSBCHCOM") => "CH340 USB-Serial",
+            Some("cp210x" | "silabser" | "SiLabsUSBDriver") => "CP210x USB-UART",
+            Some("ftdi_sio" | "FTDIBUS" | "FTSER2K" | "AppleUSBFTDI") => "FTDI USB-Serial",
+            Some("cdc_acm" | "usbser" | "AppleUSBACMData") => "USB-CDC Serial",
+            Some("pl2303" | "Ser2pl" | "AppleUSBPL2303") => "Prolific USB-Serial",
             Some(driver) => driver,
             None => "Unknown USB bridge",
         },
@@ -336,9 +336,9 @@ fn menu_separator(ui: &mut Ui) {
 /// Hover details for a USB row; kept out of the menu itself to reduce clutter.
 fn port_details(port: &Port) -> String {
     let mut out = format!(
-        "{}\n/dev/{}\nUSB {:04x}:{:04x} · {}",
+        "{}\n{}\nUSB {:04x}:{:04x} · {}",
         friendly_bridge(port),
-        port.tty,
+        port_path(&port.tty),
         port.vendor,
         port.product,
         port.driver.as_deref().unwrap_or("no driver")
@@ -351,7 +351,7 @@ fn port_details(port: &Port) -> String {
 
 /// Live port list for the toolbar menu. Rescans once a second while the menu is shown,
 /// never runs two scans at once, and keeps the last list on screen during a rescan.
-/// Scans read sysfs only; no tty is opened.
+/// Scans read OS device metadata only; no serial port is opened.
 pub struct Watch {
     shown: Option<Scan>,
     scan: Option<Receiver<Scan>>,
@@ -675,7 +675,7 @@ impl Ports {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
                         ui.spinner();
-                        ui.label(RichText::new("Reading Linux device information…").size(12.).color(MUTED));
+                        ui.label(RichText::new("Reading USB device information…").size(12.).color(MUTED));
                     });
                 });
             }
@@ -758,7 +758,7 @@ impl Ports {
                             ui.spacing_mut().item_spacing.y = 5.;
                             ui.label(RichText::new("No USB boards found").size(12.5).color(rgb(0xcfd1d5)));
                             ui.label(
-                                RichText::new("Check the USB cable and Linux driver, then click Refresh.")
+                                RichText::new("Check the USB cable and driver, then click Refresh.")
                                     .size(11.)
                                     .color(rgb(0x7c7f86)),
                             );
@@ -807,12 +807,12 @@ impl Ports {
                                     if valid { TEAL } else { AMBER },
                                 );
 
-                                // Right: /dev/tty... + active teal dot slot
+                                // Right: port path + active teal dot slot
                                 let dot_x = rect.right() - 19.;
                                 if is_cur {
                                     p.circle_filled(pos2(dot_x, rect.center().y), 3., TEAL);
                                 }
-                                let tty_label = format!("/dev/{}", port.tty);
+                                let tty_label = port_path(&port.tty);
                                 let tty_color = if !valid {
                                     rgb(0x7c7f86)
                                 } else if is_sel {

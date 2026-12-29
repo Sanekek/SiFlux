@@ -139,3 +139,30 @@ fn port_picker_highlights_hides_missing_serial_and_blocks_driverless_ports() {
     let (keep, _) = run(&mut ports, &mut selected, crate::tests::click_events(clear_pos).to_vec());
     assert!(keep && selected.is_none());
 }
+
+#[test]
+fn friendly_bridge_maps_windows_and_macos_drivers() {
+    for (driver, expected) in [
+        ("CH341SER", "CH340 USB-Serial"),
+        ("CH341SER_A64", "CH340 USB-Serial"),
+        ("AppleUSBCHCOM", "CH340 USB-Serial"),
+        ("silabser", "CP210x USB-UART"),
+        ("SiLabsUSBDriver", "CP210x USB-UART"),
+        ("FTDIBUS", "FTDI USB-Serial"),
+        ("AppleUSBFTDI", "FTDI USB-Serial"),
+        ("usbser", "USB-CDC Serial"),
+        ("AppleUSBACMData", "USB-CDC Serial"),
+        ("Ser2pl", "Prolific USB-Serial"),
+        ("AppleUSBPL2303", "Prolific USB-Serial"),
+    ] {
+        let port = Port {
+            tty: "COM3".into(),
+            vendor: 0x1234,
+            product: 0x5678,
+            driver: Some(driver.into()),
+            serial: None,
+            connection: None,
+        };
+        assert_eq!(friendly_bridge(&port), expected, "{driver}");
+    }
+}

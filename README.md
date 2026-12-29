@@ -55,6 +55,7 @@ project on your computer, so only trust projects that you know.
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
 | [Command line](docs/cli.md) | `embedded-lab`, scoring, repair sessions |
 | [AVR simulator](docs/avr.md) | What it models and how it is checked |
+| [Architecture](docs/architecture.md) | Crates, desktop loop, engine boundary, UI test harness |
 | [Testing](docs/testing.md) · [Safety](docs/safety.md) | Checks, product safety guarantees |
 | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) | Status, budgets, licenses |
 

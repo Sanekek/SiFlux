@@ -1,3 +1,10 @@
+//! Schematic canvas: parts, wires, gestures, selection, clipboard and undo.
+//!
+//! Sections: submodules and state types (`Command`, `Gesture`, `Placement`, `Clipboard`,
+//! `Canvas`); pin and graph helpers (`gpio_details`, `wire`, `remove`, `rotate`); editing,
+//! clipboard and undo (`apply`, `commit`, `paste`, `execute`, `edit`); viewport, signals, menus
+//! and draw loop (`hint`, `view`, `signal`, `context_menu`, `click`, `drag`, `placing`,
+//! `shortcuts`, `draw`).
 use crate::{Result, run::Contacts, shortcuts::Shortcut, theme::*};
 use eframe::egui::*;
 use embedded_lab::desktop::{Family, Grid, Rows, Sample, Start};

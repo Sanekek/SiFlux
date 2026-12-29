@@ -8,8 +8,12 @@ Run quiet, targeted checks for the package or test you are changing:
 
 ```sh
 cargo test -q -p <pkg> --offline -- <filter>
-cargo clippy -q -p <pkg> --all-targets --offline -- -D warnings
+cargo check -q -p <pkg> --all-targets --offline --message-format=short
+cargo clippy -q -p <pkg> --all-targets --offline --message-format=short -- -D warnings
 ```
+
+`--message-format=short` prints one line per error or warning. Drop it when you
+need full rustc spans.
 
 | Package | Path |
 | --- | --- |
@@ -49,7 +53,7 @@ Run the matching extra check when you touch one of these areas:
 | API keys (`assistant/keys/`) | `python3 tests/key_store.py` (Linux, needs GNOME Keyring). It uses a private keyring, never yours |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
 | `Cargo.lock` | `cargo fetch --locked`, then `python3 tools/licenses.py`. It updates the license texts |
-| Docs | `python3 tools/check_docs.py`. A test compares [`boards.md`](boards.md) with the profiles |
+| Docs | `python3 tools/check_docs.py`. Checks links, heading anchors, code fences, `AGENTS.md` size budget, `Contents:` on large guides and oversized inline test modules. A test compares [`boards.md`](boards.md) with the profiles |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the
 installed tools, so it is always safe. `--part 1/3` runs a third of the tests; CI

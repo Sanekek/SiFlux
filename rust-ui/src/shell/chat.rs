@@ -1,4 +1,9 @@
 //! Assistant sidebar: conversation, composer and provider menus.
+//!
+//! Sections: helpers and widgets (`agent_icon`, `thinking_box`, `activity_box`, `SlashCommand`,
+//! `context_chip`, `image_thumbnail`, `image_preview_overlay`, `changes_box`); `App` slash
+//! commands and conversation (`execute_slash_command`, `conversation`, `build_card`,
+//! `upload_card`); sidebar and composer (`chat`).
 use super::*;
 use crate::{
     app::dialogs::ApiKey,

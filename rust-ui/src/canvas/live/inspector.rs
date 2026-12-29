@@ -1,5 +1,10 @@
 //! The editor and simulator share one index of the validated wiring snapshot.
 //! Direct nets are distinct from the device that a digital plan drives through a resistor.
+//!
+//! Sections: signal rows and formatting (`Row`, `paint_scrub_bar`, `paint_group_header`);
+//! `Inspector` state (`refresh`, `reveal`); `Canvas` integration and panel rendering
+//! (`pin_outline`, `inspect_at`, `pins`, `render_signal_row`, `render_drawer`,
+//! `render_extra_control_row`); unit tests.
 use super::*;
 mod diagnostics;
 use crate::{run::analyzer::Analyzer, shell::item, theme::context_menu};

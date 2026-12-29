@@ -1,4 +1,9 @@
 //! AI assistant: providers, prompts, replies, chats and the MCP bridge.
+//!
+//! Sections: prompt/reply limits and state types (`Thought`, `Activity`, `Agent`); context and
+//! secret detection (`context`, `sensitive`); `impl Agent` (provider, model, steering and prompt
+//! dispatch); `impl App` (request, polling and build-loop orchestration: `send_agent`, `request`,
+//! `steer_now`, `poll_agent`, `receive_agent`, `note_build`).
 pub mod api;
 pub mod bridge;
 pub mod calculate;

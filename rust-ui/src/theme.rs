@@ -1,4 +1,10 @@
 //! Fusion palette and logical geometry from the original SiFlux desktop.
+//!
+//! Sections: palette colors and fonts (`setup`); base controls, menus, dialogs and scrollbars
+//! (`pane`, `switch`, `segments`, `show_menu`, `dialog_header`, `scroll_ends`); chat styles,
+//! icons and widgets (`ChatBtnStyle`, `ChatIcon`, `paint_chat_icon`, `chat_button`,
+//! `chat_menu_row`, `chat_row`, `chat_message`, `suggested_commands`, `show_diff`); search inputs
+//! (`search_line`, `search_field`).
 use crate::assistant::provider::Provider;
 use eframe::egui::*;
 pub const fn rgb(v: u32) -> Color32 {

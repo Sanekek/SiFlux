@@ -1,4 +1,8 @@
 //! Draws the visible lines of a file and turns keys and the pointer into edits.
+//!
+//! Sections: marks, syntax colors and squiggles (`Marks`, `Clicks`, `job`, `squiggle`); keymap
+//! and actions (`Act`, `Keys`); `impl Editor` rendering and input (`edit`, `edit_page`, `lines`,
+//! `finish`, `follow_typing`, `event`, `key`, `paint`, `hunk_buttons`, `tips`, `menu`).
 use super::{
     Ask, Editor, FONT_SIZES, Typed,
     assist::{Taken, name_at},

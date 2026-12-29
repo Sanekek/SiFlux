@@ -1,5 +1,10 @@
 //! The window that adds boards from Arduino's list or from a link. SiFlux can build for them, but knows nothing
 //! else about them.
+//!
+//! Sections: model and `Window` state (`Row`, `Question`, `Filter`, `Window`); catalog fetch,
+//! search and install flow (`collect`, `search`, `fetch`, `poll`, `add`, `working`); split dialog
+//! rendering (`show`, `search_header`, `subbar`, `list`, `details`, `footer`); row, card and button
+//! widgets (`platform_row`, `boards_card`, `quiet_button`).
 mod install;
 mod list;
 mod store;

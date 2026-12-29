@@ -16,7 +16,10 @@ pub use crate::design::{
 };
 pub use crate::live::debug;
 pub use crate::live::display;
-pub use crate::live::esp32::qemu::{EspUartMode, board_uart_mode as esp_uart_mode};
+pub use crate::live::esp32::qemu::{
+    EspUartMode, SIM_FOLDER as ESP32_SIM_FOLDER, board_uart_mode as esp_uart_mode,
+    sim_installed as esp32_sim_installed,
+};
 pub use crate::live::history::{HistoryEntry, run_history};
 pub fn family(board: &str) -> Option<Family> {
     boards::find(board).map(Board::family)

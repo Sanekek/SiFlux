@@ -9,7 +9,7 @@ use crate::{
     libraries::catalog::net::{self, Redirects, Remote, Transfer},
 };
 use embedded_lab::{
-    desktop::{AVRDUDE, Family, PROGRAMS, language, packages},
+    desktop::{AVRDUDE, ESP32_SIM_FOLDER, Family, PROGRAMS, language, packages},
     platform::{self, Dir},
 };
 use serde::Deserialize;
@@ -44,6 +44,8 @@ pub(super) enum Part {
     /// The compiler for AVR boards, which also has what the others need.
     Avr,
     Esp32,
+    /// Patched Espressif QEMU simulator for ESP32 boards.
+    Esp32Sim,
     Esp8266,
     /// clangd, which finds errors while the user types.
     Helper,
@@ -51,7 +53,7 @@ pub(super) enum Part {
 
 impl Part {
     pub(super) const BASE: Self = Self::Avr;
-    pub(super) const ALL: [Self; 4] = [Self::BASE, Self::Esp32, Self::Esp8266, Self::Helper];
+    pub(super) const ALL: [Self; 5] = [Self::BASE, Self::Esp32, Self::Esp32Sim, Self::Esp8266, Self::Helper];
 
     /// The boards that it builds for.
     pub(super) fn family(self) -> Option<Family> {
@@ -59,7 +61,7 @@ impl Part {
             Self::Avr => Some(Family::Avr),
             Self::Esp32 => Some(Family::Esp32),
             Self::Esp8266 => Some(Family::Esp8266),
-            Self::Helper => None,
+            Self::Esp32Sim | Self::Helper => None,
         }
     }
 
@@ -72,6 +74,7 @@ impl Part {
         match self {
             Self::Avr => "Arduino AVR boards",
             Self::Esp32 => "ESP32 boards",
+            Self::Esp32Sim => "ESP32 simulator",
             Self::Esp8266 => "ESP8266 boards",
             Self::Helper => "Code helper",
         }
@@ -84,12 +87,12 @@ impl Part {
                  runs them. Everything else in this list needs it too."
             }
             Self::Esp32 => {
-                if cfg!(target_os = "linux") {
-                    "Builds sketches for ESP32 boards. Running them in the simulator needs one more download, \
-                     which the setup guide explains."
-                } else {
-                    "Builds and uploads sketches for ESP32 boards. Simulation needs Linux for now."
-                }
+                "Builds and uploads sketches for ESP32 boards. Install the ESP32 simulator to run them \
+                 without a board."
+            }
+            Self::Esp32Sim => {
+                "Runs ESP32 sketches and circuits in SiFlux without a board. Needs the ESP32 boards \
+                 compiler too."
             }
             Self::Esp8266 => {
                 "Builds sketches for NodeMCU, D1 mini and other ESP8266 boards. SiFlux has no simulator for \
@@ -110,6 +113,9 @@ impl Part {
             Self::Esp32 => {
                 "SiFlux puts Arduino-ESP32 3.3.12 with its compilers and esptool 5.3.1 into the tool folder."
             }
+            Self::Esp32Sim => {
+                "SiFlux puts its patched Espressif QEMU 9.2.2 simulator and ESP32 ROMs into the tool folder."
+            }
             Self::Esp8266 => {
                 "SiFlux puts Arduino-ESP8266 3.1.2 with its compiler and esptool 3.0 into the tool folder."
             }
@@ -122,6 +128,7 @@ impl Part {
         match self {
             Self::Avr => "Install compiler",
             Self::Esp32 => "Install for ESP32",
+            Self::Esp32Sim => "Install simulator",
             Self::Esp8266 => "Install for ESP8266",
             Self::Helper => "Add code helper",
         }
@@ -132,6 +139,7 @@ impl Part {
         match self {
             Self::Avr => "The compiler is installed. Press Run in a sketch to try it.",
             Self::Esp32 => "You can build sketches for ESP32 boards now.",
+            Self::Esp32Sim => "You can simulate ESP32 sketches and circuits now.",
             Self::Esp8266 => "You can build sketches for ESP8266 boards now.",
             Self::Helper => "The code helper is installed and starts by itself.",
         }
@@ -148,6 +156,7 @@ impl Part {
         let mut pins: std::collections::BTreeMap<String, Vec<Archive>> = serde_json::from_str(match self {
             Self::Avr => include_str!("../../../tools/archives.json"),
             Self::Esp32 => include_str!("../../../tools/esp32-archives.json"),
+            Self::Esp32Sim => include_str!("../../../tools/esp32-qemu-archives.json"),
             Self::Esp8266 => include_str!("../../../tools/esp8266-archives.json"),
             Self::Helper => include_str!("../../../tools/clangd-archives.json"),
         })?;
@@ -164,6 +173,7 @@ impl Part {
         match self {
             Self::Avr => 350,
             Self::Esp32 => 5200,
+            Self::Esp32Sim => 80,
             // Only macOS gets a complete Python with it.
             Self::Esp8266 => {
                 if cfg!(target_os = "macos") {
@@ -180,14 +190,14 @@ impl Part {
     fn hosts(self) -> (Host<'static>, Redirects<'static>) {
         match self {
             Self::Avr => (net::HOST, Redirects::None),
-            Self::Esp32 | Self::Esp8266 | Self::Helper => (GITHUB, Redirects::Once(RELEASES)),
+            Self::Esp32 | Self::Esp32Sim | Self::Esp8266 | Self::Helper => (GITHUB, Redirects::Once(RELEASES)),
         }
     }
 
     pub(super) fn source(self) -> &'static str {
         match self {
             Self::Avr => "Arduino",
-            Self::Esp32 | Self::Esp8266 | Self::Helper => "GitHub",
+            Self::Esp32 | Self::Esp32Sim | Self::Esp8266 | Self::Helper => "GitHub",
         }
     }
 
@@ -195,6 +205,7 @@ impl Part {
         match self {
             Self::Avr => "https://www.arduino.cc/",
             Self::Esp32 => "https://github.com/espressif/arduino-esp32/releases/tag/3.3.12",
+            Self::Esp32Sim => "https://github.com/Sanekek/SiFlux/releases/tag/qemu-9.2.2-1",
             Self::Esp8266 => "https://github.com/esp8266/Arduino/releases/tag/3.1.2",
             Self::Helper => "https://github.com/clangd/clangd/releases/tag/23.1.0",
         }
@@ -215,7 +226,11 @@ impl Part {
 
     /// The folder in the tool folder that has only this part.
     pub(super) fn folder(self) -> Option<&'static str> {
-        self.family().map_or(Some(language::FOLDER), packages::folder)
+        match self {
+            Self::Esp32Sim => Some(ESP32_SIM_FOLDER),
+            Self::Helper => Some(language::FOLDER),
+            _ => self.family().and_then(packages::folder),
+        }
     }
 
     fn target(self, root: &Path) -> PathBuf {
@@ -237,6 +252,10 @@ impl Part {
             Self::Avr => PROGRAMS
                 .iter()
                 .chain([&AVRDUDE])
+                .map(|name| stage.join_rel(&format!("{name}{}", env::consts::EXE_SUFFIX)))
+                .collect(),
+            Self::Esp32Sim => ["qemu-system-xtensa", "qemu-system-riscv32"]
+                .iter()
                 .map(|name| stage.join_rel(&format!("{name}{}", env::consts::EXE_SUFFIX)))
                 .collect(),
             Self::Esp32 | Self::Esp8266 => vec![],
@@ -286,7 +305,7 @@ fn install(
     let _lock = stage::lock(base, &dir)?;
     stage::check_free(&target)?;
     let stage = Stage::new(&dir)?;
-    if !matches!(part, Part::BASE | Part::Helper) {
+    if !matches!(part, Part::BASE | Part::Esp32Sim | Part::Helper) {
         stage.bring_tools(root, shared)?;
     }
     for archive in archives {

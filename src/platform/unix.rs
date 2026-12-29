@@ -123,6 +123,10 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     FileExt::read_at(file, buf, at)
 }
 
+pub fn write_at(file: &File, buf: &[u8], at: u64) -> io::Result<usize> {
+    FileExt::write_at(file, buf, at)
+}
+
 pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     if meta.nlink() == 0 {

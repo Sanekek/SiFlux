@@ -356,6 +356,10 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(buf, at)
 }
 
+pub fn write_at(file: &File, buf: &[u8], at: u64) -> io::Result<usize> {
+    file.seek_write(buf, at)
+}
+
 pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
     // SAFETY: all-zero is valid for this plain Win32 structure.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

@@ -15,7 +15,7 @@ use std::{
 };
 pub use system::{
     create_dir, create_file, local_time, make_program, open_file, open_own_file, open_text, read_at,
-    show_in_folder,
+    show_in_folder, write_at,
 };
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
@@ -181,6 +181,21 @@ pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut at: u64) -> io::Result
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
                 buf = &mut buf[n..];
+                at += n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub fn write_all_at(file: &File, mut buf: &[u8], mut at: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match write_at(file, buf, at) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => {
+                buf = &buf[n..];
                 at += n as u64;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}

@@ -63,9 +63,6 @@ thread_local! {
         const { RefCell::new((0, None)) };
 }
 
-/// Whether SiFlux can simulate ESP32 boards here. Where it cannot, it says so instead of asking for trust.
-const SIMULATES_ESP32: bool = cfg!(target_os = "linux");
-
 thread_local! {
     static TOOLS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }

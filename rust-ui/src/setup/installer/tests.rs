@@ -210,10 +210,13 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
     assert!(error(take_away(ESP32, &root)).contains("ready is missing") && esp32.exists());
     assert!(matches!(
         State::all(Ok(&root)),
-        [State::Broken(_), State::Unusable(_), State::Unusable(_), State::Unusable(_)]
+        [State::Broken(_), State::Unusable(_), State::Unusable(_), State::Unusable(_), State::Unusable(_)]
     ));
     fs::rename(root.join("other"), root.join("ready")).unwrap();
-    assert!(matches!(State::all(Ok(&root)), [State::Ready, State::Broken(_), State::Missing, State::Missing]));
+    assert!(matches!(
+        State::all(Ok(&root)),
+        [State::Ready, State::Broken(_), State::Unusable(_), State::Missing, State::Missing]
+    ));
 
     // What the compiler brings has to be there before anything downloads.
     fs::remove_dir(&esp32).unwrap();
@@ -272,9 +275,9 @@ fn a_broken_compiler_blocks_the_other_parts() {
     let base = Fixture::new();
     let root = base.plain();
     let states = || State::all(Ok(&root));
-    assert!(matches!(states(), [State::Missing, _, State::Missing, State::Missing]));
+    assert!(matches!(states(), [State::Missing, _, State::Missing, State::Missing, State::Missing]));
     fs::create_dir(&root).unwrap();
-    let [compiler, _, _, helper] = states();
+    let [compiler, _, _, _, helper] = states();
     assert!(matches!(compiler, State::Broken(why) if why.contains("ready is missing")));
     assert!(matches!(helper, State::Unusable(why) if why.contains("needs attention first")));
     let status = Status::inspect(Ok(root.clone()));
@@ -286,6 +289,12 @@ fn a_broken_compiler_blocks_the_other_parts() {
     let mut status = Status::inspect(Ok(root));
     status.chosen = Part::Helper;
     assert_eq!(status.missing(), [Part::BASE, Part::Helper], "one click installs both");
+    status.chosen = Part::Esp32Sim;
+    assert_eq!(
+        status.missing(),
+        [Part::BASE, Part::Esp32, Part::Esp32Sim],
+        "one click installs AVR, ESP32 compiler and simulator"
+    );
 }
 
 #[test]
@@ -386,6 +395,21 @@ fn every_system_has_pins_for_all_programs() {
         }
         assert_eq!((pins["common"].len(), pins[system].len()), (1, 2));
     }
+    let pins: std::collections::BTreeMap<String, Vec<Archive>> =
+        serde_json::from_str(include_str!("../../../../tools/esp32-qemu-archives.json")).unwrap();
+    for system in ["linux", "macos", "windows"] {
+        let [a] = pins[system].as_slice() else { panic!("{system}") };
+        assert!(
+            a.to.is_empty()
+                && a.path.starts_with("/Sanekek/SiFlux/releases/download/qemu-9.2.2-1/")
+                && a.size > 0
+                && [".zip", ".tar.gz"].iter().any(|end| a.path.ends_with(end))
+                && a.sha256.len() == 64,
+            "{system}: {}",
+            a.path
+        );
+    }
+    assert_eq!(Part::Esp32Sim.download_list().matches("https://github.com/Sanekek/SiFlux/").count(), 1);
     assert_eq!(Part::Helper.download_list().matches("https://github.com/clangd/").count(), 1);
     let list = Part::BASE.download_list();
     assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 9, "{list}");

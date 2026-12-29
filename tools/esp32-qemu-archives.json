@@ -1,0 +1,26 @@
+{
+  "linux": [
+    {
+      "to": "",
+      "path": "/Sanekek/SiFlux/releases/download/qemu-9.2.2-1/siflux-esp32-qemu-qemu-9.2.2-1-linux-x86_64.tar.gz",
+      "size": 9208452,
+      "sha256": "ca82cd0395f09f723ccaec211585c5f1c5c7c6b45b401c34f201d69c37754454"
+    }
+  ],
+  "macos": [
+    {
+      "to": "",
+      "path": "/Sanekek/SiFlux/releases/download/qemu-9.2.2-1/siflux-esp32-qemu-qemu-9.2.2-1-macos-arm64.tar.gz",
+      "size": 8822880,
+      "sha256": "2af82c2698a447fea08bf434fd0f6ea7caf31250981d4f3b2fbca9d0aabe7a3e"
+    }
+  ],
+  "windows": [
+    {
+      "to": "",
+      "path": "/Sanekek/SiFlux/releases/download/qemu-9.2.2-1/siflux-esp32-qemu-qemu-9.2.2-1-windows-x86_64.zip",
+      "size": 12761550,
+      "sha256": "7188d5fd69de6129e5ff905516ed765f15fcfb85078e7911983026cc3dcd2705"
+    }
+  ]
+}

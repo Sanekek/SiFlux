@@ -75,8 +75,14 @@ letter on Windows), and at most 50 characters on Windows. Set `SIFLUX_TOOLS` to 
 short new folder (for example `C:\SiFlux\Tools`) if yours is too long on Windows or
 has other characters.
 
-The **simulator** for these boards is Linux x86-64 only for now and still needs
-a terminal and Python 3.12 or newer:
+For live simulation and circuits on Linux x86-64, Windows x86-64 and macOS
+(Apple Silicon), choose **ESP32 simulator**, then **Install simulator**. This
+downloads SiFlux's patched Espressif QEMU 9.2.2-20261109 simulator and ESP32
+ROMs from GitHub (9 MB on Linux and macOS, 13 MB on Windows; about 80 MB on
+disk) into `esp-sim` in the tool folder.
+
+Building the simulator from source (for the fixed CLI GPIO13 check or custom
+builds) needs Linux x86-64 and Python 3.12 or newer:
 
 1. Put these files in one folder:
 

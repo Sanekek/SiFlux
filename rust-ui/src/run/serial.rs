@@ -1,5 +1,5 @@
 use super::*;
-use embedded_lab::desktop::{EspUartMode, UartStatus, can_simulate, check_simulate, esp_uart_mode};
+use embedded_lab::desktop::{EspUartMode, UartStatus, can_simulate, esp_uart_mode};
 use std::{collections::VecDeque, fmt::Write};
 
 const ACCENT: Color32 = rgb(0xabc7e6);
@@ -394,9 +394,6 @@ impl Monitor {
                 }
                 None if board_hint.is_some() => board_hint.as_deref(),
                 None if board.is_some_and(|board| !can_simulate(board.id)) => Some("No simulator for this board"),
-                None if board.is_some_and(|board| check_simulate(board.id).is_err()) => {
-                    Some("ESP32 simulation needs Linux for now")
-                }
                 None => Some("Press Run to send messages"),
                 Some(_) if self.contacts.paused => Some("Resume to send"),
                 Some(_) if self.contacts.stop || self.contacts.restart => Some("Simulation stopping"),

@@ -32,9 +32,6 @@ pub fn check_simulate(board: &str) -> Result<()> {
     if !can_simulate(board) {
         return Err(NO_SIMULATOR.into());
     }
-    if boards::find(board).is_some_and(|found| found.family() == Family::Esp32) {
-        platform::linux_only("Simulating ESP32 boards")?;
-    }
     Ok(())
 }
 

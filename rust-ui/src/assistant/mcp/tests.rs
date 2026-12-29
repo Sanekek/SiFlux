@@ -111,11 +111,10 @@ fn malformed_and_unknown_requests_are_refused_without_forwarding() {
     assert_eq!(server.handle(&request(7, "ping", json!({}))).unwrap()["result"], json!({}));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn calls_reach_the_window_through_the_private_socket() {
     let ctx = eframe::egui::Context::default();
-    let dir = std::env::temp_dir().join(format!("siflux-mcp-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("sfm-{:x}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     embedded_lab::platform::create_dir(&dir).unwrap();
     let mut server = Server::new(Window { runtime: Some(dir.clone().into()), ..Default::default() });

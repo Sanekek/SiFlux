@@ -43,7 +43,10 @@ pub struct Window {
 
 impl Window {
     fn connect(&self) -> std::result::Result<(BufReader<Stream>, Stream), String> {
+        #[cfg(target_os = "linux")]
         let runtime = self.runtime.clone().or_else(|| std::env::var_os("XDG_RUNTIME_DIR"));
+        #[cfg(not(target_os = "linux"))]
+        let runtime = self.runtime.clone();
         let stream = socket::connect(runtime.as_deref())?;
         // Calls may wait for the user to approve access in the window.
         stream.set_read_timeout(Some(bridge::WAIT + Duration::from_secs(10))).map_err(|e| e.to_string())?;

@@ -122,6 +122,7 @@ jobs:
           python3 tools/check_docs.py
           python3 .github/scripts/ci_changes_test.py
           python3 .github/scripts/package_release_test.py
+          python3 .github/scripts/build_qemu_test.py
           cargo fetch --locked --offline || cargo fetch --locked
           python3 tools/licenses.py --check
           python3 tests/repair.py

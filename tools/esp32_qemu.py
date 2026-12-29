@@ -1,5 +1,8 @@
-"""Build the private Linux GPIO observers from cached, pinned sources."""
-import fcntl
+"""Build the private ESP32 GPIO simulators from cached, pinned sources."""
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 from hashlib import file_digest, sha256
 import json
 import os
@@ -20,6 +23,14 @@ ARCHIVES = {
     "keycodemapdb": "d014b53382dbb17b8196ad12f50de7f20d0ef1b9f7d54b0be51a6cbb14209195",
     "berkeley-softfloat-3": "faae889814ea6a292f7ca03d9b36e6c7e95bab2a64777804883cc822b8d48757",
     "berkeley-testfloat-3": "e7a09d51dc7e96cb8422c919c85fc3833d4f788567638c9162ef5cd7db59b1df",
+}
+SOURCE_URLS = {
+    "qemu.tar.gz": "https://codeload.github.com/espressif/qemu/tar.gz/refs/tags/esp-develop-9.2.2-20261109",
+    "dtc.tar.gz": "https://codeload.github.com/qemu/dtc/tar.gz/b6910bec11614980a21e46fbccc35934b671bd81",
+    "keycodemapdb.tar.gz": "https://codeload.github.com/qemu/keycodemapdb/tar.gz/f5772a62ec52591ff6870b7e8ef32482371f22c6",
+    "berkeley-softfloat-3.tar.gz": "https://codeload.github.com/qemu/berkeley-softfloat-3/tar.gz/b64af41c3276f97f0e181920400ee056b9c88037",
+    "berkeley-testfloat-3.tar.gz": "https://codeload.github.com/qemu/berkeley-testfloat-3/tar.gz/e7af9751d9f9fd3b47911f51a5cfd08af256a9ab",
+    "esp-rom-elfs-20241011.tar.gz": "https://github.com/espressif/esp-rom-elfs/releases/download/20241011/esp-rom-elfs-20241011.tar.gz",
 }
 PATCH = Path(__file__).resolve().with_name("esp32-gpio.patch")
 PROGRAMS = ["qemu-system-xtensa", "qemu-system-riscv32"]
@@ -99,7 +110,7 @@ def prepare_panel(src):
     end = text.index("\n};", start) + 3
     text = (text[:start] + text[start:end].replace("gpio_ops", "upstream_gpio_ops")
             + '\n#include "esp-panel.inc.c"\n' + text[end:])
-    start = text.index('    trace13 = fopen(')
+    start = text.index('    trace13 = ')
     end = text.index("\n}", start)
     unit.write_text(text[:start] + '    panel_init(errp);' + text[end:])
     shutil.copyfile(PANEL, unit.with_name(PANEL.name))

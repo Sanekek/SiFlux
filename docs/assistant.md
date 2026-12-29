@@ -8,6 +8,8 @@ prompt, hidden secrets and limits, and must return one reply matching
 [`reply.json`](../rust-ui/src/assistant/reply.json). Nothing applies until it
 passes the shared validation. Then it is [in the editor](#edits), and you can undo it.
 
+Contents: [Modes](#modes) · [Builds and simulations](#builds-and-simulations) · [Uploads](#uploads) · [Hidden passwords and keys](#hidden-passwords-and-keys) · [Placing parts](#placing-parts) · [Calculated circuits](#calculated-circuits) · [Edits](#edits) · [Backends](#backends) · [Chat history](#chat-history) · [MCP bridge](#mcp-bridge) · [Verified so far](#verified-so-far)
+
 ## Modes
 
 - **Agent** shares the board, all project files including unsaved text and

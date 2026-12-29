@@ -10,7 +10,7 @@ import argparse
 from pathlib import Path
 import sys
 
-DOCS_EXACT = {"LICENSE", ".gitignore", "AGENTS.md", "README.md"}
+DOCS_EXACT = {"LICENSE", ".gitignore", ".ignore", "AGENTS.md", "README.md"}
 
 
 def is_doc_only(path: str) -> bool:

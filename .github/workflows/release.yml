@@ -1,0 +1,124 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional archive version label (defaults to dev-<short-sha>)
+        required: false
+        type: string
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: ubuntu-24.04, target: linux-x86_64, binary: target/release/siflux }
+          - { system: windows-2025, target: windows-x86_64, binary: target/release/siflux.exe }
+          - { system: macos-15, target: macos-arm64, binary: target/release/siflux }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+          save-if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Fetch locked crates
+        run: |
+          rustc -Vv
+          cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
+            cargo fetch --locked --target "$(rustc --print host-tuple)"
+      - name: Check license texts
+        if: runner.os == 'Linux'
+        run: |
+          cargo fetch --locked --offline || cargo fetch --locked
+          python3 tools/licenses.py --check
+      - name: Build desktop binary
+        run: cargo build --release -p siflux --locked --offline
+      - name: Package release archive
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="dev-${COMMIT:0:7}"
+          fi
+          python3 .github/scripts/package_release.py package \
+            --target "$TARGET" \
+            --version "$VERSION" \
+            --binary "$BINARY" \
+            --repo-root . \
+            --commit "$COMMIT" \
+            --out-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: siflux-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish draft release
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/scripts/
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: siflux-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums and draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/scripts/package_release.py checksums \
+            --dist-dir dist \
+            --output dist/SHA256SUMS.txt
+          python3 .github/scripts/package_release.py notes \
+            --version "$TAG" \
+            --commit "$COMMIT" \
+            --repository "$REPOSITORY" \
+            --output "$RUNNER_TEMP/release-notes.md"
+          args=(
+            "$TAG"
+            dist/*
+            --draft
+            --title "SiFlux $TAG"
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          )
+          if [[ "$TAG" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"

@@ -5,7 +5,9 @@ use crate::{
     process::{Control, run},
 };
 use std::{
-    fs, thread,
+    fs,
+    process::{Child, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -54,6 +56,16 @@ fn helper() {
             println!("socket={}", std::os::unix::net::UnixStream::connect("socket").is_ok());
             fs::write("written", []).unwrap();
         }
+        #[cfg(windows)]
+        "read" => {
+            for path in fs::read_to_string("paths").unwrap().lines() {
+                println!("{path}={}", fs::read_to_string(path).is_ok());
+            }
+            let ro = fs::read_to_string("ro_write").unwrap();
+            println!("ro_write={}", fs::write(ro.trim(), b"nope").is_ok());
+            println!("socket={}", std::net::TcpListener::bind("127.0.0.1:0").is_ok());
+            fs::write("written", []).unwrap();
+        }
         "echo" => drop(io::copy(&mut io::stdin(), &mut io::stdout())),
         "client" => {
             let _tool = start(Path::new("tool")).unwrap();
@@ -96,7 +108,7 @@ type Start = fn(&Path) -> io::Result<Tool>;
 type Stop = fn(&mut Tool) -> io::Result<()>;
 
 fn arguments(cmd: &mut Command) {
-    cmd.args(HELPER).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(HELPER);
 }
 
 /// Linux tests use the guard of macOS, because its own way needs unprivileged namespaces.
@@ -105,18 +117,18 @@ fn start(home: &Path) -> io::Result<Tool> {
     let mut cmd = guard::command(&std::env::current_exe()?);
     cmd.current_dir(home);
     arguments(&mut cmd);
-    guard::start(cmd)
+    guard::start(cmd, Pipes::default())
 }
 
 #[cfg(unix)]
 fn stop(tool: &mut Tool) -> io::Result<()> {
     guard::stop(tool)?;
-    tool.child.wait().map(|_| ())
+    tool.wait().map(|_| ())
 }
 
 #[cfg(windows)]
 fn start(home: &Path) -> io::Result<Tool> {
-    Tool::start(&std::env::current_exe()?, home, Reach::Everything, arguments)
+    Tool::start(&std::env::current_exe()?, home, Reach::Everything, Pipes::default(), arguments)
 }
 
 #[cfg(windows)]
@@ -154,7 +166,7 @@ fn a_tool_ends_with_everything_it_started() {
     ends_with_everything_it_started(start, stop);
     #[cfg(unix)]
     assert_eq!(
-        guard::start(guard::command(Path::new("/missing µ"))).err().unwrap().kind(),
+        guard::start(guard::command(Path::new("/missing µ")), Pipes::default()).err().unwrap().kind(),
         io::ErrorKind::NotFound
     );
 }
@@ -164,9 +176,35 @@ fn a_tool_ends_with_everything_it_started() {
 #[ignore = "host: unprivileged namespaces"]
 fn a_tool_in_a_namespace_ends_with_everything_it_started() {
     ends_with_everything_it_started(
-        |home| Tool::start(&std::env::current_exe()?, home, Reach::Everything, arguments),
+        |home| Tool::start(&std::env::current_exe()?, home, Reach::Everything, Pipes::default(), arguments),
         Tool::stop,
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_limited_tool_reads_only_what_it_is_given_on_windows() {
+    if std::env::var_os("CI").is_some() {
+        assert!(limits_files() && limits_sockets(), "AppContainer must be active on Windows CI");
+    }
+    let [folder, given, other] = ["read", "given", "other"].map(Folder::new);
+    let program = std::env::current_exe().unwrap();
+    let cases = [(folder.0.join("part"), true), (given.0.join("part"), true), (other.0.join("part"), false)];
+    let paths: Vec<_> = cases.iter().map(|(path, _)| path.to_str().unwrap()).collect();
+    fs::write(folder.0.join("paths"), paths.join("\n")).unwrap();
+    fs::write(folder.0.join("ro_write"), given.0.join("denied").to_str().unwrap()).unwrap();
+    let reach = Reach::Only { read: &[&given.0], write: &[] };
+    let logs = run(&Control::default(), &folder.0, &folder.0, &program, reach, &HELPER, Instant::now() + SOON);
+    let output = String::from_utf8(logs.unwrap()[0].bytes.clone()).unwrap();
+    for (path, readable) in cases {
+        let expected = readable || !limits_files() && path.exists();
+        assert!(output.contains(&format!("{}={expected}", path.display())), "{output}");
+    }
+    assert!(output.contains(&format!("ro_write={}", !limits_files())), "{output}");
+    assert!(output.contains(&format!("socket={}", !limits_sockets())), "{output}");
+    assert!(folder.0.join("written").exists());
+    // Granting read/execute to our AppContainer must keep the tool directory private.
+    assert!(Dir::open(&given.0).unwrap().is_private().unwrap());
 }
 
 #[cfg(target_os = "linux")]
@@ -244,22 +282,23 @@ fn logs_deadlines_and_cancellation() {
 fn a_tool_can_read_what_it_is_given() {
     use io::{Read, Write};
     let folder = Folder::new("echo");
+    let pipes = Pipes { stdin: true, stdout: true, stderr: false };
     #[cfg(unix)]
     let mut tool = {
         let mut cmd = guard::command(&std::env::current_exe().unwrap());
-        cmd.current_dir(&folder.0).args(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped());
-        guard::start(cmd).unwrap()
+        cmd.current_dir(&folder.0).args(HELPER);
+        guard::start(cmd, pipes).unwrap()
     };
     #[cfg(windows)]
-    let mut tool = Tool::start(&std::env::current_exe().unwrap(), &folder.0, Reach::Everything, |cmd| {
-        cmd.args(HELPER).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut tool = Tool::start(&std::env::current_exe().unwrap(), &folder.0, Reach::Everything, pipes, |cmd| {
+        cmd.args(HELPER);
     })
     .unwrap();
     let sent = "x".repeat(200_000);
-    let mut input = tool.child.stdin.take().unwrap();
+    let mut input = tool.stdin.take().unwrap();
     let writer = thread::spawn(move || input.write_all(sent.as_bytes()).unwrap());
     let mut output = String::new();
-    tool.child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+    tool.stdout.take().unwrap().read_to_string(&mut output).unwrap();
     writer.join().unwrap();
     assert!(output.contains(&"x".repeat(200_000)));
     wait_for("it ends with its input", || tool.try_wait().unwrap().is_some());

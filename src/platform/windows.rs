@@ -272,6 +272,14 @@ unsafe fn excludes_others(owner: PSID, list: *const ACL, rights: u32, own: bool)
                 return Ok(false);
             }
             let id: PSID = (&raw mut (*entry).SidStart).cast();
+            // Read/execute grants to SiFlux's build AppContainer SID keep a folder private because
+            // Windows enforces a dual access check requiring both the User SID and the Package SID.
+            if let Some(sandbox) = super::tool::windows::sandbox_sid()
+                && EqualSid(id, sandbox) != 0
+                && (*entry).Mask & WRITE == 0
+            {
+                continue;
+            }
             if (*entry).Mask & rights != 0 && !trusted(id) {
                 return Ok(false);
             }

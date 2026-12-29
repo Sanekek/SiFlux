@@ -2,7 +2,6 @@
 use std::{
     io::{self, Read},
     path::Path,
-    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -350,29 +349,25 @@ fn run_inner(
     mut tick: impl FnMut(Option<&mut dyn io::Write>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
-    let mut tool = Tool::start(program, work, reach, |cmd| {
+    let pipes = crate::platform::Pipes { stdin: pipe_stdin, stdout: true, stderr: true };
+    let mut tool = Tool::start(program, work, reach, pipes, |cmd| {
         cmd.args(args)
             .env("ARDUINO_DIRECTORIES_DATA", root.join("data"))
-            .env("ARDUINO_DIRECTORIES_USER", work.join("user"))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if pipe_stdin {
-            cmd.stdin(Stdio::piped());
-        }
+            .env("ARDUINO_DIRECTORIES_USER", work.join("user"));
     })
     .map_err(|e| {
         let name = program.file_stem().unwrap_or_default().to_string_lossy();
         io::Error::new(e.kind(), format!("Cannot start {name}. {e}"))
     })?;
     if let Some(slot) = child_pid {
-        slot.store(tool.child.id(), Ordering::Release);
+        slot.store(tool.id(), Ordering::Release);
     }
     // Both descriptors were explicitly piped above.
-    let out = tool.child.stdout.take().expect("piped stdout");
-    let err = tool.child.stderr.take().expect("piped stderr");
+    let out = tool.stdout.take().expect("piped stdout");
+    let err = tool.stderr.take().expect("piped stderr");
     #[cfg(unix)]
     let mut stdin = if pipe_stdin {
-        let pipe = tool.child.stdin.take().expect("piped stdin");
+        let pipe = tool.stdin.take().expect("piped stdin");
         use std::os::fd::AsRawFd;
         let fd = pipe.as_raw_fd();
         // SAFETY: fd is our owned child stdin pipe descriptor.
@@ -388,7 +383,7 @@ fn run_inner(
         None
     };
     #[cfg(windows)]
-    let raw_stdin = if pipe_stdin { Some(tool.child.stdin.take().expect("piped stdin")) } else { None };
+    let raw_stdin = if pipe_stdin { Some(tool.stdin.take().expect("piped stdin")) } else { None };
     thread::scope(|scope| {
         let stdout = scope.spawn(|| drain_with(out, on_stdout));
         let stderr = scope.spawn(|| drain_with(err, on_stderr));

@@ -12,7 +12,6 @@ use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc,
         mpsc::{self, Sender},
@@ -233,7 +232,8 @@ impl Session {
             fs::create_dir(folder.path().join(name))?;
         }
         let compilers = [&flags.cpp, &flags.c].map(|command| command.first().cloned().unwrap_or_default());
-        let mut tool = Tool::start(program, &folder.path().join("home"), Reach::Everything, |cmd| {
+        let pipes = platform::Pipes { stdin: true, stdout: true, stderr: false };
+        let mut tool = Tool::start(program, &folder.path().join("home"), Reach::Everything, pipes, |cmd| {
             cmd.args(arguments);
             cmd.args([
                 // Settings of the user or of the project change what it does, and can start programs.
@@ -247,10 +247,9 @@ impl Session {
                 "-j=2",
                 &format!("--query-driver={}", compilers.join(",")),
             ]);
-            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         })
         .map_err(|e| format!("Cannot start clangd. {e}"))?;
-        let (stdout, stdin) = (tool.child.stdout.take(), tool.child.stdin.take());
+        let (stdout, stdin) = (tool.stdout.take(), tool.stdin.take());
         let (Some(stdout), Some(mut stdin)) = (stdout, stdin) else {
             return Err("clangd has no pipes".into());
         };

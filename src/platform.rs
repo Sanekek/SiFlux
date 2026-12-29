@@ -19,7 +19,7 @@ pub use system::{
 };
 #[cfg(target_os = "linux")]
 pub use system::{kill_group, own_group};
-pub use tool::{Reach, Tool, limits_files, limits_sockets};
+pub use tool::{Pipes, Reach, Tool, limits_files, limits_sockets};
 
 /// Refuses a feature that has no Windows or macOS version yet.
 pub fn linux_only(what: &str) -> Result<(), String> {

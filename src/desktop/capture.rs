@@ -2,7 +2,6 @@
 use super::{Operation, Panel, Sample};
 use crate::process::Control;
 use std::io;
-#[cfg(target_os = "linux")]
 use std::time::Instant;
 
 /// Points that wait for the desktop.
@@ -60,12 +59,10 @@ pub(crate) struct Recorder<'a> {
     control: &'a Control,
     /// There are signals to record.
     open: bool,
-    #[cfg(target_os = "linux")]
     poll: Poll,
 }
 
 /// Host time of the points taken by polling.
-#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Poll {
     start: Option<Instant>,
@@ -131,12 +128,7 @@ impl<'a> Recorder<'a> {
             host: hz.is_none(),
             ..Default::default()
         };
-        Ok(Self {
-            control,
-            open,
-            #[cfg(target_os = "linux")]
-            poll: Poll::default(),
-        })
+        Ok(Self { control, open, poll: Poll::default() })
     }
 
     /// Whether points are wanted.
@@ -163,7 +155,6 @@ impl<'a> Recorder<'a> {
     }
 
     /// Add what QEMU last published, in host time.
-    #[cfg(target_os = "linux")]
     pub fn poll(&mut self, sample: Sample, command: u128) -> io::Result<()> {
         if !sample.ready {
             return Ok(());
@@ -175,7 +166,6 @@ impl<'a> Recorder<'a> {
         self.poll_at(sample, Instant::now())
     }
 
-    #[cfg(target_os = "linux")]
     fn poll_at(&mut self, sample: Sample, now: Instant) -> io::Result<()> {
         let tick = now.duration_since(*self.poll.start.get_or_insert(now)).as_micros() as u64;
         if self.poll.last.is_some_and(|t| t >= tick) {
@@ -192,7 +182,6 @@ impl<'a> Recorder<'a> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn host_polls_label_valid_channels_and_break_at_pauses() -> crate::Result<()> {
         let op = Operation::default();

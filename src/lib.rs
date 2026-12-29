@@ -1,5 +1,5 @@
 //! Shared SiFlux engine: scoring, simulation, wiring checks and board access.
-// ESP32 simulation and sandboxing only work on Linux so far, which leaves their helpers unused elsewhere.
+// Sandboxing and repair sessions only work on Linux so far, which leaves their helpers unused elsewhere.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod boards;
 mod circuit;

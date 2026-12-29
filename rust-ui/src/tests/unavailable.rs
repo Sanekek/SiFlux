@@ -1,39 +1,19 @@
-//! Windows and macOS, where ESP32 simulation and command-line assistants do not work yet.
+//! Windows and macOS, where command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
 
-const WHY: &str = "needs Linux for now";
-
 #[test]
-fn esp32_simulation_explains_what_is_missing() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.new_project("Blink");
+fn esp32_simulation_opens_setup_or_trust_on_every_system() {
+    let (fixture, mut app, ctx) = desktop();
+    app.replace(Project::new("Sketch"), false).unwrap();
     app.select_board(named("esp32")).unwrap();
-    let project = app.project.clone();
+    fixture.forget_tools();
     app.ask_build(&ctx, true);
-    assert!(app.notice.contains(WHY) && app.dialog.is_none(), "{}", app.notice);
-    assert!(app.project == project && !app.monitor.busy());
-    app.toggle_breakpoint("blink.ino", 1);
-    app.ask_build_live(&ctx);
-    assert!(app.notice.contains(WHY) && !app.notice.contains("ignores the breakpoints"), "{}", app.notice);
-    app.debugger.clear();
-    // Plain ESP32 builds are available and ask for setup/trust as usual.
-    app.ask_build(&ctx, false);
-    assert!(matches!(app.dialog, Some(Dialog::Setup(_) | Dialog::Build(..))), "{:?}", app.notice);
-    app.dialog = None;
-    // An assistant's build action queues a build on ESP32.
-    let mut reply = answer();
-    reply["files"] = json!([{"name":app.active,"text":"// edited\n"}]);
-    reply["action"] = json!("build");
-    app.receive_agent(&reply.to_string()).unwrap();
-    assert!(app.project.files[&app.active] == "// edited\n");
-    assert!(
-        matches!(app.agent.build, Some((_, board, crate::assistant::runs::Action::Build)) if board.id == "esp32")
-    );
-    // The engine refuses simulation too, whatever the window does.
-    let snapshot = app.project.snapshot(named("esp32"), true).unwrap();
-    let result = embedded_lab::desktop::Operation::default().run(&snapshot.bytes);
-    assert!(result["error"].as_str().unwrap().contains(WHY), "{result}");
+    assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))), "{}", app.notice);
+    fixture.install_tools();
+    app.ask_build(&ctx, true);
+    assert!(matches!(app.dialog.take(), Some(Dialog::Build(b, _)) if b.board.id == "esp32" && b.simulate));
+    assert!(!app.monitor.busy());
 }
 
 #[test]
@@ -56,7 +36,7 @@ fn the_bridge_can_be_turned_on() {
     app.bridge.runtime = Some(dir);
     app.dialog = Some(Dialog::ExternalApps(Default::default()));
     let text = dialog_labels(&mut app, &ctx);
-    assert!(!text.contains(WHY), "{text}");
+    assert!(!text.contains("needs Linux for now"), "{text}");
     click_switch(&mut app, &ctx);
     app.poll_bridge(&ctx);
     assert!(app.bridge.enabled && app.bridge.listening() && app.bridge.error.is_none());

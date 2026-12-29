@@ -81,17 +81,6 @@ fn f5_requests_approval_for_the_selected_supported_profile() {
             assert!(!app.monitor.busy());
             (app.dialog.take(), app.notice.clone())
         };
-        if board.family() == Family::Esp32 && !SIMULATES_ESP32 {
-            let (dialog, notice) = press();
-            assert!(dialog.is_none() && notice.contains("needs Linux for now"), "{notice}");
-            fixture.forget_tools();
-            app.ask_build(&ctx, false);
-            assert!(matches!(app.dialog.take(), Some(Dialog::Setup(_))));
-            fixture.install_tools();
-            app.ask_build(&ctx, false);
-            assert!(matches!(app.dialog.take(), Some(Dialog::Build(b, _)) if b.board == board && !b.simulate));
-            continue;
-        }
         fixture.forget_tools();
         assert!(matches!(press(), (Some(Dialog::Setup(_)), _)));
         fixture.install_tools();

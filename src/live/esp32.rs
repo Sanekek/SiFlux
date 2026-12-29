@@ -1,4 +1,4 @@
-//! Desktop ESP32 application builds. Simulation needs Linux for now; no device access.
+//! Desktop ESP32 application builds and offline QEMU simulation; no device access.
 use super::*;
 pub(crate) mod qemu;
 

@@ -281,7 +281,6 @@ pub(crate) fn run_with_stream_pid(
     )
 }
 
-#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_with_io(
     control: &Control,
@@ -293,7 +292,7 @@ pub(crate) fn run_with_io(
     deadline: Instant,
     pipe_stdin: bool,
     on_stdout: ChunkCallback<'_>,
-    tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
+    tick: impl FnMut(Option<&mut dyn io::Write>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     run_inner(
         control,
@@ -312,6 +311,28 @@ pub(crate) fn run_with_io(
     )
 }
 
+#[cfg(windows)]
+struct NonBlockingStdin(std::sync::mpsc::SyncSender<Vec<u8>>);
+
+#[cfg(windows)]
+impl io::Write for NonBlockingStdin {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        use std::sync::mpsc::TrySendError;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        match self.0.try_send(buf.to_vec()) {
+            Ok(()) => Ok(buf.len()),
+            Err(TrySendError::Full(_)) => Err(io::ErrorKind::WouldBlock.into()),
+            Err(TrySendError::Disconnected(_)) => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_inner(
     control: &Control,
@@ -326,7 +347,7 @@ fn run_inner(
     on_stdout: Option<ChunkCallback<'_>>,
     on_stderr: Option<ChunkCallback<'_>>,
     child_pid: Option<&std::sync::atomic::AtomicU32>,
-    mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
+    mut tick: impl FnMut(Option<&mut dyn io::Write>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
     let mut tool = Tool::start(program, work, reach, |cmd| {
@@ -349,7 +370,7 @@ fn run_inner(
     // Both descriptors were explicitly piped above.
     let out = tool.child.stdout.take().expect("piped stdout");
     let err = tool.child.stderr.take().expect("piped stderr");
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let mut stdin = if pipe_stdin {
         let pipe = tool.child.stdin.take().expect("piped stdin");
         use std::os::fd::AsRawFd;
@@ -366,13 +387,30 @@ fn run_inner(
     } else {
         None
     };
-    #[cfg(not(target_os = "linux"))]
-    let mut stdin: Option<std::process::ChildStdin> = None;
+    #[cfg(windows)]
+    let raw_stdin = if pipe_stdin { Some(tool.child.stdin.take().expect("piped stdin")) } else { None };
     thread::scope(|scope| {
         let stdout = scope.spawn(|| drain_with(out, on_stdout));
         let stderr = scope.spawn(|| drain_with(err, on_stderr));
+        #[cfg(windows)]
+        let mut stdin = raw_stdin.map(|mut pipe| {
+            use io::Write;
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(8);
+            scope.spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    if pipe.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            });
+            NonBlockingStdin(tx)
+        });
         let result = loop {
-            match control.check(deadline).and_then(|_| tick(stdin.as_mut())).and_then(|_| tool.try_wait()) {
+            let step = control
+                .check(deadline)
+                .and_then(|_| tick(stdin.as_mut().map(|pipe| pipe as &mut dyn io::Write)))
+                .and_then(|_| tool.try_wait());
+            match step {
                 Ok(Some(status)) => {
                     drop(stdin.take());
                     break Ok(status);

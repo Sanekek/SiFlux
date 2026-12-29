@@ -14,7 +14,7 @@ use crate::{
 };
 use eframe::egui::*;
 use embedded_lab::desktop::{
-    Family, added, check_host, language,
+    ESP32_SIM_FOLDER, Family, added, check_host, esp32_sim_installed, language,
     packages::{self, Installed},
 };
 use std::{
@@ -107,12 +107,25 @@ impl State {
     fn of(part: Part, root: &Path) -> Self {
         const OTHER: &str = "These files are not from this version of SiFlux. Remove them, then install again.";
         let Some(family) = part.family() else {
-            return if language::is_installed(root) {
-                Self::Ready
-            } else if is_absent(&root.join(language::FOLDER)) {
-                Self::Missing
-            } else {
-                Self::Broken(OTHER.into())
+            return match part {
+                Part::Esp32Sim => {
+                    if esp32_sim_installed(root) {
+                        Self::Ready
+                    } else if is_absent(&root.join(ESP32_SIM_FOLDER)) {
+                        Self::Missing
+                    } else {
+                        Self::Broken(OTHER.into())
+                    }
+                }
+                _ => {
+                    if language::is_installed(root) {
+                        Self::Ready
+                    } else if is_absent(&root.join(language::FOLDER)) {
+                        Self::Missing
+                    } else {
+                        Self::Broken(OTHER.into())
+                    }
+                }
             };
         };
         let usable = check_host(family);
@@ -144,6 +157,8 @@ impl State {
         if !matches!(states[0], Self::Ready | Self::Missing) {
             // Without a complete compiler these could be the folders of someone else.
             states[1..].fill_with(|| Self::Unusable("The Arduino compiler needs attention first.".into()));
+        } else if matches!(states[1], Self::Broken(_) | Self::Unusable(_)) && matches!(states[2], Self::Missing) {
+            states[2] = Self::Unusable("ESP32 boards need attention first.".into());
         }
         states
     }
@@ -236,6 +251,9 @@ impl Status {
         if matches!(self.state(self.chosen), State::Missing) {
             if self.chosen != Part::BASE && !self.has(Part::BASE) {
                 parts.push(Part::BASE);
+            }
+            if self.chosen == Part::Esp32Sim && matches!(self.state(Part::Esp32), State::Missing) {
+                parts.push(Part::Esp32);
             }
             parts.push(self.chosen);
         }
@@ -511,7 +529,13 @@ impl Status {
                 let space = missing.iter().map(|part| part.space()).sum::<u64>() * 1_000_000;
                 spec_bar(ui, &size(bytes), &size(space), &sources);
                 if missing.len() > 1 {
-                    ui.label(RichText::new("Includes the Arduino AVR compiler.").size(11.).color(ICON));
+                    let note = match missing.as_slice() {
+                        [Part::BASE, _] => "Includes the Arduino AVR compiler.",
+                        [Part::Esp32, _] => "Includes the ESP32 boards compiler.",
+                        [Part::BASE, Part::Esp32, _] => "Includes the Arduino AVR and ESP32 boards compilers.",
+                        _ => "Includes the required compilers.",
+                    };
+                    ui.label(RichText::new(note).size(11.).color(ICON));
                 }
             }
         }

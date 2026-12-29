@@ -281,13 +281,7 @@ impl App {
         }
         p.vline(board.right() + 0.5, target.top() + 4. ..=target.bottom() - 4., SEP);
         let sim_ok = embedded_lab::desktop::check_simulate(self.board().id).is_ok();
-        let sim_unavailable = if sim_ok {
-            None
-        } else if embedded_lab::desktop::can_simulate(self.board().id) {
-            Some("ESP32 simulation needs Linux for now")
-        } else {
-            Some("No simulator for this board")
-        };
+        let sim_unavailable = (!sim_ok).then_some("No simulator for this board");
         let port_res = ui
             .interact(
                 port_rect,
@@ -296,10 +290,7 @@ impl App {
             )
             .on_hover_text(match (on_board, &self.selected_port) {
                 (false, _) if sim_ok => "Runs in the offline simulator. Click to pick a USB board.".into(),
-                (false, _) => format!(
-                    "{} · Build only. Click to pick a USB board.",
-                    sim_unavailable.unwrap_or("No simulator for this board")
-                ),
+                (false, _) => "No simulator for this board · Build only. Click to pick a USB board.".into(),
                 (true, Some(port)) => format!(
                     "Uploads to {} ({}). Click to change.",
                     embedded_lab::desktop::ports::port_path(&port.tty),
@@ -435,13 +426,7 @@ impl App {
             crate::project::ESP_ADC_SIMULATION_LIMIT.into()
         } else {
             match simulates.then(|| self.board().family()) {
-                Some(Family::Esp32) => {
-                    if embedded_lab::desktop::check_simulate(self.board().id).is_err() {
-                        "ESP32 simulation needs Linux for now · Use Build".into()
-                    } else {
-                        Shortcut::Run.hint(ui.ctx(), "Run in QEMU simulator")
-                    }
-                }
+                Some(Family::Esp32) => Shortcut::Run.hint(ui.ctx(), "Run in QEMU simulator"),
                 Some(Family::Avr) => Shortcut::Run.hint(ui.ctx(), "Run in the simulator"),
                 Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only".into(),
             }

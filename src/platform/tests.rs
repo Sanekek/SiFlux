@@ -151,6 +151,21 @@ fn missing_python_is_explained() {
 }
 
 #[test]
+fn read_and_write_at_offsets() {
+    let temp = Temp::new();
+    let path = temp.0.join("panel");
+    let file = fs::File::options().create_new(true).read(true).write(true).open(&path).unwrap();
+    file.set_len(32).unwrap();
+    write_all_at(&file, b"hello", 8).unwrap();
+    write_all_at(&file, b"world", 16).unwrap();
+    let mut buf = [0u8; 5];
+    read_exact_at(&file, &mut buf, 8).unwrap();
+    assert_eq!(&buf, b"hello");
+    read_exact_at(&file, &mut buf, 16).unwrap();
+    assert_eq!(&buf, b"world");
+}
+
+#[test]
 fn long_tool_folders_are_explained_on_windows() {
     let folder = |length: usize| PathBuf::from(format!("C:\\{}", "µ".repeat(length - 3)));
     assert!(has_room(&folder(52), 206) && !has_room(&folder(53), 206));

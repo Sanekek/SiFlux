@@ -20,7 +20,6 @@ fn virtual_time_and_incomplete_observations() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
     let root = env::temp_dir().canonicalize()?.join(new_id("c6")?);
@@ -49,40 +48,42 @@ fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn panel_requires_its_own_verified_worker() -> Result<()> {
     let root = env::temp_dir().canonicalize()?.join(new_id("panel")?);
-    let dir = tool_dir(&root, "esp32c3", true);
+    let dir = root.join(SIM_FOLDER);
     assert_ne!(dir, observer_dir(&root, "esp32c3"));
-    assert!(preflight(&root, "esp32c3", true).unwrap_err().to_string().contains("--panel"));
-    fs::create_dir_all(&dir)?;
+    assert!(preflight(&root, "esp32c3", true).unwrap_err().to_string().contains("Compiler setup"));
+    fs::create_dir_all(dir.join("lib"))?;
     let mut pins = json!({"patch":sha(PATCH),"sources":{"qemu":QEMU_SHA256}});
     for name in files("esp32c3") {
         fs::write(dir.join(name), name)?;
         pins[*name] = json!(sha(name.as_bytes()));
     }
+    fs::write(dir.join("lib/libglib.dylib"), b"dylib")?;
+    pins["libs"] = json!({"lib/libglib.dylib": sha(b"dylib")});
     write_json(&dir, "ready.json", &pins)?;
     assert!(preflight(&root, "esp32c3", true).is_err());
     pins["panel"] = json!(sha(PANEL));
     write_json(&dir, "ready.json", &pins)?;
     preflight(&root, "esp32c3", true)?;
+    fs::write(dir.join("lib/libglib.dylib"), b"tampered")?;
+    assert!(preflight(&root, "esp32c3", true).is_err());
+    fs::write(dir.join("lib/libglib.dylib"), b"dylib")?;
+    for bad in ["../escape", "/abs/lib.dylib", "", "./lib/libglib.dylib"] {
+        assert!(!safe_rel_path(bad), "{bad}");
+    }
+    pins["libs"] = json!(["not-an-object"]);
+    write_json(&dir, "ready.json", &pins)?;
+    assert!(preflight(&root, "esp32c3", true).is_err());
+    pins["libs"] = json!({"lib/libglib.dylib": sha(b"dylib")});
+    write_json(&dir, "ready.json", &pins)?;
     fs::write(dir.join(files("esp32c3")[0]), "changed")?;
     assert!(preflight(&root, "esp32c3", true).is_err());
     fs::remove_dir_all(root)?;
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-#[test]
-fn preflight_requires_linux_for_now() {
-    for panel in [false, true] {
-        let error = preflight(Path::new("unused"), "esp32c3", panel).unwrap_err().to_string();
-        assert!(error.contains("needs Linux for now"), "{error}");
-    }
-}
-
-#[cfg(target_os = "linux")]
 #[test]
 fn uart_tail_streams_incrementally_and_rotates() {
     let control = process::Control::default();
@@ -111,7 +112,6 @@ fn uart_tail_streams_incrementally_and_rotates() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn uart_tx_pump_handles_boot_partial_writes_pause_and_broken_pipe() -> Result<()> {
     use crate::desktop::UartInput;

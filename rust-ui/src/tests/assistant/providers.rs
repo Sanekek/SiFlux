@@ -146,12 +146,11 @@ fn local_providers_detect_models_and_reply_through_the_same_review() {
     assert!(app.agent.model_name().is_none());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn external_apps_are_set_up_from_the_provider_menu_or_preferences() {
     use crate::assistant::bridge::Call;
     let (fixture, mut app, ctx) = desktop();
-    let runtime = fixture.0.join("run");
+    let runtime = fixture.plain();
     embedded_lab::platform::create_dir(&runtime).unwrap();
     app.bridge.runtime = Some(runtime);
     let provider = app.agent.provider;

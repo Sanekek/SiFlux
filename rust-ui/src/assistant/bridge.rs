@@ -1,11 +1,11 @@
 //! Opt-in local bridge between MCP clients and the running window. `siflux mcp`
-//! speaks MCP on stdio and forwards tool calls over a private Unix socket in
-//! `$XDG_RUNTIME_DIR/siflux`. Only processes of the same user may connect. The
+//! speaks MCP on stdio and forwards tool calls over a private local endpoint
+//! (Unix domain socket on Linux/macOS, per-user named pipe on Windows). Only processes of the same user may connect. The
 //! user approves each connection before it can read or change the open project,
 //! and can undo every change. It can build and simulate a project that the user trusts, and upload it to a
 //! board once the user allows that. The user can turn each of these questions off, see [`Rules`].
 mod runs;
-#[cfg_attr(not(target_os = "linux"), path = "bridge/unavailable.rs")]
+#[cfg_attr(windows, path = "bridge/windows.rs")]
 pub mod socket;
 
 use runs::MOST_SECONDS;
@@ -294,8 +294,10 @@ impl Bridge {
     fn start(&mut self, ctx: &Context) -> Result<()> {
         #[cfg(test)]
         let runtime = self.runtime.clone().map(std::path::PathBuf::into_os_string);
-        #[cfg(not(test))]
+        #[cfg(all(not(test), target_os = "linux"))]
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        #[cfg(all(not(test), not(target_os = "linux")))]
+        let runtime: Option<std::ffi::OsString> = None;
         let socket = Arc::new(Socket::listen(runtime.as_deref())?);
         let (send, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -309,7 +311,10 @@ impl Bridge {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let Ok(mut stream) = stream else { continue };
+                    let Ok(mut stream) = stream else {
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    };
                     let Ok(mut list) = open.lock() else { break };
                     if list.len() >= CONNECTIONS {
                         let _ =
@@ -642,13 +647,9 @@ mod tests {
         bridge
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn runtime() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "siflux-bridge-{}-{:?}",
-            std::process::id(),
-            thread::current().id()
-        ));
+        let dir = std::env::temp_dir().join(format!("sfb-{:x}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         embedded_lab::platform::create_dir(&dir).unwrap();
         dir
@@ -682,7 +683,7 @@ mod tests {
         assert!(!schema["required"].as_array().unwrap().contains(&json!("commands")));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn socket_serves_one_call_at_a_time_and_stops_cleanly() {
         let ctx = Context::default();

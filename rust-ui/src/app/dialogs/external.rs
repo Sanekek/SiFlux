@@ -12,7 +12,6 @@ use crate::{
     },
 };
 use eframe::egui::*;
-use embedded_lab::platform::linux_only;
 
 #[derive(Default)]
 pub struct External {
@@ -93,9 +92,6 @@ fn permission(ui: &mut Ui, name: &str, hint: &str, allowed: &mut bool) {
 impl App {
     /// One or two words for menus and Preferences.
     pub fn external_apps_status(&self) -> (String, Color32) {
-        if linux_only("").is_err() {
-            return ("Linux only".into(), MUTED);
-        }
         match self.bridge.connections() {
             _ if !self.bridge.enabled => ("Off".into(), MUTED),
             _ if self.bridge.error.is_some() => ("Problem".into(), AMBER),
@@ -118,13 +114,11 @@ impl App {
     pub(super) fn external_dialog(&mut self, ui: &mut Ui, state: &mut External) -> bool {
         ui.set_width(WIDTH);
         ui.spacing_mut().item_spacing.y = 0.;
-        let available = linux_only("Connecting external apps");
-        let closed = self.external_header(ui, state, available.is_ok());
-        let error = match (available, &self.bridge.error) {
-            (Err(error), _) => Some((error.to_string(), false)),
-            (_, Some(error)) => Some((error.clone(), true)),
-            _ if !state.error.is_empty() => Some((state.error.clone(), false)),
-            _ => None,
+        let closed = self.external_header(ui, state);
+        let error = match &self.bridge.error {
+            Some(error) => Some((error.clone(), true)),
+            None if !state.error.is_empty() => Some((state.error.clone(), false)),
+            None => None,
         };
         if let Some((error, again)) = error {
             Frame::NONE.inner_margin(14).show(ui, |ui| {
@@ -159,7 +153,7 @@ impl App {
             });
             line(ui);
         }
-        ui.add_enabled_ui(linux_only("").is_ok(), |ui| self.app_permissions(ui, state));
+        self.app_permissions(ui, state);
         !closed && !ui.input(|i| i.key_pressed(Key::Escape))
     }
 
@@ -189,7 +183,7 @@ impl App {
     }
 
     /// Returns whether the user closes the window.
-    fn external_header(&mut self, ui: &mut Ui, state: &mut External, available: bool) -> bool {
+    fn external_header(&mut self, ui: &mut Ui, state: &mut External) -> bool {
         let header = dialog_header(ui, WIDTH, 39.);
         paint_chat_icon(ui.painter(), header.left_center() + vec2(22., 0.), ChatIcon::Plug, MUTED);
         theme::text(
@@ -203,16 +197,14 @@ impl App {
         let title = Rect::from_min_size(header.min, vec2(140., header.height()));
         ui.interact(title, ui.id().with("about"), Sense::hover()).on_hover_text(ABOUT);
         let switch = Rect::from_center_size(header.right_center() - vec2(56., 0.), vec2(30., 24.));
-        ui.add_enabled_ui(available, |ui| {
-            let mut hint = "Let external apps connect".to_owned();
-            if let Some(path) = self.bridge.path() {
-                hint += &format!("\nListening at {}", path.display());
-            }
-            let on = self.bridge.enabled;
-            if theme::switch(ui, switch, "Let external apps connect", on).on_hover_text(hint).clicked() {
-                self.switch_external_apps(state, !on);
-            }
-        });
+        let mut hint = "Let external apps connect".to_owned();
+        if let Some(path) = self.bridge.path() {
+            hint += &format!("\nListening at {}", path.display());
+        }
+        let on = self.bridge.enabled;
+        if theme::switch(ui, switch, "Let external apps connect", on).on_hover_text(hint).clicked() {
+            self.switch_external_apps(state, !on);
+        }
         let hint = if state.back.is_some() { "Back to Preferences" } else { "Close" };
         dialog_close(ui, header, hint).clicked()
     }

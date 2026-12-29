@@ -453,10 +453,12 @@ bar. **Stop** in it ends the upload. While an app may upload, the status bar say
 and then **Stop uploads** to take the permission back.
 
 No tool sends anything else to a board, picks a port or reads other files. The
-window listens on `$XDG_RUNTIME_DIR/siflux/bridge.sock` (mode 0600) and checks
-the peer's user. Any program running as you can still ask for access. Limits:
-two clients, 2 MiB requests, 4 MiB answers, 170 s per call. MCP versions
-2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28.
+window listens on a private local endpoint — `$XDG_RUNTIME_DIR/siflux/bridge.sock`
+(mode 0600) on Linux, `~/Library/Application Support/SiFlux/bridge/bridge.sock`
+(mode 0600) on macOS, or a per-user named pipe (`\\.\pipe\siflux-mcp-…`) on
+Windows — and checks the peer's user. Any program running as you can still ask
+for access. Limits: two clients, 2 MiB requests, 4 MiB answers, 170 s per call.
+MCP versions 2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28.
 
 ### What apps may do
 

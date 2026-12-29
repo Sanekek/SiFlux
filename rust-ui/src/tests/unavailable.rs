@@ -1,19 +1,8 @@
-//! Windows and macOS, where ESP32 simulation, external apps and command-line assistants do not work yet.
+//! Windows and macOS, where ESP32 simulation and command-line assistants do not work yet.
 //! Every way in must say so and leave the project alone.
 use super::*;
 
 const WHY: &str = "needs Linux for now";
-
-fn settle(app: &mut App, ctx: &Context) -> String {
-    let end = Instant::now() + Duration::from_secs(3);
-    loop {
-        let text = dialog_labels(app, ctx);
-        if text.contains(WHY) || Instant::now() > end {
-            return text;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
 
 #[test]
 fn esp32_simulation_explains_what_is_missing() {
@@ -60,15 +49,16 @@ fn boards_and_uploads_open_on_every_system() {
 }
 
 #[test]
-fn the_bridge_explains_what_is_missing() {
-    let (_fixture, mut app, ctx) = desktop();
+fn the_bridge_can_be_turned_on() {
+    let (fixture, mut app, ctx) = desktop();
+    let dir = fixture.plain();
+    create_dir(&dir).unwrap();
+    app.bridge.runtime = Some(dir);
     app.dialog = Some(Dialog::ExternalApps(Default::default()));
-    let text = settle(&mut app, &ctx);
-    assert!(text.contains(WHY), "{text}");
+    let text = dialog_labels(&mut app, &ctx);
+    assert!(!text.contains(WHY), "{text}");
     click_switch(&mut app, &ctx);
-    assert!(!app.bridge.enabled);
-    // Preferences copied from a Linux computer.
-    app.enable_external_apps(true).unwrap();
     app.poll_bridge(&ctx);
-    assert!(app.bridge.error.as_deref().unwrap().contains(WHY) && !app.bridge.listening());
+    assert!(app.bridge.enabled && app.bridge.listening() && app.bridge.error.is_none());
+    app.bridge.stop();
 }

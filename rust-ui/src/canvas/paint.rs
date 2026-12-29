@@ -1,3 +1,8 @@
+//! Schematic canvas rendering: grid, signal-colored wires, symbols, overlays and hover state.
+//!
+//! Sections: viewport transform and grid tile (`View`, `grid_tile`); net signal grouping and wire
+//! colors (`Net`, `signals`, `WireColors`); dimming, highlighting and symbol state (`Dark`,
+//! `lit_lines`, `symbol_state`, `held_copy`); `Canvas::render`; unit tests.
 use super::*;
 use embedded_lab::desktop::{Signal, display::Picture};
 

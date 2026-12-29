@@ -1,5 +1,10 @@
 //! What the person sees and does: signals below each other on one time axis, a strip with the whole
 //! run above them, looking back, zooming and measuring. It works like the plotter.
+//!
+//! Sections: view/time-axis types and column mapping (`Drag`, `View`, `Columns`); waveform
+//! geometry and mesh rendering (`Track`, `Pen`, `Column`); `impl Analyzer` interaction and
+//! painting (`controls`, `keys`, `show`, `pointer`, `strip`, `grid`, `note`, `lanes`, `arrows`,
+//! `foot`).
 use super::*;
 use crate::run::{axis::*, controls::*};
 

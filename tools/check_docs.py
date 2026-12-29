@@ -1,4 +1,4 @@
-"""Check repository Markdown relative links, anchors and code fences."""
+"""Check repository Markdown links, anchors, code fences and context guardrails."""
 import re
 import sys
 import urllib.parse
@@ -9,6 +9,17 @@ SKIP = {".git", "target"}
 LINK = re.compile(r"\[[^\]]*\]\(([^)\n]+)\)")
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
 FENCE = re.compile(r"^[ \t]*(```+|~~~+)")
+CFG_TEST = re.compile(r"^#[ \t]*\[cfg\(test\)\][ \t]*$")
+MOD_OPEN = re.compile(r"^(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+\w+[ \t]*\{")
+
+AGENTS_MAX_LINES = 135
+AGENTS_MAX_BYTES = 7500
+DOC_CONTENTS_MIN_LINES = 180
+DOC_CONTENTS_MIN_SECTIONS = 3
+DOC_CONTENTS_WINDOW = 30
+RS_OVERSIZED_LINES = 800
+INLINE_TEST_MAX_LINES = 150
+RUST_ROOTS = ("src", "rust-ui/src", "avr/src", "wires/src")
 
 
 def slug(title):
@@ -60,6 +71,77 @@ def anchors(text):
         counts[base] = count + 1
         result[base if count == 0 else f"{base}-{count}"] = line
     return result
+
+
+def check_context_guardrails(root, problems):
+    agents = root / "AGENTS.md"
+    if agents.is_file():
+        raw = agents.read_bytes()
+        lines = raw.decode("utf-8").splitlines()
+        if len(lines) > AGENTS_MAX_LINES or len(raw) > AGENTS_MAX_BYTES:
+            problems.append(
+                f"AGENTS.md: {len(lines)} lines, {len(raw)} bytes exceeds budget "
+                f"({AGENTS_MAX_LINES} lines, {AGENTS_MAX_BYTES} bytes); move domain details into docs/ and link to them"
+            )
+
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        for doc in sorted(docs_dir.glob("*.md")):
+            text = doc.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            if len(lines) < DOC_CONTENTS_MIN_LINES:
+                continue
+            sections = 0
+            fenced = None
+            for line in lines:
+                match = FENCE.match(line)
+                if match:
+                    marker = match.group(1)[:3]
+                    if fenced is None:
+                        fenced = marker
+                    elif fenced == marker:
+                        fenced = None
+                    continue
+                if fenced is None and line.startswith("## "):
+                    sections += 1
+            if sections >= DOC_CONTENTS_MIN_SECTIONS:
+                head = "\n".join(lines[:DOC_CONTENTS_WINDOW])
+                if "Contents:" not in head:
+                    problems.append(
+                        f"{doc.relative_to(root)}: {len(lines)} lines and {sections} sections "
+                        f"without 'Contents:' navigation in the first {DOC_CONTENTS_WINDOW} lines"
+                    )
+
+    for rel_root in RUST_ROOTS:
+        folder = root / rel_root
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.rglob("*.rs")):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            total = len(lines)
+            if total < RS_OVERSIZED_LINES:
+                continue
+            i = 0
+            while i < total:
+                if CFG_TEST.match(lines[i]):
+                    j = i + 1
+                    while j < total and lines[j].strip().startswith("#["):
+                        j += 1
+                    if j < total and MOD_OPEN.match(lines[j]):
+                        end = total
+                        for k in range(j + 1, total):
+                            if lines[k] == "}":
+                                end = k + 1
+                                break
+                        test_lines = end - i
+                        if test_lines >= INLINE_TEST_MAX_LINES:
+                            problems.append(
+                                f"{path.relative_to(root)}:{i + 1}: inline test module ({test_lines} lines) "
+                                f"in {total}-line file; move it to {path.stem}/tests.rs"
+                            )
+                        i = end
+                        continue
+                i += 1
 
 
 def check(root=BASE):
@@ -115,6 +197,7 @@ def check(root=BASE):
                         problems.append(f"{location}: missing heading #{fragment} in {heading}")
         if fenced is not None:
             problems.append(f"{path.relative_to(root)}: unclosed code fence")
+    check_context_guardrails(root, problems)
     return files, total_links, problems
 
 

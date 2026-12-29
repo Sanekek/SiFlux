@@ -16,7 +16,7 @@ everything. Windows and macOS lack a few features, see
 | `tools/` | — | Pinned downloads, ESP32 simulator installer, QEMU additions, license texts |
 | `tests/` | — | Rust and Python tests, `recorded/` simulator traces |
 | `fixtures/` | — | Sample sketches and circuits |
-| `docs/` | — | One guide per area: [decisions](docs/decisions.md), [desktop](docs/desktop.md), [roadmap](docs/roadmap.md), [safety](docs/safety.md), [testing](docs/testing.md) |
+| `docs/` | — | One guide per area: [architecture](docs/architecture.md), [decisions](docs/decisions.md), [desktop](docs/desktop.md), [roadmap](docs/roadmap.md), [safety](docs/safety.md), [testing](docs/testing.md) |
 
 If `AGENTS.local.md` exists in the main checkout (the first path in
 `git worktree list`), read it before you start. It holds personal preferences
@@ -36,7 +36,8 @@ checks or [safety rules](docs/safety.md).
   crates inside the program, `tools/licenses.py` refuses licenses it does not know.
 - Fix a failing check or say it fails. Never weaken it to get a pass.
 - For files over ~400 lines, search first to locate relevant lines and read
-  slices rather than whole files.
+  slices rather than whole files. Files of 1,200+ lines start with a `//!`
+  section index listing ordered areas and key symbols.
 - `.ignore` excludes licenses, `Cargo.lock`, `docs/bench-log.md`, ELF binaries,
   recorded traces, testdata and provider assets from default search. Read them
   by path when needed.
@@ -60,10 +61,12 @@ During iteration, run quiet targeted checks (packages: `embedded-lab`, `siflux`,
 
 ```sh
 cargo test -q -p <pkg> --offline -- <filter>
-cargo clippy -q -p <pkg> --all-targets --offline -- -D warnings
+cargo clippy -q -p <pkg> --all-targets --offline --message-format=short -- -D warnings
 ```
 
 `cargo test -q` already forwards `-q` to the test binary; do not pass `-- -q`.
+`--message-format=short` prints one line per error/warning (drop it for full
+spans).
 
 Before finishing, run the full workspace checks:
 

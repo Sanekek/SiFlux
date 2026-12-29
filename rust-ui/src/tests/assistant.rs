@@ -1,3 +1,8 @@
+//! Headless UI tests for the assistant sidebar, providers, MCP bridge and chat features.
+//!
+//! Sections: layout/markdown and local/MCP providers; CLI agents and API key store/dialog;
+//! workbench rail, undo and suggested commands; circuit calculation and auto-correction; slash
+//! commands, secret hiding, queued follow-ups, streaming and image attachments.
 use super::*;
 use crate::{app::dialogs::ApiKey, assistant::keys::tests::Fake, project::Edit};
 

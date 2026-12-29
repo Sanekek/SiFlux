@@ -1,6 +1,10 @@
 //! Steady voltages and currents of a circuit that may still be unfinished, and a check of every
 //! state it can reach. Supply rails hold their voltage whatever happens, so the parts between them
 //! form independent blocks. Each block is solved on its own, and one that fails spoils no other.
+//!
+//! Sections: public report and finding types (`Severity`, `Problem`, `Finding`, `Net`, `Values`,
+//! `Check`, `Bench`); limit and drive helpers (`quantity`, `outside`, `wrong_start`, `drives`);
+//! per-block solver (`impl Block`); full-circuit bench survey and checks (`impl Bench`, `Survey`).
 use super::super::proposal::property;
 use super::limits::{self, Limit};
 use super::lines::{Line, lines};

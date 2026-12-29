@@ -1,0 +1,166 @@
+"""Unit tests for .github/scripts/package_release.py."""
+
+import hashlib
+import plistlib
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_release
+
+
+class PackageReleaseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        (self.repo / "LICENSE").write_text("GPL-3.0\n", encoding="utf-8")
+        (self.repo / "THIRD-PARTY-LICENSES.txt").write_text("MIT\n", encoding="utf-8")
+        self.binary = self.root / "siflux-bin"
+        self.binary.write_bytes(b"\x7fELFfake-binary")
+        self.out = self.root / "dist"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_linux_tarball_layout_and_permissions(self) -> None:
+        archive = package_release.package_release(
+            target="linux-x86_64",
+            version="v0.1.0-alpha.1",
+            binary=self.binary,
+            repo_root=self.repo,
+            commit="abcdef123456",
+            out_dir=self.out,
+        )
+        self.assertEqual(archive.name, "siflux-v0.1.0-alpha.1-linux-x86_64.tar.gz")
+        with tarfile.open(archive, "r:gz") as tar:
+            members = {m.name: m for m in tar.getmembers()}
+            prefix = "siflux-v0.1.0-alpha.1-linux-x86_64"
+            self.assertEqual(
+                set(members),
+                {
+                    f"{prefix}/siflux",
+                    f"{prefix}/LICENSE",
+                    f"{prefix}/THIRD-PARTY-LICENSES.txt",
+                    f"{prefix}/VERSION.txt",
+                },
+            )
+            self.assertEqual(members[f"{prefix}/siflux"].mode, 0o755)
+            version_txt = tar.extractfile(f"{prefix}/VERSION.txt").read().decode("utf-8")
+            self.assertIn("v0.1.0-alpha.1", version_txt)
+            self.assertIn("abcdef123456", version_txt)
+            self.assertNotIn("\r\n", version_txt)
+
+    def test_windows_zip_layout_and_crlf(self) -> None:
+        archive = package_release.package_release(
+            target="windows-x86_64",
+            version="v0.1.0-alpha.1",
+            binary=self.binary,
+            repo_root=self.repo,
+            commit="abcdef123456",
+            out_dir=self.out,
+        )
+        self.assertEqual(archive.name, "siflux-v0.1.0-alpha.1-windows-x86_64.zip")
+        with zipfile.ZipFile(archive, "r") as zf:
+            prefix = "siflux-v0.1.0-alpha.1-windows-x86_64"
+            self.assertEqual(
+                set(zf.namelist()),
+                {
+                    f"{prefix}/siflux.exe",
+                    f"{prefix}/LICENSE",
+                    f"{prefix}/THIRD-PARTY-LICENSES.txt",
+                    f"{prefix}/VERSION.txt",
+                },
+            )
+            version_txt = zf.read(f"{prefix}/VERSION.txt").decode("utf-8")
+            self.assertIn("\r\n", version_txt)
+
+    def test_macos_app_bundle_plist_and_executable_mode(self) -> None:
+        archive = package_release.package_release(
+            target="macos-arm64",
+            version="v0.1.0-alpha.1",
+            binary=self.binary,
+            repo_root=self.repo,
+            commit="abcdef123456",
+            out_dir=self.out,
+        )
+        self.assertEqual(archive.name, "siflux-v0.1.0-alpha.1-macos-arm64.zip")
+        with zipfile.ZipFile(archive, "r") as zf:
+            prefix = "siflux-v0.1.0-alpha.1-macos-arm64"
+            self.assertEqual(
+                set(zf.namelist()),
+                {
+                    f"{prefix}/SiFlux.app/Contents/Info.plist",
+                    f"{prefix}/SiFlux.app/Contents/MacOS/siflux",
+                    f"{prefix}/LICENSE",
+                    f"{prefix}/THIRD-PARTY-LICENSES.txt",
+                    f"{prefix}/VERSION.txt",
+                },
+            )
+            plist = plistlib.loads(zf.read(f"{prefix}/SiFlux.app/Contents/Info.plist"))
+            self.assertEqual(plist["CFBundleName"], "SiFlux")
+            self.assertEqual(plist["CFBundleExecutable"], "siflux")
+            self.assertEqual(plist["CFBundleShortVersionString"], "0.1.0")
+            self.assertEqual(plist["CFBundleVersion"], "0.1.0-alpha.1")
+            self.assertTrue(plist["NSHighResolutionCapable"])
+
+            bin_info = zf.getinfo(f"{prefix}/SiFlux.app/Contents/MacOS/siflux")
+            mode = stat.S_IMODE(bin_info.external_attr >> 16)
+            self.assertEqual(mode, 0o755)
+
+    def test_checksums_and_notes(self) -> None:
+        archive = package_release.package_release(
+            target="linux-x86_64",
+            version="v0.1.0",
+            binary=self.binary,
+            repo_root=self.repo,
+            commit="1234567890ab",
+            out_dir=self.out,
+        )
+        sums_path = package_release.write_checksums(self.out, self.out / "SHA256SUMS.txt")
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(
+            sums_path.read_text(encoding="utf-8"),
+            f"{expected}  {archive.name}\n",
+        )
+
+        notes = package_release.render_notes("v0.1.0-alpha.1", "1234567890ab", "owner/SiFlux")
+        self.assertIn("https://github.com/owner/SiFlux/tree/v0.1.0-alpha.1", notes)
+        self.assertIn("SmartScreen", notes)
+        self.assertIn("Gatekeeper", notes)
+        self.assertIn("GPL-3.0-or-later", notes)
+
+    def test_rejects_bad_inputs(self) -> None:
+        with self.assertRaises(ValueError):
+            package_release.validate_version("../bad")
+        with self.assertRaises(ValueError):
+            package_release.validate_version("v0.1.0 beta")
+        with self.assertRaises(FileNotFoundError):
+            package_release.package_release(
+                target="linux-x86_64",
+                version="v0.1.0",
+                binary=self.root / "missing",
+                repo_root=self.repo,
+                commit="abc",
+                out_dir=self.out,
+            )
+        (self.repo / "LICENSE").unlink()
+        with self.assertRaises(FileNotFoundError):
+            package_release.package_release(
+                target="linux-x86_64",
+                version="v0.1.0",
+                binary=self.binary,
+                repo_root=self.repo,
+                commit="abc",
+                out_dir=self.out,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

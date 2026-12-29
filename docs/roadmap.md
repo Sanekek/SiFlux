@@ -12,7 +12,7 @@
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One each of Uno, Nano, Mega 2560, NodeMCU, classic ESP32 and ESP32-S3. See [bench status](hardware.md#bench-status) | Leonardo, Micro, small ESP32 boards, D1 mini, other boards. See [hardware](hardware.md) |
 | Measurement | | Compare D13 of the uploaded bytes with an external instrument |
-| Release | [Licenses](decisions.md#licenses), [what works on which board](boards.md) | Downloads |
+| Release | [Licenses](decisions.md#licenses), [what works on which board](boards.md), tag-triggered Linux, Windows and macOS release drafts | First published pre-release, code signing |
 
 ## Systems
 
@@ -30,10 +30,11 @@
 | Command-line assistants, MCP bridge | Yes | | |
 
 CI installs the compiler, builds sketches and simulates them on all three systems.
-On Windows the window, setup, choosers, builds, simulation and sound also work
-under Wine. Nobody has used SiFlux on a real Windows or Mac computer yet, and
-nobody has heard its sound on a Mac. Next: a test on Windows 11, then uploads,
-command-line assistants and ESP32.
+On Windows 11 the window, compiler setup, AVR builds and simulation, wiring,
+saving and buzzer sound have been verified on a real PC. Nobody has used SiFlux
+on a real Mac yet, and nobody has heard its sound on a Mac. Next: first
+pre-release and Mac check, then serial monitor, uploads, ESP32 and command-line
+assistants.
 
 ## Boards
 

@@ -63,6 +63,7 @@ jobs:
         run: |
           python3 tools/check_docs.py
           python3 .github/scripts/ci_changes_test.py
+          python3 .github/scripts/package_release_test.py
 
   # Runs formatting and clippy in parallel with unit tests on Linux and Windows.
   # macOS keeps clippy inside `checks` so we stay inside the 5-runner macOS cap.
@@ -120,6 +121,7 @@ jobs:
           cargo build --release -p embedded-lab --locked --offline
           python3 tools/check_docs.py
           python3 .github/scripts/ci_changes_test.py
+          python3 .github/scripts/package_release_test.py
           cargo fetch --locked --offline || cargo fetch --locked
           python3 tools/licenses.py --check
           python3 tests/repair.py

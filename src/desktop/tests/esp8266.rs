@@ -9,21 +9,19 @@ fn build(board: &str, source: &str, tabs: Value) -> (Value, Operation) {
     (operation.run(data.to_string().as_bytes()), operation)
 }
 
-/// Uploads only work on Linux so far.
-#[cfg(target_os = "linux")]
 fn check_firmware(result: &Value, operation: &Operation) {
-    use crate::desktop::ports::upload::check_real_tool;
     let region = &result["firmware"]["regions"][0];
     assert_eq!((&region["offset"], &region["sha256"]), (&json!(0), &result["flash_sha256"]));
     let firmware = operation.take_firmware().unwrap();
     assert!(operation.take_firmware().is_none());
-    let root = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap());
-    check_real_tool(&root, &firmware).unwrap();
-}
-
-#[cfg(not(target_os = "linux"))]
-fn check_firmware(result: &Value, operation: &Operation) {
-    assert!(result["firmware"].is_null() && operation.take_firmware().is_none());
+    #[cfg(target_os = "linux")]
+    {
+        use crate::desktop::ports::upload::check_real_tool;
+        let root = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap());
+        check_real_tool(&root, &firmware).unwrap();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = firmware;
 }
 
 fn run_folder(result: &Value) -> std::path::PathBuf {

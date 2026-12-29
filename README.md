@@ -27,8 +27,8 @@ verified.
 ## Start
 
 Linux x86-64 runs everything. Windows and macOS run everything for AVR boards
-(including the serial monitor and AVR uploads), build and upload for ESP32, and
-build for ESP8266. ESP32 simulation and ESP8266 uploads still need Linux. Windows 11 has
+(including the serial monitor and uploads) and build and upload for ESP32 and
+ESP8266. ESP32 simulation still needs Linux. Windows 11 has
 been verified on a real PC for editing, setup, simulation and sound; macOS
 [passes CI](docs/roadmap.md#systems) but has not been tested on a real Mac yet.
 With Rust 1.89 or newer:

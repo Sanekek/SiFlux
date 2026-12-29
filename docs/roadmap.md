@@ -27,19 +27,18 @@
 | ESP32 builds | Yes | Yes | Yes |
 | ESP32 simulation | Yes | | |
 | USB port list, serial monitor | Yes | Yes | Yes |
-| Uploads | Yes | AVR, ESP32 | AVR, ESP32 |
+| Uploads | Yes | Yes | Yes (ESP8266 with Rosetta) |
 | Repair sessions | Yes | | |
 | Command-line assistants, MCP bridge | Yes | | |
 
 CI installs the compiler, builds sketches and simulates them on all three systems.
 On Windows 11 the window, compiler setup, AVR builds and simulation, wiring,
 saving and buzzer sound have been verified on a real PC. USB port discovery, the
-serial monitor, AVR uploads (including pinned AVRDUDE in Compiler setup) and
-ESP32 builds and uploads are implemented on Windows and macOS, awaiting
+serial monitor, and AVR, ESP32 and ESP8266 builds and uploads (including pinned
+AVRDUDE in Compiler setup) are implemented on Windows and macOS, awaiting
 real-PC/board testing. Nobody has used SiFlux on a real Mac yet, and nobody has
 heard its sound on a Mac. Next: real-board serial monitor and upload tests on
-Windows, ESP8266 uploads, MCP bridge, ESP32 simulation and command-line
-assistants.
+Windows, MCP bridge, ESP32 simulation and command-line assistants.
 
 ## Boards
 

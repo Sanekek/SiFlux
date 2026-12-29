@@ -118,7 +118,7 @@ impl Stage {
         &self.path
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn write_mode(&self, name: &str, bytes: &[u8], mode: u32) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         let dir = self.dir.as_ref().ok_or("Upload directory closed")?;
@@ -126,9 +126,13 @@ impl Stage {
         Ok(())
     }
 
+    fn join_rel(base: PathBuf, rel: &str) -> PathBuf {
+        rel.split('/').filter(|part| !part.is_empty()).fold(base, |path, part| path.join(part))
+    }
+
     pub(super) fn write(&self, name: &str, bytes: &[u8], executable: bool) -> Result<()> {
         let dir = self.dir.as_ref().ok_or("Upload directory closed")?;
-        let target = dir.base().join(name);
+        let target = Self::join_rel(dir.base(), name);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -145,10 +149,9 @@ impl Stage {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn folder(&self, name: &str) -> Result<()> {
         let dir = self.dir.as_ref().ok_or("Upload directory closed")?;
-        Ok(platform::create_dir(&dir.base().join(name))?)
+        Ok(platform::create_dir(&Self::join_rel(dir.base(), name))?)
     }
 
     pub(super) fn writing(&self) -> Result<()> {
@@ -310,8 +313,9 @@ fn clean(dir: &HeldDir) -> Result<(&'static str, String)> {
                 }
                 marker = Some(if name == WRITE { WRITE } else { PREP });
             }
-            "esptool" | "esptool.exe" | "esptool.py" | "bootloader.bin" | "partitions.bin" | "boot_app0.bin"
-            | "application.bin" | "avrdude" | "avrdude.exe" | "avrdude.conf" | "application.hex"
+            "esptool" | "esptool.exe" | "esptool.py" | "launcher.py" | "bootloader.bin" | "partitions.bin"
+            | "boot_app0.bin" | "application.bin" | "avrdude" | "avrdude.exe" | "avrdude.conf"
+            | "application.hex"
                 if entry.file_type()?.is_file() =>
             {
                 files.push(entry.path())

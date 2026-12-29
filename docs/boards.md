@@ -20,8 +20,8 @@ SiFlux knows 19 AVR, 15 ESP32 and 3 ESP8266 boards. You can
 | [Serial monitor](hardware.md#serial-monitor) | Yes | Yes | Yes | Yes |
 
 This is for Linux. Windows and macOS support USB ports, the serial monitor,
-AVR builds, simulation and uploads, ESP32 builds and uploads, and ESP8266
-builds; ESP32 simulation and ESP8266 uploads need Linux for now. See
+AVR builds, simulation and uploads, and ESP32 and ESP8266 builds and uploads;
+ESP32 simulation needs Linux for now. See
 [systems](roadmap.md#systems).
 
 **Real board** below says whether SiFlux has uploaded to such a board and read its

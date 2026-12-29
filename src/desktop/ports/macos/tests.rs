@@ -97,8 +97,13 @@ fn identify_detects_unplug_replug_and_ambiguity() -> Result<()> {
 fn pty_exclusive_raw_tx_and_baud_change() -> Result<()> {
     let (mut board, physical, node) = pseudo()?;
     exclusive(&physical)?;
-    let second = File::options().read(true).open(&node);
-    assert_eq!(second.unwrap_err().raw_os_error(), Some(libc::EBUSY));
+    // On macOS, opening a TIOCEXCL PTY from the same process may succeed while `flock` rejects a second claim.
+    match File::options().read(true).open(&node) {
+        Err(err) => assert_eq!(err.raw_os_error(), Some(libc::EBUSY)),
+        Ok(second) => {
+            assert!(exclusive(&second).unwrap_err().to_string().contains("Serial port in use"));
+        }
+    }
     raw_at(&physical, 115200)?;
     raw_at(&physical, 9600)?;
 
@@ -132,6 +137,7 @@ fn drop_old_input_respects_cdc_driver() -> Result<()> {
     let base = record("/dev/cu.usbserial-1", None, 500);
     for (driver, kept) in [("AppleUSBCHCOM", &b"new"[..]), ("AppleUSBACMData", b"oldnew")] {
         let (mut board, mut file, _) = pseudo()?;
+        raw_at(&file, 115200)?;
         let mut port = build_snapshot(vec![RawRecord { driver: Some(driver.into()), ..base.clone() }], false)
             .entries
             .remove(0)

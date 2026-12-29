@@ -8,12 +8,9 @@ use crate::{
     run::report::{Kind, Report, Uploaded},
 };
 use eframe::egui::Context;
-use embedded_lab::{
-    desktop::{
-        Board, can_simulate,
-        ports::{Port, monitor::is_supported_baud},
-    },
-    platform::linux_only,
+use embedded_lab::desktop::{
+    Board, can_simulate,
+    ports::{Port, monitor::is_supported_baud},
 };
 use std::{
     thread::{self, JoinHandle},
@@ -187,7 +184,7 @@ impl Uploads {
 
 /// Fails if the assistant cannot upload this project.
 pub fn possible(project: &Project, board: Board) -> Result<()> {
-    linux_only("Uploading")?;
+    embedded_lab::desktop::ports::upload::check_available(board)?;
     if !board.uploads() {
         return Err("SiFlux cannot upload to this board. Build the sketch and save its program.".into());
     }

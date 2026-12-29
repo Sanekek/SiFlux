@@ -51,7 +51,6 @@ fn collect(build: &Path) -> Result<Vec<ProgramFile>> {
 }
 
 /// The program for the bootloader of an AVR board.
-#[cfg(target_os = "linux")]
 fn application(
     spec: &firmware::UploadSpec,
     board: Board,
@@ -100,7 +99,6 @@ pub(super) fn build(
         let (data, work) = (data_root(root, board), dir.join("work"));
         result["compiler_output"] = json!(process::redact_compiler_output(&logs, &data, &work));
     }
-    #[cfg(target_os = "linux")]
     let firmware = firmware::upload_spec(board).and_then(|spec| match application(&spec, board, &files) {
         Ok((manifest, firmware)) => {
             result["firmware"] = manifest;
@@ -114,7 +112,6 @@ pub(super) fn build(
     write_json(dir, "build.json", &result)?;
     fs::remove_dir_all(dir.join("work"))?;
     control.check(deadline)?;
-    #[cfg(target_os = "linux")]
     if let Some(firmware) = firmware {
         hand_over(control, firmware)?;
     }

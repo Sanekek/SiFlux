@@ -123,6 +123,14 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     FileExt::read_at(file, buf, at)
 }
 
+pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
+    let meta = file.metadata()?;
+    if meta.nlink() == 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Directory removed"));
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
 pub fn is_own(dir: &File) -> io::Result<bool> {
     Ok(owned(&dir.metadata()?, 0o022))
 }

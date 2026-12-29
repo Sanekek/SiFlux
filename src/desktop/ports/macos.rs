@@ -195,6 +195,39 @@ impl Device {
         }
         Ok(UsbLock { usb_entry_id: self.usb_entry_id })
     }
+
+    pub(super) fn same_lock(&self, other: &Self) -> bool {
+        self.usb_entry_id == other.usb_entry_id
+    }
+
+    /// The device that replaced this one on the same USB location, or `None` until complete.
+    pub(super) fn successor(&self, expected: impl Fn(&Port) -> bool) -> Result<Option<Self>> {
+        successor_in(&snapshot()?, self, expected)
+    }
+}
+
+pub(super) fn successor_in(
+    snap: &Snapshot,
+    device: &Device,
+    expected: impl Fn(&Port) -> bool,
+) -> Result<Option<Device>> {
+    if snap.truncated || snap.skipped != 0 || device.location == "usb" {
+        return Ok(None);
+    }
+    for entry in &snap.entries {
+        if entry.location != device.location || entry.usb_entry_id == device.usb_entry_id {
+            continue;
+        }
+        if !expected(&entry.port) {
+            return Err(format!(
+                "The board did not come back as expected: USB device {:04x}:{:04x} appeared on its port. Check the board and choose its port again.",
+                entry.port.vendor, entry.port.product
+            )
+            .into());
+        }
+        return identify_in(snap, &entry.port).map(Some);
+    }
+    Ok(None)
 }
 
 pub(super) struct Stream {
@@ -363,13 +396,11 @@ pub(super) fn drop_old_input(port: &Port, file: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn open(
-    device: &Device,
-    write: bool,
-    baud: u32,
-    lock: UsbLock,
-    authorize: &dyn Fn() -> Result<()>,
-) -> Result<Stream> {
+pub(super) fn open_tty(device: &Device, baud: u32, authorize: &dyn Fn() -> Result<()>) -> Result<File> {
+    open_inner(device, true, baud, authorize)
+}
+
+fn open_inner(device: &Device, write: bool, baud: u32, authorize: &dyn Fn() -> Result<()>) -> Result<File> {
     if !is_supported_baud(baud) {
         return Err(format!("Unsupported baud rate {baud}. Choose a standard rate such as 9600 or 115200.").into());
     }
@@ -403,7 +434,22 @@ pub(super) fn open(
         let _ = unsafe { libc::ioctl(file.as_raw_fd(), TIOCNXCL) };
         return Err(err);
     }
-    if let Err(err) = raw_at(&file, baud).and_then(|()| drop_old_input(&device.port, &file)) {
+    if let Err(err) = raw_at(&file, baud) {
+        let _ = unsafe { libc::ioctl(file.as_raw_fd(), TIOCNXCL) };
+        return Err(err.into());
+    }
+    Ok(file)
+}
+
+pub(super) fn open(
+    device: &Device,
+    write: bool,
+    baud: u32,
+    lock: UsbLock,
+    authorize: &dyn Fn() -> Result<()>,
+) -> Result<Stream> {
+    let file = open_inner(device, write, baud, authorize)?;
+    if let Err(err) = drop_old_input(&device.port, &file) {
         let _ = unsafe { libc::ioctl(file.as_raw_fd(), TIOCNXCL) };
         return Err(err.into());
     }

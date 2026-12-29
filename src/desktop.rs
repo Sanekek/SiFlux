@@ -1,7 +1,7 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
-/// USB boards. Discovery and the serial monitor work on Linux, Windows and macOS; uploads need Linux for now.
+/// USB boards. Discovery, the serial monitor and AVR uploads work on Linux, Windows and macOS; ESP uploads need Linux for now.
 pub mod ports;
 pub mod serial;
 use crate::boards;
@@ -32,7 +32,7 @@ pub fn can_debug(board: &str) -> bool {
 pub fn check_build(board: &str) -> Result<()> {
     family(board).map_or(Ok(()), check_host)
 }
-pub use crate::live::{PROGRAMS, ProgramFile, check_host, packages, tool};
+pub use crate::live::{AVRDUDE, PROGRAMS, ProgramFile, check_host, packages, tool};
 use crate::{
     Result, Trace, live,
     process::{self, Control},

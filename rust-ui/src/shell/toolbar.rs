@@ -457,7 +457,7 @@ impl App {
             None => "Choose a USB port and upload".to_owned(),
         };
         if res.on_hover_text(Shortcut::Upload.hint(ui.ctx(), &tip)).clicked() && enabled {
-            if !saves && embedded_lab::desktop::ports::upload::check_available().is_ok() {
+            if !saves && embedded_lab::desktop::ports::upload::check_available(self.board()).is_ok() {
                 self.on_board = true;
             }
             self.ask_upload(ui.ctx());

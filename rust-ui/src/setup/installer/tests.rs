@@ -23,8 +23,10 @@ fn exe(name: &str) -> String {
 
 /// Small archives with every program, and their pins.
 fn supply() -> Vec<(Archive, Vec<u8>)> {
-    let data =
-        PROGRAMS[1..].iter().map(|p| (format!("top/{}", exe(p.strip_prefix("data/").unwrap())), (*p).into()));
+    let data = PROGRAMS[1..]
+        .iter()
+        .chain([&AVRDUDE])
+        .map(|p| (format!("top/{}", exe(p.strip_prefix("data/").unwrap())), (*p).into()));
     vec![pack("", "cli.zip", vec![(exe(PROGRAMS[0]), "cli".into())]), pack("data", "data.zip", data.collect())]
 }
 
@@ -62,6 +64,7 @@ fn a_complete_folder_appears_at_once_and_is_never_replaced() {
     for program in PROGRAMS {
         assert!(tool(&root, program).is_file(), "{program}");
     }
+    assert!(tool(&root, AVRDUDE).is_file(), "{AVRDUDE}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -313,7 +316,7 @@ fn every_system_has_pins_for_all_programs() {
         serde_json::from_str(include_str!("../../../../tools/archives.json")).unwrap();
     for system in ["linux", "macos", "windows"] {
         let all: Vec<_> = pins["common"].iter().chain(&pins[system]).collect();
-        for program in PROGRAMS {
+        for program in PROGRAMS.iter().chain([&AVRDUDE]) {
             assert!(all.iter().any(|a| program.starts_with(&a.to)), "{system}: {program}");
         }
         for a in all {
@@ -347,7 +350,7 @@ fn every_system_has_pins_for_all_programs() {
     }
     assert_eq!(Part::Helper.download_list().matches("https://github.com/clangd/").count(), 1);
     let list = Part::BASE.download_list();
-    assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 8, "{list}");
+    assert_eq!(list.matches("https://downloads.arduino.cc/").count(), 9, "{list}");
     assert!(Part::BASE.download_size() > 50_000_000);
 }
 

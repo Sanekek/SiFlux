@@ -19,7 +19,7 @@ fn upload_uses_separate_build_trust() {
     for board in ["uno", "leonardo", "esp32", "d1-mini"] {
         app.select_board(named(board)).unwrap();
         dialog_click(&mut app, &ctx, "Upload");
-        if embedded_lab::desktop::ports::upload::check_available().is_err() {
+        if embedded_lab::desktop::ports::upload::check_available(named(board)).is_err() {
             assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
             continue;
         }
@@ -34,11 +34,11 @@ fn upload_uses_separate_build_trust() {
         dialog_click(&mut app, &ctx, "Cancel");
         assert!(!app.monitor.busy() && app.dialog.is_none());
     }
-    // Without a selected port, clicking Upload opens the port picker on Linux or explains why on other systems.
+    // Without a selected port, clicking Upload opens the port picker when upload is available for the board.
     app.selected_port = None;
     app.select_board(named("uno")).unwrap();
     dialog_click(&mut app, &ctx, "Upload");
-    if embedded_lab::desktop::ports::upload::check_available().is_err() {
+    if embedded_lab::desktop::ports::upload::check_available(app.board()).is_err() {
         assert!(app.dialog.is_none() && app.notice.contains("needs Linux for now"), "{}", app.notice);
         return;
     }

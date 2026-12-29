@@ -119,6 +119,9 @@ pub const PROGRAMS: [&str; 9] = [
     OBJCOPY,
 ];
 
+/// The AVR uploader installed alongside the Arduino compiler, without the `.exe` of Windows.
+pub const AVRDUDE: &str = "data/packages/arduino/tools/avrdude/8.0.0-arduino1/bin/avrdude";
+
 /// Says why this computer cannot build for the boards of a family.
 pub fn check_host(family: Family) -> Result<()> {
     match family {
@@ -722,7 +725,6 @@ impl Tools {
         if let Some(output) = compiler_output {
             result["compiler_output"] = json!(output);
         }
-        #[cfg(target_os = "linux")]
         if !sketch.debug && firmware::upload_spec(sketch.board).is_some() {
             match firmware::prepare(sketch.board, &build.hex, &build.flash) {
                 Ok(manifest) => result["firmware"] = manifest,
@@ -749,7 +751,6 @@ impl Tools {
             );
         } else {
             fs::remove_dir_all(dir.join("work"))?;
-            #[cfg(target_os = "linux")]
             if result["firmware"].is_object() {
                 let firmware = crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash);
                 hand_over(control, firmware)?;
@@ -800,7 +801,6 @@ impl Tools {
 }
 
 /// Gives a finished build to the desktop, which can ask to upload it.
-#[cfg(target_os = "linux")]
 fn hand_over(control: &process::Control, firmware: crate::desktop::ports::upload::Firmware) -> Result<()> {
     let mut slot = control.firmware.lock().map_err(|_| "Firmware handoff unavailable")?;
     control.check(Instant::now() + Duration::from_secs(1))?;

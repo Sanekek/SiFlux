@@ -1,10 +1,15 @@
 //! One supervised AVRDUDE attempt. No caller-supplied programs or flags.
-//! The physical tty stays in the parent. Only a temporary PTY reaches AVRDUDE.
+//! The physical port stays in the parent. Only a temporary PTY or PID-verified loopback socket reaches AVRDUDE.
+#[cfg(target_os = "linux")]
+use super::SYS;
+#[cfg(not(target_os = "linux"))]
+use super::relay::{self, Relay};
+#[cfg(target_os = "linux")]
+use super::serial::{self, Relay};
 use super::stage::Stage;
 use super::{
-    Lease, Outcome, Payload, Progress, SYS,
+    Lease, Outcome, Payload, Progress,
     route::{self, Route},
-    serial::{self, Relay},
 };
 use crate::{
     Result,
@@ -19,7 +24,18 @@ use std::{
 };
 
 pub const VERSION: &str = "8.0.0-arduino1";
+#[cfg(target_os = "linux")]
+const BIN_NAME: &str = "avrdude";
+#[cfg(target_os = "linux")]
 const BINARY: &str = "04eacdfa8a54734408be7a746cb5c725ea0817df2515c6d9013747a88ad02700";
+#[cfg(target_os = "macos")]
+const BIN_NAME: &str = "avrdude";
+#[cfg(target_os = "macos")]
+const BINARY: &str = "0da329e974fa236945cf7523db187fb5f8fd999befbbfceb27dce19c4fa19587";
+#[cfg(windows)]
+const BIN_NAME: &str = "avrdude.exe";
+#[cfg(windows)]
+const BINARY: &str = "86b83c8419c6b4f41e2b94ca73d37ac83d916dcf017adb1ca37a28f038064959";
 const CONFIG: &str = "1f7de8da35b354ef4600d3fa26780bbd713f112d0658a38c3ffa85fdb0e242db";
 /// What AVRDUDE calls the protocol of the Urboot bootloader, which MiniCore and its relatives use.
 const URBOOT: &str = "urclock";
@@ -31,8 +47,9 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 const BYTES_PER_SECOND: u64 = 1_000;
 
 fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
-    crate::platform::check_unlinked(path)
-        .map_err(|_| "Missing or linked AVRDUDE installation. Check the private tool folder.")?;
+    crate::platform::check_unlinked(path).map_err(|_| {
+        "Missing or linked AVRDUDE installation. Move the tool folder shown in Tools → Compiler setup (Setup details) away, then install the Arduino compiler again."
+    })?;
     let bytes = live::read(path, limit)?;
     if live::sha(&bytes) != digest {
         return Err("Unexpected AVRDUDE executable or configuration. Restore the pinned installation.".into());
@@ -40,32 +57,32 @@ fn pinned(path: &Path, limit: u64, digest: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use std::{fs::File, io::Write};
 enum Backend {
     Installed,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Simulated(File),
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Fixture(&'static [u8], File),
 }
 
 impl Backend {
     fn stage(&self, root: &Path, work: &Stage) -> Result<()> {
         match self {
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             Self::Simulated(_) => Self::Installed.stage(root, work),
             Self::Installed => {
                 let base = root.join("data/packages/arduino/tools/avrdude").join(VERSION);
-                let binary = pinned(&base.join("bin/avrdude"), 6_000_000, BINARY)?;
+                let binary = pinned(&base.join("bin").join(BIN_NAME), 8_000_000, BINARY)?;
                 let config = pinned(&base.join("etc/avrdude.conf"), 1_000_000, CONFIG)?;
-                work.write("avrdude", &binary, 0o500)?;
-                work.write("avrdude.conf", &config, 0o400)
+                work.write(BIN_NAME, &binary, true)?;
+                work.write("avrdude.conf", &config, false)
             }
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             Self::Fixture(script, _) => {
-                work.write("avrdude", script, 0o500)?;
-                work.write("avrdude.conf", b"fixture", 0o400)
+                work.write_mode(BIN_NAME, script, 0o500)?;
+                work.write_mode("avrdude.conf", b"fixture", 0o400)
             }
         }
     }
@@ -79,7 +96,14 @@ pub(super) fn run(
 ) -> Outcome {
     let baud = live::firmware::upload_spec(lease.grant.review.board).map_or(1, |spec| spec.baud);
     let timeout = limit(&lease.payload, baud);
-    attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
+    #[cfg(target_os = "linux")]
+    {
+        attempt(control, root, Path::new(SYS), lease, Backend::Installed, timeout, progress)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        attempt(control, root, lease, Backend::Installed, timeout, progress)
+    }
 }
 
 fn limit(payload: &Payload, baud: u32) -> Duration {
@@ -128,7 +152,7 @@ fn no_answer(board: Board) -> String {
 fn attempt(
     control: &process::Control,
     root: &Path,
-    sys: &Path,
+    #[cfg(target_os = "linux")] sys: &Path,
     mut lease: Lease,
     backend: Backend,
     timeout: Duration,
@@ -148,21 +172,33 @@ fn attempt(
         let tools = live::desktop_tools(root)?;
         let stage = Stage::create(&tools.root)?;
         backend.stage(root, &stage)?;
-        stage.write("application.hex", hex, 0o400)?;
-        if live::read(&stage.0.join("application.hex"), hex.len() as u64)? != *hex {
+        stage.write("application.hex", hex, false)?;
+        if live::read(&stage.path().join("application.hex"), hex.len() as u64)? != *hex {
             return Err("Staged firmware changed".into());
         }
         if lease.grant.review.route == (Route::Caterina { running: true }) {
             let check = || Ok(control.check(deadline)?);
             check()?;
-            lease.validate(sys)?;
-            if matches!(backend, Backend::Installed) {
-                serial::touch(&lease.grant.review.device, || {
-                    check()?;
-                    lease.validate(sys)
-                })?;
+            #[cfg(target_os = "linux")]
+            {
+                lease.validate(sys)?;
+                if matches!(backend, Backend::Installed) {
+                    serial::touch(&lease.grant.review.device, || {
+                        check()?;
+                        lease.validate(sys)
+                    })?;
+                }
+                lease.follow(sys, check, |port| route::bootloader(board, port))?;
             }
-            lease.follow(sys, check, |port| route::bootloader(board, port))?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                lease.validate()?;
+                relay::touch(&lease.grant.review.device, || {
+                    check()?;
+                    lease.validate()
+                })?;
+                lease.follow(check, |port| route::bootloader(board, port))?;
+            }
         }
         let review = &lease.grant.review;
         let native = review.route != Route::Bridge;
@@ -176,9 +212,17 @@ fn attempt(
         let device = &review.device;
         let authorize = || -> Result<()> {
             control.check(deadline)?;
-            lease.validate(sys)
+            #[cfg(target_os = "linux")]
+            {
+                lease.validate(sys)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                lease.validate()
+            }
         };
         authorize()?;
+        #[cfg(target_os = "linux")]
         let mut relay = match &backend {
             Backend::Installed if native => {
                 serial::wait_until_open_is_allowed(device, authorize)?;
@@ -194,9 +238,22 @@ fn attempt(
                 relay
             }
         };
-        // AVRDUDE only sets the speed of the PTY. The board listens at the speed of its bootloader.
+        #[cfg(target_os = "linux")]
         serial::raw_at(relay.physical(), spec.baud)?;
-        let port = format!("-P{}", relay.name);
+        #[cfg(not(target_os = "linux"))]
+        let mut relay = if native {
+            relay::wait_until_open_is_allowed(device, authorize)?;
+            Relay::open_waiting(device, spec.baud, authorize)?
+        } else {
+            Relay::open(device, spec.baud, spec.start == Start::LongPulse, authorize)?
+        };
+        #[cfg(target_os = "linux")]
+        let relay_name = relay.name.clone();
+        #[cfg(target_os = "macos")]
+        let relay_name = relay.name.clone();
+        #[cfg(windows)]
+        let relay_name = relay.name();
+        let port = format!("-P{relay_name}");
         let mut args = vec!["-Cavrdude.conf", "-N", "-v", &part, &protocol, &port, &baud];
         if !native {
             // SiFlux resets the board. The protocol of Leonardo and Micro never does, and has no such option.
@@ -222,11 +279,22 @@ fn attempt(
             }
         };
         let mut left = false;
+        let check_device = || {
+            #[cfg(target_os = "linux")]
+            {
+                device.check(sys)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                device.check()
+            }
+        };
+        #[cfg(target_os = "linux")]
         let logs = process::run_with_stream(
             control,
             root,
-            &stage.0,
-            &stage.0.join("avrdude"),
+            stage.path(),
+            &stage.path().join(BIN_NAME),
             crate::platform::Reach::Everything,
             &args,
             deadline,
@@ -246,7 +314,7 @@ fn attempt(
                 }
                 let mut link = || {
                     if Instant::now() >= next {
-                        device.check(sys).map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                        check_device().map_err(|_| io::Error::other("USB connection lost or changed"))?;
                         next = Instant::now() + Duration::from_millis(100);
                     }
                     relay.pump()
@@ -261,6 +329,49 @@ fn attempt(
                 }
             },
         );
+        #[cfg(not(target_os = "linux"))]
+        let logs = {
+            let child_pid = std::sync::atomic::AtomicU32::new(0);
+            process::run_with_stream_pid(
+                control,
+                root,
+                stage.path(),
+                &stage.path().join(BIN_NAME),
+                crate::platform::Reach::Everything,
+                &args,
+                deadline,
+                if urboot { URBOOT_PAUSE } else { process::PAUSE },
+                None,
+                Some(&on_stderr),
+                &child_pid,
+                || {
+                    let mut verified = false;
+                    if let Ok(mut g) = parser.lock() {
+                        for update in g.1.drain(..) {
+                            progress(update);
+                        }
+                        verified = g.0.verified;
+                    }
+                    if left {
+                        return Ok(());
+                    }
+                    let mut link = || {
+                        if Instant::now() >= next {
+                            check_device().map_err(|_| io::Error::other("USB connection lost or changed"))?;
+                            next = Instant::now() + Duration::from_millis(100);
+                        }
+                        relay.pump(child_pid.load(std::sync::atomic::Ordering::Acquire))
+                    };
+                    match link() {
+                        Err(_) if native && verified => {
+                            left = true;
+                            Ok(())
+                        }
+                        other => other,
+                    }
+                },
+            )
+        };
         if let Ok(mut g) = parser.lock() {
             silent = g.0.silent;
             for update in g.1.drain(..) {
@@ -269,7 +380,7 @@ fn attempt(
         }
         let logs = logs?;
         if !native {
-            device.check(sys)?;
+            check_device()?;
         }
         progress(Progress::CheckingReport);
         control.check(deadline)?;
@@ -284,7 +395,7 @@ fn attempt(
                 relay
                     .mega_marker(|| {
                         control.check(deadline)?;
-                        device.check(sys)
+                        check_device()
                     })
                     .unwrap_or(false),
             );
@@ -360,5 +471,5 @@ impl AvrProgress {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

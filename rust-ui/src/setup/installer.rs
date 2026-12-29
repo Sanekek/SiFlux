@@ -9,7 +9,7 @@ use crate::{
     libraries::catalog::net::{self, Redirects, Remote, Transfer},
 };
 use embedded_lab::{
-    desktop::{Family, PROGRAMS, language, packages, tool},
+    desktop::{AVRDUDE, Family, PROGRAMS, language, packages, tool},
     platform::{self, Dir},
 };
 use serde::Deserialize;
@@ -100,7 +100,9 @@ impl Part {
 
     pub(super) fn contents(self) -> &'static str {
         match self {
-            Self::Avr => "SiFlux installs Arduino CLI, the AVR compiler and the Arduino core in a private folder.",
+            Self::Avr => {
+                "SiFlux installs Arduino CLI, the AVR compiler, the Arduino core and AVRDUDE in a private folder."
+            }
             Self::Esp32 => {
                 "SiFlux puts Arduino-ESP32 3.3.12 with its compilers and esptool 5.3.1 into the tool folder."
             }
@@ -228,7 +230,7 @@ impl Part {
     fn finish(self, stage: &Stage) -> Result<()> {
         let folder = &stage.path();
         let programs = match self {
-            Self::Avr => PROGRAMS.map(|name| tool(folder, name)).to_vec(),
+            Self::Avr => PROGRAMS.iter().chain([&AVRDUDE]).map(|name| tool(folder, name)).collect(),
             Self::Esp32 | Self::Esp8266 => vec![],
             Self::Helper => vec![tool(&folder.join("bin"), "clangd")],
         };

@@ -131,7 +131,9 @@ fn consent_expiry_and_baud_validation() {
 }
 
 #[test]
-fn named_mutex_prevents_same_thread_and_cross_process_reuse() -> Result<()> {
+fn usb_lock_is_send_and_prevents_reuse_until_owner_exits() -> Result<()> {
+    fn assert_send<T: Send>() {}
+    assert_send::<UsbLock>();
     const USB_ID: &str = r"USB\VID_2341&PID_0043\TEST-LOCK-µ";
     if std::env::var_os("SIFLUX_WIN_LOCK_CHILD").is_some() {
         let _lock = acquire_lock(USB_ID)?;
@@ -170,9 +172,47 @@ fn named_mutex_prevents_same_thread_and_cross_process_reuse() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(conflict.err().unwrap().to_string().contains("USB device busy"));
 
-    // After the child dies, WAIT_ABANDONED allows a fresh session to recover the lock.
+    // After the child exits, Windows closes the lock handle and deletes the file.
     let recovered = acquire_lock(USB_ID)?;
     drop(recovered);
+    Ok(())
+}
+
+#[test]
+fn successor_matches_same_physical_port_with_new_arrival() -> Result<()> {
+    let before =
+        build_snapshot(vec![record("COM3", r"USB\VID_2341&PID_8036\5&1&0&1", Some("usbser"), Some("100"))], false);
+    let device = identify_in(&before, &before.entries[0].port)?;
+    assert!(successor_in(&before, &device, |_| true)?.is_none());
+
+    let mut other_port = record("COM4", r"USB\VID_2341&PID_0036\5&1&0&2", Some("usbser"), Some("101"));
+    other_port.path = Some("PCIROOT(0)#PCI(1400)#USB(9)".into());
+    let wrong_place = build_snapshot(vec![other_port], false);
+    assert!(successor_in(&wrong_place, &device, |_| true)?.is_none());
+
+    let bootloader =
+        build_snapshot(vec![record("COM4", r"USB\VID_2341&PID_0036\5&1&0&1", Some("usbser"), Some("102"))], false);
+    let err = successor_in(&bootloader, &device, |p| p.product == 0x9999).err().unwrap().to_string();
+    assert!(err.contains("2341:0036"), "{err}");
+    let next = successor_in(&bootloader, &device, |p| p.product == 0x0036)?.unwrap();
+    assert_eq!(next.port.tty, "COM4");
+    assert!(!device.same_lock(&next));
+
+    // Same `usb_id` (e.g. an added Caterina board reusing VID:PID) keeps the same lock across reconnect.
+    let same_id =
+        build_snapshot(vec![record("COM4", r"USB\VID_2341&PID_8036\5&1&0&1", Some("usbser"), Some("103"))], false);
+    let next_same = successor_in(&same_id, &device, |_| true)?.unwrap();
+    assert!(device.same_lock(&next_same));
+
+    // Without USB location/path metadata, never match another device by COM port number.
+    let mut no_loc = record("COM3", r"USB\VID_2341&PID_8036\5&1&0&1", Some("usbser"), Some("100"));
+    no_loc.location = None;
+    no_loc.path = None;
+    let unknown_before = build_snapshot(vec![no_loc.clone()], false);
+    let unknown_device = identify_in(&unknown_before, &unknown_before.entries[0].port)?;
+    no_loc.arrival = Some("104".into());
+    let unknown_after = build_snapshot(vec![no_loc], false);
+    assert!(successor_in(&unknown_after, &unknown_device, |_| true)?.is_none());
     Ok(())
 }
 

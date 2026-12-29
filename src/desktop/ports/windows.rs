@@ -1,21 +1,21 @@
 //! Passive Windows USB serial inventory via SetupAPI and exclusive COM monitor transport.
-//! Discovery never opens a COM port. Opening uses `dwShareMode = 0` and a per-USB-device mutex.
+//! Discovery never opens a COM port. Opening uses `dwShareMode = 0` and a per-USB-device lock file.
 use super::{
     ENTRY_LIMIT, Inventory, OWN_SERIAL, PORT_LIMIT, Port, display_str,
     monitor::{OLD_INPUT, ReadStatus, WRITE_TIMEOUT, WriteError, is_supported_baud},
     port_path,
 };
-use crate::Result;
+use crate::{Result, platform};
 use ring::digest::{SHA256, digest};
 use std::{
-    collections::HashSet,
+    fs::{File, OpenOptions},
     io,
     os::windows::{
         ffi::OsStrExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     ptr::{null, null_mut},
-    sync::{LazyLock, Mutex},
     thread,
     time::Instant,
 };
@@ -38,23 +38,21 @@ use windows_sys::Win32::{
         },
     },
     Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION,
-        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION,
+        GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
     },
-    Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, ReadFile, WriteFile},
-    System::{
-        Registry::{HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegQueryValueExW},
-        Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+    Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_DELETE_ON_CLOSE, OPEN_EXISTING, ReadFile, WriteFile,
     },
+    System::Registry::{HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegQueryValueExW},
 };
 
 /// `fBinary = 1` (bit 0), `fDtrControl = DTR_CONTROL_ENABLE` (bit 4), `fRtsControl = RTS_CONTROL_ENABLE` (bit 12).
 /// Keeps Uno/Nano/Mega resetting normally, satisfies `while (!Serial)` on native USB boards, and keeps
 /// ESP32 CP2102/CH340 auto-reset transistors in run state (`EN=1, IO0=1`).
 pub(super) const DCB_RAW_BITS: u32 = (1 << 0) | (1 << 4) | (1 << 12);
-
-static ACTIVE_LOCKS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+/// `fBinary = 1` only, leaving DTR and RTS disabled for callers that drive the reset pulse explicitly.
+pub(super) const DCB_BINARY_ONLY: u32 = 1 << 0;
 
 struct DevInfoSet(HDEVINFO);
 impl Drop for DevInfoSet {
@@ -76,32 +74,16 @@ impl Drop for RegKey {
     }
 }
 
-/// Holds both an in-process set entry (Win32 mutexes are re-entrant on the same thread)
-/// and a cross-process Win32 named mutex keyed by SHA-256 of the USB device ID.
-// `UsbLock` is intentionally `!Send`: Win32 `ReleaseMutex` must run on the thread that acquired it.
-pub(super) struct UsbLock {
-    key: String,
-    mutex: HANDLE,
-}
-
-impl Drop for UsbLock {
-    fn drop(&mut self) {
-        // SAFETY: `!Send` guarantees this runs on the acquiring thread while the handle is live.
-        unsafe {
-            let _ = ReleaseMutex(self.mutex);
-            CloseHandle(self.mutex);
-        }
-        if let Ok(mut locks) = ACTIVE_LOCKS.lock() {
-            locks.remove(&self.key);
-        }
-    }
-}
+/// Exclusive cross-process, `Send + Sync` per-USB-device lock file.
+/// Windows closes the handle, releases sharing, and deletes the file even on `TerminateProcess`.
+pub(super) struct UsbLock(#[allow(dead_code, reason = "held for its drop")] File);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) port: Port,
     pub(super) usb_id: String,
     pub(super) location: String,
+    pub(super) physical: Option<String>,
     pub(super) place: String,
 }
 
@@ -127,6 +109,7 @@ pub(super) struct Device {
     pub(super) port: Port,
     pub(super) location: String,
     usb_id: String,
+    physical: Option<String>,
     place: String,
 }
 
@@ -156,49 +139,60 @@ impl Device {
     pub(super) fn lock_usb(&self) -> Result<UsbLock> {
         acquire_lock(&self.usb_id)
     }
+
+    pub(super) fn same_lock(&self, other: &Self) -> bool {
+        self.usb_id == other.usb_id
+    }
+
+    /// The device that replaced this one on the same physical USB port, or `None` until complete.
+    pub(super) fn successor(&self, expected: impl Fn(&Port) -> bool) -> Result<Option<Self>> {
+        successor_in(&snapshot()?, self, expected)
+    }
 }
 
-pub(super) fn mutex_name(usb_id: &str) -> String {
+pub(super) fn lock_file_name(usb_id: &str) -> String {
     let hash = digest(&SHA256, usb_id.to_ascii_lowercase().as_bytes());
-    let mut name = String::from(r"Local\SiFlux-USB-");
+    let mut name = String::from("usb-");
     for byte in hash.as_ref() {
         use std::fmt::Write as _;
         let _ = write!(name, "{byte:02x}");
     }
+    name.push_str(".lock");
     name
 }
 
 fn acquire_lock(usb_id: &str) -> Result<UsbLock> {
-    let key = usb_id.to_ascii_lowercase();
+    let dir_path = std::env::temp_dir().join("siflux-usb-locks");
+    if let Err(err) = platform::create_dir(&dir_path)
+        && err.kind() != io::ErrorKind::AlreadyExists
     {
-        let mut locks = ACTIVE_LOCKS.lock().map_err(|_| "USB lock state unavailable")?;
-        if !locks.insert(key.clone()) {
-            return Err("USB device busy or exclusive locking unavailable".into());
-        }
-    }
-    let wide = wide_str(&mutex_name(&key));
-    // SAFETY: `wide` is NUL-terminated UTF-16; default security attributes apply to current user session.
-    let mutex = unsafe { CreateMutexW(null(), 0, wide.as_ptr()) };
-    if mutex.is_null() {
-        if let Ok(mut locks) = ACTIVE_LOCKS.lock() {
-            locks.remove(&key);
-        }
         return Err("USB device busy or exclusive locking unavailable".into());
     }
-    // SAFETY: `mutex` is a live mutex handle; zero timeout makes the wait non-blocking.
-    let waited = unsafe { WaitForSingleObject(mutex, 0) };
-    if waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED {
-        return Ok(UsbLock { key, mutex });
+    let dir =
+        platform::Dir::open_unlinked(&dir_path).map_err(|_| "USB device busy or exclusive locking unavailable")?;
+    if !dir.is_private().unwrap_or(false) {
+        return Err("USB lock directory is not private. Check your temporary folder permissions.".into());
     }
-    // SAFETY: we did not acquire the mutex, so close the handle immediately.
-    unsafe {
-        CloseHandle(mutex);
+    let path = dir.join(lock_file_name(usb_id));
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+    {
+        Ok(file) => Ok(UsbLock(file)),
+        Err(err)
+            if matches!(
+                err.raw_os_error().map(|code| code as u32),
+                Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED)
+            ) =>
+        {
+            Err("USB device busy or exclusive locking unavailable".into())
+        }
+        Err(_) => Err("USB device busy or exclusive locking unavailable".into()),
     }
-    if let Ok(mut locks) = ACTIVE_LOCKS.lock() {
-        locks.remove(&key);
-    }
-    let _ = WAIT_TIMEOUT;
-    Err("USB device busy or exclusive locking unavailable".into())
 }
 
 pub(super) struct Stream {
@@ -270,13 +264,21 @@ impl Stream {
     }
 }
 
-pub(super) fn open(
+pub(super) fn open_upload_handle(
     device: &Device,
-    write: bool,
     baud: u32,
-    lock: UsbLock,
+    dtr_rts: bool,
     authorize: &dyn Fn() -> Result<()>,
-) -> Result<Stream> {
+) -> Result<OwnedHandle> {
+    open_handle(device, baud, dtr_rts, authorize)
+}
+
+fn open_handle(
+    device: &Device,
+    baud: u32,
+    dtr_rts: bool,
+    authorize: &dyn Fn() -> Result<()>,
+) -> Result<OwnedHandle> {
     if !is_supported_baud(baud) {
         return Err(format!("Unsupported baud rate {baud}. Choose a standard rate such as 9600 or 115200.").into());
     }
@@ -305,10 +307,21 @@ pub(super) fn open(
     }
     let mut dcb = DCB { DCBlength: std::mem::size_of::<DCB>() as u32, ..Default::default() };
     check_bool(unsafe { GetCommState(handle.as_raw_handle(), &mut dcb) })?;
-    apply_raw_dcb(&mut dcb, baud);
+    apply_raw_dcb_bits(&mut dcb, baud, if dtr_rts { DCB_RAW_BITS } else { DCB_BINARY_ONLY });
     check_bool(unsafe { SetCommState(handle.as_raw_handle(), &dcb) })?;
     let timeouts = raw_timeouts();
     check_bool(unsafe { SetCommTimeouts(handle.as_raw_handle(), &timeouts) })?;
+    Ok(handle)
+}
+
+pub(super) fn open(
+    device: &Device,
+    write: bool,
+    baud: u32,
+    lock: UsbLock,
+    authorize: &dyn Fn() -> Result<()>,
+) -> Result<Stream> {
+    let handle = open_handle(device, baud, true, authorize)?;
     if !is_cdc_driver(device.port.driver.as_deref()) {
         thread::sleep(OLD_INPUT);
         // SAFETY: `handle` is a live COM handle.
@@ -320,12 +333,16 @@ pub(super) fn open(
 }
 
 pub(super) fn apply_raw_dcb(dcb: &mut DCB, baud: u32) {
+    apply_raw_dcb_bits(dcb, baud, DCB_RAW_BITS);
+}
+
+fn apply_raw_dcb_bits(dcb: &mut DCB, baud: u32, bits: u32) {
     dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
     dcb.BaudRate = baud;
     dcb.ByteSize = 8;
     dcb.Parity = NOPARITY;
     dcb.StopBits = ONESTOPBIT;
-    dcb._bitfield = DCB_RAW_BITS;
+    dcb._bitfield = bits;
 }
 
 pub(super) fn raw_timeouts() -> COMMTIMEOUTS {
@@ -381,8 +398,36 @@ pub(super) fn identify_in(snap: &Snapshot, selected: &Port) -> Result<Device> {
         port: entry.port.clone(),
         location: entry.location.clone(),
         usb_id: entry.usb_id.clone(),
+        physical: entry.physical.clone(),
         place: entry.place.clone(),
     })
+}
+
+pub(super) fn successor_in(
+    snap: &Snapshot,
+    device: &Device,
+    expected: impl Fn(&Port) -> bool,
+) -> Result<Option<Device>> {
+    if snap.truncated || snap.skipped != 0 {
+        return Ok(None);
+    }
+    let Some(physical) = &device.physical else {
+        return Ok(None);
+    };
+    for entry in &snap.entries {
+        if entry.physical.as_deref() != Some(physical.as_str()) || entry.place == device.place {
+            continue;
+        }
+        if !expected(&entry.port) {
+            return Err(format!(
+                "The board did not come back as expected: USB device {:04x}:{:04x} appeared on its port. Check the board and choose its port again.",
+                entry.port.vendor, entry.port.product
+            )
+            .into());
+        }
+        return identify_in(snap, &entry.port).map(Some);
+    }
+    Ok(None)
 }
 
 pub(super) fn parse_com_name(raw: &str) -> Option<String> {
@@ -475,15 +520,21 @@ pub(super) fn build_snapshot(records: Vec<RawRecord>, truncated_scan: bool) -> S
             .or_else(|| record.path.as_deref().and_then(display_str))
             .or_else(|| display_str(&record.usb_instance_id))
             .unwrap_or_else(|| tty.clone());
-        let physical = record.path.as_deref().and_then(display_str).unwrap_or_else(|| location.clone());
+        let physical = record
+            .path
+            .as_deref()
+            .and_then(display_str)
+            .or_else(|| record.location.as_deref().and_then(display_str))
+            .map(|s| s.replace(':', "_"));
         let token = record.arrival.unwrap_or_else(|| format!("inst{}", record.devinst));
-        let place = format!("{physical}:{token}");
+        let place = format!("{}:{token}", physical.as_deref().unwrap_or("usb"));
         let connection =
             if serial.as_ref().is_some_and(|s| s.len() >= OWN_SERIAL) { None } else { Some(place.clone()) };
         entries.push(Entry {
             port: Port { tty, vendor, product, driver, serial, connection },
             usb_id: record.usb_instance_id.to_ascii_lowercase(),
             location,
+            physical,
             place,
         });
     }

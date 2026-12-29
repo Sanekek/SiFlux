@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::named;
+use std::time::Instant;
 #[test]
 fn progress_keeps_only_recent_public_updates() {
     let mut activity = Activity::new(String::new());

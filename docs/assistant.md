@@ -179,7 +179,7 @@ is hunter2", is sent, and so is one in an unusual variable. The rules are in
 ## Placing parts
 
 An assistant picks the place of every part, and SiFlux draws the wires. The guidance in
-`context` in [`assistant.rs`](../rust-ui/src/assistant.rs) tells every backend and MCP client
+`context` in [`assistant/prompt.rs`](../rust-ui/src/assistant/prompt.rs) tells every backend and MCP client
 how large parts are, where their pins are and what makes a circuit easy to read. After a change, compare
 circuits of the old and the new text with `placement_circuits`. It sends real requests, so ask first:
 

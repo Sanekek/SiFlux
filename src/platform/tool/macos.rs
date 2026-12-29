@@ -31,7 +31,7 @@ pub fn limits_sockets() -> bool {
 #[cfg(target_os = "macos")]
 pub fn confined_command(profile: &str, program: &Path) -> Command {
     let mut cmd = Command::new(SANDBOX_EXEC);
-    cmd.args(["-p", profile, "--"]).arg(program).stdin(Stdio::null()).process_group(0);
+    cmd.args(["-p", profile]).arg(program).stdin(Stdio::null()).process_group(0);
     cmd
 }
 
@@ -117,9 +117,11 @@ pub(super) fn build_profile(program: &Path, home: &Path, read: &[&Path], write: 
            (global-name \"com.apple.system.logger\")\n\
            (global-name \"com.apple.system.notification_center\")\n\
            (global-name \"com.apple.bsd.dirhelper\")\n\
-           (global-name \"com.apple.oahd\"))\n\
+           (global-name \"com.apple.oahd\")\n\
+           (global-name \"com.apple.oahd-root-helper\"))\n\
          (allow ipc-posix-shm-read-data (ipc-posix-name \"apple.shm.notification_center\"))\n\
          (allow file-read-metadata)\n\
+         (allow file-read-data (literal \"/\"))\n\
          (allow file-read* file-map-executable process-exec*\n\
            (subpath \"/System\")\n\
            (subpath \"/usr/lib\")\n\
@@ -131,7 +133,8 @@ pub(super) fn build_profile(program: &Path, home: &Path, read: &[&Path], write: 
            (subpath \"/Library/Apple\")\n\
            (subpath \"/Library/Developer/CommandLineTools\")\n\
            (subpath \"/Applications/Xcode.app\")\n\
-           (subpath \"/private/var/db/dyld\"))\n\
+           (subpath \"/private/var/db/dyld\")\n\
+           (subpath \"/private/var/db/oah\"))\n\
          (allow file-read*\n\
            (literal \"/private/etc/localtime\")\n\
            (literal \"/etc/localtime\")\n\
@@ -145,7 +148,8 @@ pub(super) fn build_profile(program: &Path, home: &Path, read: &[&Path], write: 
          (allow file-write*\n\
            (literal \"/dev/null\")\n\
            (literal \"/dev/zero\")\n\
-           (literal \"/dev/dtracehelper\"))\n",
+           (literal \"/dev/dtracehelper\"))\n\
+         (allow file-ioctl (literal \"/dev/dtracehelper\"))\n",
     );
 
     if let Ok(meta) = fs::metadata(program) {

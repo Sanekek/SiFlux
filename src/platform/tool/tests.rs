@@ -63,7 +63,8 @@ fn helper() {
             }
             let ro = fs::read_to_string("ro_write").unwrap();
             println!("ro_write={}", fs::write(ro.trim(), b"nope").is_ok());
-            println!("unix={}", std::os::unix::net::UnixStream::connect("socket").is_ok());
+            let sock = fs::read_to_string("sock").unwrap();
+            println!("unix={}", std::os::unix::net::UnixStream::connect(sock.trim()).is_ok());
             let addr = fs::read_to_string("addr").unwrap();
             println!("tcp={}", std::net::TcpStream::connect(addr.trim()).is_ok());
             fs::write("written", []).unwrap();
@@ -205,11 +206,15 @@ fn a_limited_tool_reads_only_what_it_is_given_on_macos() {
     let paths: Vec<_> = cases.iter().map(|(path, _)| path.to_str().unwrap()).collect();
     fs::write(folder.0.join("paths"), paths.join("\n")).unwrap();
     fs::write(folder.0.join("ro_write"), given.0.join("denied").to_str().unwrap()).unwrap();
-    let _unix = std::os::unix::net::UnixListener::bind(folder.0.join("socket")).unwrap();
+    let sock_path = std::path::PathBuf::from(format!("/tmp/siflux-sb-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&sock_path);
+    let _unix = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+    fs::write(folder.0.join("sock"), sock_path.to_str().unwrap()).unwrap();
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     fs::write(folder.0.join("addr"), tcp.local_addr().unwrap().to_string()).unwrap();
     let reach = Reach::Only { read: &[&given.0], write: &[] };
     let logs = run(&Control::default(), &folder.0, &folder.0, &program, reach, &HELPER, Instant::now() + SOON);
+    let _ = fs::remove_file(&sock_path);
     let output = String::from_utf8(logs.unwrap()[0].bytes.clone()).unwrap();
     for (path, readable) in cases {
         assert!(output.contains(&format!("{}={readable}", path.display())), "{output}");

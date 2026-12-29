@@ -88,7 +88,7 @@ impl Part {
                     "Builds sketches for ESP32 boards. Running them in the simulator needs one more download, \
                      which the setup guide explains."
                 } else {
-                    "Builds sketches for ESP32 boards. Simulation and ESP32 uploads need Linux for now."
+                    "Builds and uploads sketches for ESP32 boards. Simulation needs Linux for now."
                 }
             }
             Self::Esp8266 => {

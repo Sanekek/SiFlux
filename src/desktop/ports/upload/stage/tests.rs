@@ -18,6 +18,10 @@ fn stage_create_write_drop_and_recovery_work() -> Result<()> {
     #[cfg(windows)]
     {
         stage.write("avrdude.exe", b"bin", true)?;
+        stage.write("esptool.exe", b"bin", true)?;
+        let mei = stage.path().join("_MEI123452");
+        platform::create_dir(&mei)?;
+        fs::write(mei.join("python.dll"), b"dll")?;
         assert!(fs::rename(root.join(NAME), root.join("aside")).is_err());
     }
     stage.writing()?;

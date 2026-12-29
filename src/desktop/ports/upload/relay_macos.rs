@@ -1,7 +1,8 @@
-//! macOS upload relay. SiFlux owns `/dev/cu.*` exclusively and gives AVRDUDE a fresh PTY.
+//! macOS upload relay. SiFlux owns `/dev/cu.*` exclusively and gives the uploader a fresh PTY.
 use super::super::sys::{Device, open_tty, raw_at};
 use crate::Result;
 use std::{
+    cell::Cell,
     ffi::CStr,
     fs::File,
     io::{self, Read, Write},
@@ -109,6 +110,25 @@ pub(super) fn wait_until_open_is_allowed(device: &Device, authorize: impl Fn() -
     Ok(())
 }
 
+/// A line, its new state and the milliseconds to wait.
+type Step = (libc::c_int, bool, u64);
+
+/// Restarts the built-in USB of an ESP32 chip in upload mode. The hardware acts on the order in which the
+/// lines change: DTR alone selects the mode, RTS alone resets.
+const UPLOAD_MODE: [Step; 6] = [
+    (TIOCM_RTS, false, 0),
+    (TIOCM_DTR, false, 100),
+    (TIOCM_DTR, true, 100),
+    (TIOCM_RTS, true, 0),
+    (TIOCM_DTR, false, 100),
+    (TIOCM_RTS, false, 0),
+];
+/// The step that resets the chip.
+const RESET: usize = 4;
+
+/// Restarts an ESP32 chip into its program, through a USB-UART chip or built-in USB.
+const PROGRAM: [Step; 3] = [(TIOCM_DTR, false, 0), (TIOCM_RTS, true, 100), (TIOCM_RTS, false, 0)];
+
 pub(super) struct Relay {
     master: File,
     _slave: File,
@@ -149,6 +169,88 @@ impl Relay {
         let relay = Self::new(pty, physical);
         drop_input(&relay.physical)?;
         Ok(relay)
+    }
+
+    /// Open the built-in USB of an ESP32 chip and restart it in upload mode. Sets `restarted` before
+    /// the chip can notice.
+    pub fn open_usb_jtag(
+        device: &Device,
+        restarted: &Cell<bool>,
+        authorize: impl Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let relay = Self::open_waiting(device, 115_200, &authorize)?;
+        for (at, (line, asserted, pause)) in UPLOAD_MODE.into_iter().enumerate() {
+            authorize()?;
+            if at == RESET {
+                restarted.set(true);
+            }
+            set_line(&relay.physical, line, asserted)?;
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        drop_input(&relay.physical)?;
+        Ok(relay)
+    }
+
+    /// Open a physical tty exclusively and run the classic EN/IO0 download-mode
+    /// reset sequence of ESP32 chips (IO0 low while EN pulses low -> high).
+    pub fn open_esp(device: &Device, authorize: impl Fn() -> Result<()>) -> Result<Self> {
+        let pty = pseudo()?;
+        let physical = open_tty(device, 115_200, &authorize)?;
+        // Wrap immediately so any error below runs `Drop` and clears `TIOCEXCL`.
+        let relay = Self::new(pty, physical);
+        set_line(&relay.physical, TIOCM_DTR, false)?;
+        set_line(&relay.physical, TIOCM_RTS, true)?;
+        std::thread::sleep(Duration::from_millis(100));
+        authorize()?;
+        set_line(&relay.physical, TIOCM_DTR, true)?;
+        set_line(&relay.physical, TIOCM_RTS, false)?;
+        std::thread::sleep(Duration::from_millis(50));
+        set_line(&relay.physical, TIOCM_DTR, false)?;
+        drop_input(&relay.physical)?;
+        Ok(relay)
+    }
+
+    pub fn physical(&self) -> &File {
+        &self.physical
+    }
+
+    /// Pulse EN (RTS) to reboot the ESP32 chip into the newly written application,
+    /// then drain the ROM bootloader burst before the relay closes the tty.
+    pub fn hard_reset(&self) -> io::Result<Vec<u8>> {
+        for (line, asserted, pause) in PROGRAM {
+            set_line(&self.physical, line, asserted)?;
+            std::thread::sleep(Duration::from_millis(pause));
+            if asserted {
+                drop_input(&self.physical)?;
+            }
+        }
+        Ok(self.drain_reset_burst(Duration::from_millis(600), Duration::from_millis(150)))
+    }
+
+    fn drain_reset_burst(&self, limit: Duration, quiet: Duration) -> Vec<u8> {
+        const MAX_BYTES: usize = 64 * 1024;
+        let mut input = &self.physical;
+        let mut buf = [0u8; 4096];
+        let deadline = Instant::now() + limit;
+        let mut last_rx = None;
+        let mut seen = Vec::new();
+        while Instant::now() < deadline && seen.len() < MAX_BYTES {
+            match input.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    seen.extend_from_slice(&buf[..n]);
+                    last_rx = Some(Instant::now());
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    if last_rx.is_some_and(|t| t.elapsed() >= quiet) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        seen
     }
 
     pub fn mega_marker(&self, mut check: impl FnMut() -> Result<()>) -> Result<bool> {

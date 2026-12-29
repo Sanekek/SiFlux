@@ -1,6 +1,6 @@
 use super::*;
 use crate::desktop::ports::upload::serial::{isolated_test_parent, pseudo};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs::File};
 
 /// An answer to a request, in its frame.
 pub fn frame(operation: u8, value: u32, data: &[u8]) -> Vec<u8> {

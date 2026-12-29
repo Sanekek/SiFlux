@@ -1,7 +1,7 @@
 //! Trusted desktop builds only. No new CLI or MCP operations.
 //! The UI freezes the full snapshot before asking the operator to trust it.
 pub mod capture;
-/// USB boards. Discovery, the serial monitor and AVR uploads work on Linux, Windows and macOS; ESP uploads need Linux for now.
+/// USB boards. Discovery, the serial monitor, and AVR and ESP32 uploads work on Linux, Windows and macOS; ESP8266 uploads need Linux for now.
 pub mod ports;
 pub mod serial;
 use crate::boards;

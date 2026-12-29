@@ -4,13 +4,12 @@
 //!
 //! On an ESP32 chip, a reset over built-in USB leaves the watchdogs of the last sketch running. One of them could restart
 //! the chip in the middle of a write. esptool stops them when it sees built-in USB, but here it only
-//! sees a pseudoterminal.
+//! sees a relay.
 use crate::{
     Result,
     boards::{Board, Carrier, Header, Pins},
 };
 use std::{
-    fs::File,
     io::{ErrorKind, Read, Write},
     thread,
     time::{Duration, Instant},
@@ -98,7 +97,11 @@ fn label(chip: u32) -> &'static str {
 const CHIP_TYPE: u32 = 0x4000_1000;
 
 /// Make sure that the ROM of an ESP8266 listens.
-pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() -> Result<()>) -> Result<()> {
+pub(super) fn check_esp8266(
+    mut port: impl Read + Write,
+    carrier: Carrier,
+    authorize: impl Fn() -> Result<()>,
+) -> Result<()> {
     let no_answer = match carrier {
         Carrier::NodeMcu => {
             "The ESP8266 did not answer. Hold FLASH, upload again and release it when the upload says Flashing."
@@ -108,7 +111,7 @@ pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() 
         }
         Carrier::Bare => "The ESP8266 did not answer. Connect GPIO0 to GND, restart the module and upload again.",
     };
-    let mut rom = Rom { port, input: Vec::new(), authorize, status: 2, no_answer: no_answer.into() };
+    let mut rom = Rom { port: &mut port, input: Vec::new(), authorize, status: 2, no_answer: no_answer.into() };
     rom.sync()?;
     let found = match rom.read(CHIP_TYPE)? {
         0xfff0_c101 => return Ok(()),
@@ -120,10 +123,15 @@ pub(super) fn check_esp8266(port: &File, carrier: Carrier, authorize: impl Fn() 
 }
 
 /// Make sure that the ROM of the right ESP32 chip listens, then stop its watchdogs.
-pub(super) fn prepare(port: &File, chip: u16, by_hand: &str, authorize: impl Fn() -> Result<()>) -> Result<()> {
+pub(super) fn prepare(
+    mut port: impl Read + Write,
+    chip: u16,
+    by_hand: &str,
+    authorize: impl Fn() -> Result<()>,
+) -> Result<()> {
     let registers = watchdogs(chip).ok_or("Unsupported ESP32 chip ID")?;
     let no_answer = format!("The chip did not answer in upload mode. {by_hand}. Then upload again.");
-    let mut rom = Rom { port, input: Vec::new(), authorize, status: 4, no_answer };
+    let mut rom = Rom { port: &mut port, input: Vec::new(), authorize, status: 4, no_answer };
     rom.sync()?;
     // Every chip with this kind of USB answers.
     let info = rom.request(SECURITY_INFO, &[])?.data;
@@ -150,8 +158,8 @@ pub(super) fn prepare(port: &File, chip: u16, by_hand: &str, authorize: impl Fn(
     rom.write(registers.super_lock, 0)
 }
 
-struct Rom<'a, F> {
-    port: &'a File,
+struct Rom<'a, P, F> {
+    port: &'a mut P,
     input: Vec<u8>,
     authorize: F,
     /// How many bytes at the end of an answer are its status.
@@ -165,7 +173,7 @@ struct Reply {
     data: Vec<u8>,
 }
 
-impl<F: Fn() -> Result<()>> Rom<'_, F> {
+impl<P: Read + Write, F: Fn() -> Result<()>> Rom<'_, P, F> {
     fn sync(&mut self) -> Result<()> {
         let mut data = vec![0x07, 0x07, 0x12, 0x20];
         data.resize(36, 0x55);

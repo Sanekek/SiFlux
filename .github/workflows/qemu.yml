@@ -210,9 +210,8 @@ jobs:
       - name: Configure and build QEMU
         run: |
           export PATH="$(python3 -m site --user-base)/bin:$PATH"
-          mkdir -p work/build
-          cd work/build
-          ../src/configure \
+          cd work/src
+          ./configure \
             --target-list=xtensa-softmmu,riscv32-softmmu \
             --python=python3 \
             --disable-download \
@@ -228,9 +227,9 @@ jobs:
             --disable-guest-agent \
             --disable-user \
             --extra-cflags="-O2" \
-            || { cat meson-logs/meson-log.txt && false; }
-          ninja qemu-system-xtensa qemu-system-riscv32
-          strip qemu-system-xtensa qemu-system-riscv32
+            || { cat build/meson-logs/meson-log.txt && false; }
+          ninja -C build qemu-system-xtensa qemu-system-riscv32
+          strip build/qemu-system-xtensa build/qemu-system-riscv32
       - name: Package macOS simulator
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -249,7 +248,7 @@ jobs:
             --target macos-arm64 \
             --version "$VERSION" \
             --src work/src \
-            --build work/build \
+            --build work/src/build \
             --out-dir dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

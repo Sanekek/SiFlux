@@ -227,10 +227,10 @@ fn a_board_family_joins_the_compiler_and_leaves_again() {
 #[test]
 fn tools_that_stopped_working_can_still_be_removed() {
     let base = Fixture::new();
-    // Use a short folder with a shell character so `check_folder` rejects it on every OS.
-    let holder = base.plain().with_file_name(format!("{}&e", base.plain().file_name().unwrap().to_str().unwrap()));
+    // Use a short folder with a shell character so `check_folder` rejects its characters on every OS.
+    let holder = base.plain().with_file_name(format!("r{:x}&", std::process::id()));
     fs::create_dir(&holder).unwrap();
-    let root = holder.join("Uno");
+    let root = holder.join("U");
     setup(&root, &supply(), &Shared::default()).unwrap();
     fs::create_dir(root.join("esp32")).unwrap();
     fs::write(root.join("esp32").join(packages::NOTE), packages::note(Family::Esp32)).unwrap();

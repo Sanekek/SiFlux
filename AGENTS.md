@@ -36,8 +36,7 @@ checks or [safety rules](docs/safety.md).
   crates inside the program, `tools/licenses.py` refuses licenses it does not know.
 - Fix a failing check or say it fails. Never weaken it to get a pass.
 - For files over ~400 lines, search first to locate relevant lines and read
-  slices rather than whole files. Files of 1,200+ lines start with a `//!`
-  section index listing ordered areas and key symbols.
+  slices rather than whole files.
 - `.ignore` excludes licenses, `Cargo.lock`, `docs/bench-log.md`, ELF binaries,
   recorded traces, testdata and provider assets from default search. Read them
   by path when needed.
@@ -93,6 +92,11 @@ matching check in [docs/testing.md](docs/testing.md) (docs:
   Do not cap the user's own content; ask once if it looks unusual.
 - Validate in the engine, not in the UI. Errors say what to do next.
 - Test failures too, including spaces, Unicode, CRLF and permission errors.
+- Keep `.rs` files at 1,200 lines or fewer (split growing modules into
+  submodules) and move unit test blocks of 150+ lines to `<module>/tests.rs`.
+  Put long domain notes in `docs/` (with `Contents:` on 180+ line guides)
+  instead of `AGENTS.md`. `tools/check_docs.py` enforces these budgets. Keep
+  generated/binary/fixture noise out of search via `.ignore`.
 - UI changes follow [design](docs/design.md) and `rust-ui/src/theme.rs`.
 
 ## Safety

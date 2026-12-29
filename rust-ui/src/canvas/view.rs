@@ -1,0 +1,410 @@
+//! Canvas viewport camera, hints, pin-plan formatting and signal-highlight queries.
+use super::*;
+
+impl Canvas {
+    pub(super) fn hint(&self, ctx: &Context) -> String {
+        if !self.error.is_empty() {
+            return self.error.clone();
+        }
+        if self.inline.is_some() {
+            return "Enter to apply · Esc to cancel".into();
+        }
+        if let Some(placement) = self.placement.as_ref().filter(|placement| !placement.drag) {
+            let value = property(&placement.kind).zip(placement.value.as_ref());
+            let value = value.map(|(q, value)| format!(" {}", q.display(&json!({"value":value}))));
+            let rotate = match Shortcut::Rotate.label(ctx) {
+                key if key.is_empty() => key,
+                key => format!("{key} to rotate · "),
+            };
+            return format!("{}{}   ·   {rotate}Esc to stop", placement.kind, value.unwrap_or_default());
+        }
+        if let Some(pin) = &self.pending {
+            let mut message = format!("From {}   ·   Choose another pin", called(&self.info, pin));
+            let neighbors: Vec<_> = self
+                .diagram
+                .wires
+                .iter()
+                .filter(|w| w.contains(pin))
+                .take(5)
+                .map(|w| called(&self.info, &w[usize::from(&w[0] == pin)]))
+                .collect();
+            if !neighbors.is_empty() {
+                message += &format!("   ·   Wired to {}", neighbors[..neighbors.len().min(4)].join(", "));
+                if neighbors.len() > 4 {
+                    message += " …"
+                }
+            }
+            return message;
+        }
+        if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
+            return "Right-click the board to add pins · Click two terminals to wire them".into();
+        }
+        if self.standalone_only && self.panel().is_object() {
+            return crate::project::ESP_ADC_SIMULATION_LIMIT.into();
+        }
+        self.info["issue"].as_str().unwrap_or_default().into()
+    }
+    pub(super) fn model_notes(&self) -> Vec<&'static str> {
+        let kinds: BTreeSet<_> = self.info["components"]
+            .as_object()
+            .into_iter()
+            .flat_map(|parts| parts.iter())
+            .filter(|(id, _)| {
+                !self.panel()["adc"]["ids"].as_array().is_some_and(|ids| ids.iter().any(|v| v == *id))
+            })
+            .filter_map(|(_, p)| p["kind"].as_str())
+            .collect();
+        let mut notes = vec![];
+        if family(&self.info) == Some(Family::Esp32) {
+            notes.push("ESP registers only · no pin routing");
+        }
+        for (kind, note) in [
+            ("Potentiometer", "Click the potentiometer to switch HIGH or LOW."),
+            ("Photoresistor", "Click the light sensor to switch between dark and light."),
+            ("Thermistor", "Click the thermistor to switch between cold and hot."),
+            (
+                "Moisture sensor",
+                "Click the moisture sensor to switch between dry and wet. Its pin is LOW when wet.",
+            ),
+            ("Water sensor", "Click the water sensor to switch between dry and wet. Its pin is HIGH when wet."),
+            ("Obstacle sensor", "The obstacle sensor is LOW while it sees something."),
+            ("Distance sensor", "Drag the distance sensor to move what stands in front of it."),
+            ("Servo", "Servos turn from 0 to 180° for pulses of 544 to 2400 µs."),
+            (symbol::MATRIX, "LED matrix colors, brightness and current are estimates."),
+            (symbol::OLED, "OLED colors and brightness are estimates."),
+            (symbol::LCD, "LCD colors are estimates. The contrast is set right."),
+            ("RGB LED", "RGB LED colors light up separately. PWM brightness is not shown."),
+            ("Relay", "Relays switch at once. Loads show their steady state."),
+            ("Capacitor", "Capacitors act as open circuits."),
+            ("Inductor", "Inductors act as short circuits."),
+            ("Fuse", "Fuses stay intact."),
+            ("Battery", "Batteries act as ideal supplies."),
+            ("Buzzer", "Buzzer sounds when HIGH."),
+            ("Diode", "Diodes indicate drive only."),
+            ("Schottky diode", "Schottky diodes indicate drive only."),
+        ] {
+            if kinds.contains(kind) {
+                notes.push(note);
+            }
+        }
+        notes
+    }
+    pub(super) fn pin_plan(&self) -> String {
+        self.format_pin_plan(false)
+    }
+    pub(super) fn format_pin_plan(&self, detailed: bool) -> String {
+        if self.info["graph"]["version"] == 1 {
+            let detail = if detailed { " (external pull-up, active-low)" } else { "" };
+            return format!("sw D2 INPUT{detail} · led D13 OUTPUT");
+        }
+        let name = |pin| digital_name(&self.info, pin);
+        let board_kind = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
+        let board = embedded_lab::desktop::wiring_board(board_kind);
+        let adc_note = |pin: u64| {
+            board
+                .and_then(|board| {
+                    u8::try_from(pin).ok().and_then(|pin| embedded_lab::desktop::esp_adc_capability(board, pin))
+                })
+                .map(|cap| {
+                    let mut note = format!(" · ADC{} ch{}", cap.adc.unit, cap.adc.channel);
+                    if let Some(warning) = cap.warning() {
+                        note.push_str(&format!(" · {warning}"));
+                    }
+                    note
+                })
+                .unwrap_or_default()
+        };
+        let mut labels = vec![];
+        if let Some(mask) = self.panel()["adc"]["mask"].as_u64() {
+            for n in 0..16 {
+                if mask & (1 << n) != 0 {
+                    if let Some(pin) = self.panel()["adc"]["gpios"][n].as_u64() {
+                        labels.push(format!("{} analogRead{}", name(pin), adc_note(pin)));
+                    } else {
+                        labels.push(format!("A{n} analogRead"));
+                    }
+                }
+            }
+        }
+        for (id, v) in self.panel()["inputs"].as_object().into_iter().flatten() {
+            let pin = v["pin"].as_u64().unwrap_or_default();
+            let (mode, wiring) = input_mode(v);
+            let mut label = format!("{id} {} {mode}", name(pin));
+            if detailed {
+                let suffix = if pin < 64
+                    && board.is_some_and(|board| embedded_lab::desktop::input_only_gpio(board, pin as u8))
+                {
+                    ", input-only pin"
+                } else {
+                    ""
+                };
+                label.push_str(&format!(" ({wiring}{suffix})"));
+            }
+            label.push_str(&adc_note(pin));
+            labels.push(label);
+        }
+        for (id, pin) in self.panel()["outputs"].as_object().into_iter().flatten() {
+            let pin = pin.as_u64().unwrap_or_default();
+            labels.push(format!("{id} {} OUTPUT{}", name(pin), adc_note(pin)));
+        }
+        for (id, pins) in self.panel()["devices"].as_object().into_iter().flatten() {
+            for terminal in ["SIG", "TRIG", "ECHO", "CLK", "CS", "DIN", "SDA", "SCL"] {
+                let mode = match terminal {
+                    "ECHO" => "INPUT",
+                    "SDA" | "SCL" => "I2C",
+                    _ => "OUTPUT",
+                };
+                if let Some(pin) = pins[terminal].as_u64() {
+                    labels.push(format!("{id} {terminal} {} {mode}", name(pin)));
+                }
+            }
+        }
+        let notes = self.model_notes();
+        if !notes.is_empty() {
+            labels.push(format!("Digital model · {}", notes.join(" · ")));
+        }
+        labels.join(" · ")
+    }
+    pub fn end_live(&mut self) {
+        if let Some(camera) = self.live.editor {
+            (self.zoom, self.pan) = camera;
+            self.live = live::State::default();
+        }
+    }
+    // Keep wire targets stationary. Move the note away from the pointer instead of resizing the board.
+    pub(super) fn context_note(&self, ui: &Ui, p: &Painter, bounds: Rect) {
+        let hint = self.hint(ui.ctx());
+        if hint.is_empty() {
+            return;
+        }
+        let label = p.layout(hint, FontId::monospace(13.), INK, (bounds.width() - 24.).max(40.));
+        let size = vec2(bounds.width(), label.size().y + 16.);
+        let mut area = Rect::from_min_size(bounds.left_bottom() - vec2(0., size.y), size);
+        if ui.input(|i| i.pointer.hover_pos().is_some_and(|pt| area.contains(pt))) {
+            area = Rect::from_min_size(bounds.min, size);
+        }
+        p.rect_filled(area, 0., PANEL);
+        p.galley(area.min + vec2(12., 8.), label, INK);
+    }
+    pub(super) fn fit_scene(&mut self, bounds: Rect, limit: f32) {
+        let scene = self.diagram.area(&self.routes);
+        if scene.is_positive() {
+            let margin = (bounds.height() * 0.1).clamp(10., 44.);
+            let z = ((bounds.width() - margin).max(40.) / scene.width())
+                .min((bounds.height() - margin).max(40.) / scene.height())
+                .min(limit);
+            self.zoom = z / view_fit(bounds);
+            self.pan = (pos2(400., 205.) - scene.center()) * z;
+        }
+    }
+    /// Whether all parts and wires are in sight.
+    pub(super) fn shows_whole(&self, bounds: Rect) -> bool {
+        let z = (self.zoom * view_fit(bounds)).min(2.5);
+        let view = paint::View { bounds, z, zero: bounds.center() + self.pan - vec2(400., 205.) * z };
+        self.diagram.parts.is_empty() || bounds.contains_rect(view.rect(self.diagram.area(&self.routes)))
+    }
+    pub(super) fn view(&mut self, ui: &Ui, bounds: Rect, res: &Response) -> paint::View {
+        let fit = view_fit(bounds);
+        if std::mem::take(&mut self.keep_whole) && self.live.editor.is_none() && !self.shows_whole(bounds) {
+            self.zoom = 0.;
+        }
+        if self.zoom == 0. {
+            self.fit_scene(bounds, 1.1);
+        }
+        let mut z = (self.zoom * fit).min(2.5);
+        let center = pos2(400., 205.);
+        if self.gesture.is_none()
+            && self.live.drag.is_none()
+            && (!res.ctx.is_using_pointer() || self.live.editor.is_none())
+            && let Some(pos) = res.hover_pos()
+        {
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll != 0. {
+                self.live.auto_fit = false;
+                self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.02, 2.5 / fit);
+                let next = self.zoom * fit;
+                self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
+                z = next;
+            }
+        }
+        if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {
+            let area = self
+                .selected
+                .iter()
+                .filter_map(|id| self.diagram.parts.get(id))
+                .fold(Rect::NOTHING, |r, p| r.union(p.body()));
+            if area.is_positive()
+                && !bounds.contains_rect(Rect::from_center_size(
+                    bounds.center() + self.pan + (area.center() - center) * z,
+                    area.size() * z,
+                ))
+            {
+                self.pan = (center - area.center()) * z;
+            }
+        }
+        if self.pin_accent.as_ref().is_some_and(|(_, until)| ui.input(|i| i.time >= *until)) {
+            self.pin_accent = None;
+        }
+        if self.picker.is_none()
+            && let Some((pin, previous)) = self.reveal_pin.take()
+            && let Some((point, _)) = self.diagram.pins.get(&pin)
+        {
+            let projected = |r: Rect| {
+                Rect::from_center_size(bounds.center() + self.pan + (r.center() - center) * z, r.size() * z)
+            };
+            let board = self.diagram.parts["uno"].bounds;
+            // If the whole board was in view, keep it in view as it grows.
+            // Preserve the surrounding drawing and leave room for the bottom hint.
+            let mut area = bounds.shrink(8.);
+            area.max.y -= 36.;
+            if area.is_positive() && bounds.contains_rect(projected(previous)) {
+                let scene = area.union(projected(board));
+                let scale = (area.size() / scene.size()).min_elem();
+                self.pan = area.center() - bounds.center() + (bounds.center() + self.pan - scene.center()) * scale;
+                z *= scale;
+                self.zoom = z / fit;
+            } else {
+                let screen = bounds.center() + self.pan + (*point - center) * z;
+                let safe = bounds.shrink(50_f32.min(bounds.size().min_elem() / 4.));
+                self.pan += safe.clamp(screen) - screen;
+            }
+            self.pin_accent = Some((pin, ui.input(|i| i.time) + 1.5));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1500));
+        }
+        if let Some(at) = self.inspector.locate.take() {
+            self.live.auto_fit = false;
+            self.pan = (center - at) * z;
+        }
+        self.whole = self.shows_whole(bounds);
+        paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }
+    }
+    /// How big the circuit is, without the board and the dots that join wires.
+    pub fn extent(&self) -> String {
+        let count = |n: usize, what| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let parts = self.diagram.parts.iter().filter(|(id, part)| *id != "uno" && part.kind != "Junction");
+        format!("{}   ·   {}", count(parts.count(), "part"), count(self.diagram.wires.len(), "wire"))
+    }
+    /// The pins that one signal reaches from some others. It passes resistors and fuses, but no supply.
+    pub(super) fn signal(&self, from: Vec<String>) -> BTreeSet<String> {
+        let supply = |pin: &str| matches!(pin, "uno.GND" | "uno.5V" | "uno.3V3");
+        let mut found = BTreeSet::new();
+        let mut left = from;
+        if !self.diagram.nets.is_empty() {
+            while let Some(pin) = left.pop() {
+                if found.contains(&pin) {
+                    continue;
+                }
+                let Some(&idx) = self.diagram.pin_net.get(&pin) else {
+                    found.insert(pin);
+                    continue;
+                };
+                let net = &self.diagram.nets[idx];
+                if net.iter().any(|p| supply(p)) {
+                    continue;
+                }
+                for pin in net {
+                    found.insert(pin.clone());
+                    left.extend(self.passed(pin));
+                }
+            }
+            return found;
+        }
+        let nets: Vec<Vec<&str>> = self.info["nets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|net| net.as_array().into_iter().flatten().filter_map(Value::as_str).collect())
+            .collect();
+        while let Some(pin) = left.pop() {
+            let net = nets.iter().find(|net| net.contains(&pin.as_str()));
+            if found.contains(&pin) || net.is_some_and(|net| net.iter().any(|pin| supply(pin))) {
+                continue;
+            }
+            let Some(net) = net else {
+                found.insert(pin);
+                continue;
+            };
+            for pin in net {
+                found.insert((*pin).to_owned());
+                left.extend(self.passed(pin));
+            }
+        }
+        found
+    }
+
+    /// The other end of the resistor or fuse with this pin.
+    pub(super) fn passed(&self, pin: &str) -> Option<String> {
+        let (id, end) = pin.split_once('.')?;
+        let kind = self
+            .diagram
+            .parts
+            .get(id)
+            .map(|part| part.kind.as_str())
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.info["components"][id]["kind"].as_str());
+        matches!(kind, Some("Resistor" | "Fuse")).then(|| format!("{id}.{}", if end == "1" { "2" } else { "1" }))
+    }
+
+    /// Shows another circuit in the same way.
+    pub fn replace(&mut self, next: Self) {
+        let last = std::mem::replace(self, Self { highlight: self.highlight, ..next });
+        if last.marked() {
+            self.marks = last.marks;
+            self.follow(&last.info["graph"]);
+        }
+    }
+
+    /// Whether the pointer holds a part, so that the circuit should not change below it.
+    pub fn holds(&self, ctx: &Context) -> bool {
+        let part =
+            matches!(self.gesture, Some(Gesture::Move { .. })) || self.placement.as_ref().is_some_and(|p| p.drag);
+        part && ctx.input(|i| i.pointer.any_down())
+    }
+
+    /// What the code points at, and everything it is wired to.
+    pub(super) fn called_signal(&self) -> BTreeSet<String> {
+        if self.called.is_empty() {
+            return BTreeSet::new();
+        }
+        let names = self.called.iter().map(|name| format!("uno.{name}"));
+        self.signal(names.filter(|pin| self.diagram.pins.contains_key(pin)).collect())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lit_parts(&self) -> Vec<&str> {
+        self.diagram.parts.keys().map(String::as_str).filter(|id| self.trace.calls(id)).collect()
+    }
+
+    /// A board pin can have two names, such as A0 and D14.
+    pub fn other_name(&self, pin: &str) -> Option<&str> {
+        self.info["pin_aliases"][pin].as_str()
+    }
+
+    /// The board pins behind what is pointed at in the wiring, or else behind the selected parts.
+    pub fn pointed(&self, selected: bool) -> BTreeSet<String> {
+        let part =
+            |id: &String| self.diagram.parts[id].pins.iter().map(|(pin, _)| pin.clone()).collect::<Vec<_>>();
+        let over = self.over.map(|(at, zoom)| {
+            let pin = self.diagram.hit(at).map(|pin| vec![pin]);
+            let body = || self.diagram.body(at).map(|id| if id == "uno" { Vec::new() } else { part(&id) });
+            let wire = || trace::wire_at(self, at, zoom).map(|pin| vec![pin.to_owned()]);
+            pin.or_else(body).or_else(wire).unwrap_or_default()
+        });
+        let mut from = over.unwrap_or_default();
+        if from.is_empty() && selected {
+            from = self.selected.iter().filter(|id| *id != "uno").flat_map(part).collect();
+        }
+        self.signal(from).iter().filter_map(|pin| pin.strip_prefix("uno.").map(str::to_owned)).collect()
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.gesture = None;
+        self.preview = None;
+        self.placement = None;
+        self.tidying = None;
+        self.picker = None;
+        self.arranger = None;
+        self.pending = None;
+        self.error.clear();
+    }
+}

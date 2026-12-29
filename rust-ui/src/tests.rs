@@ -156,15 +156,38 @@ impl Fixture {
     }
 }
 
+fn remove_fixture_dir(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 145))
+                    && Instant::now() < deadline =>
+            {
+                // Background build/assistant threads may still be closing handles as `app` drops.
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) if std::thread::panicking() => {
+                eprintln!("fixture cleanup failed for {}: {e}", path.display());
+                return;
+            }
+            Err(e) => panic!("failed to remove fixture dir {}: {e}", path.display()),
+        }
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         if tools() == Some(self.plain()) {
             TOOLS.set(None);
         }
         if self.plain().exists() {
-            fs::remove_dir_all(self.plain()).unwrap();
+            remove_fixture_dir(&self.plain());
         }
-        fs::remove_dir_all(&self.0).unwrap();
+        remove_fixture_dir(&self.0);
         BOOK_GUARD.with(|state| {
             let mut state = state.borrow_mut();
             state.0 -= 1;

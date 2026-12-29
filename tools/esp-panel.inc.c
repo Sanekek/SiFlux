@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Linux x86-64 desktop. Single GPIO device, one fresh panel per process.
+ * Single GPIO device, one fresh panel per process.
  * The guest sees only register values. Offsets from Arduino-ESP32 3.3.12
  * soc/gpio_reg.h. Delegate unrelated registers (including straps).
  */
@@ -65,7 +65,85 @@ static void map_pads(hwaddr base, uint32_t *regs)
     memory_region_add_subregion_overlap(get_system_memory(), base, mr, 10);
 }
 
-static int panel_fd;
+#ifdef _WIN32
+#include <windows.h>
+
+static HANDLE panel_fd = INVALID_HANDLE_VALUE;
+
+static bool panel_open(void)
+{
+    /* Refuse symlinks and junctions, then check that the handle is a regular file. */
+    HANDLE h = CreateFileA("panel", GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(h);
+        return false;
+    }
+    panel_fd = h;
+    return true;
+}
+
+static bool panel_pread(void *buf, size_t len, uint64_t off)
+{
+    uint8_t *p = buf;
+    while (len > 0) {
+        OVERLAPPED ov = {0};
+        ov.Offset = (DWORD)off;
+        ov.OffsetHigh = (DWORD)(off >> 32);
+        DWORD got = 0;
+        if (!ReadFile(panel_fd, p, (DWORD)len, &got, &ov) || got == 0) {
+            return false;
+        }
+        p += got;
+        off += got;
+        len -= got;
+    }
+    return true;
+}
+
+static bool panel_pwrite(const void *buf, size_t len, uint64_t off)
+{
+    const uint8_t *p = buf;
+    while (len > 0) {
+        OVERLAPPED ov = {0};
+        ov.Offset = (DWORD)off;
+        ov.OffsetHigh = (DWORD)(off >> 32);
+        DWORD put = 0;
+        if (!WriteFile(panel_fd, p, (DWORD)len, &put, &ov) || put == 0) {
+            return false;
+        }
+        p += put;
+        off += put;
+        len -= put;
+    }
+    return true;
+}
+#else
+static int panel_fd = -1;
+
+static bool panel_open(void)
+{
+    panel_fd = open("panel", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    return panel_fd >= 0;
+}
+
+static bool panel_pread(void *buf, size_t len, uint64_t off)
+{
+    return pread(panel_fd, buf, len, (off_t)off) == (ssize_t)len;
+}
+
+static bool panel_pwrite(const void *buf, size_t len, uint64_t off)
+{
+    return pwrite(panel_fd, buf, len, (off_t)off) == (ssize_t)len;
+}
+#endif
+
 static uint64_t contacts, closed, direction, latch;
 static QEMUTimer *panel_timer;
 
@@ -134,13 +212,13 @@ static void map_sar(hwaddr base)
 static void adc_block(void)
 {
     uint64_t ready;
-    if (pread(panel_fd, &ready, 8, 80) != 8 || ready != 1 ||
-        pread(panel_fd, adc_rows, sizeof(adc_rows), 88) != sizeof(adc_rows)) {
+    if (!panel_pread(&ready, 8, 80) || ready != 1 ||
+        !panel_pread(adc_rows, sizeof(adc_rows), 88)) {
         fprintf(stderr, "Invalid ADC block\n");
         exit(1);
     }
     ready = 0;
-    if (pwrite(panel_fd, &ready, 8, 80) != 8) {
+    if (!panel_pwrite(&ready, 8, 80)) {
         exit(1);
     }
     block_start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -169,18 +247,18 @@ static void panel_tick(void *opaque)
         exit(1);
     }
     uint64_t state[] = { panel_levels() | (1ULL << 63), direction };
-    if (pwrite(panel_fd, state, sizeof(state), 16) != sizeof(state)) {
-        perror("GPIO publication");
+    if (!panel_pwrite(state, sizeof(state), 16)) {
+        fprintf(stderr, "GPIO publication failed\n");
         exit(1);
     }
     do {
-        if (pread(panel_fd, &command, sizeof(command), 8) != sizeof(command)) {
-            perror("GPIO command");
+        if (!panel_pread(&command, sizeof(command), 8)) {
+            fprintf(stderr, "GPIO command failed\n");
             exit(1);
         }
         if (command & 1) {
             uint64_t done = 1;
-            if (pwrite(panel_fd, &done, sizeof(done), 32) != sizeof(done)) {
+            if (!panel_pwrite(&done, sizeof(done), 32)) {
                 exit(1);
             }
             qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_QMP_QUIT);
@@ -191,7 +269,7 @@ static void panel_tick(void *opaque)
         }
         if (adc_pins && !(command & 2)) {
             uint64_t ready;
-            if (pread(panel_fd, &ready, 8, 80) != 8) {
+            if (!panel_pread(&ready, 8, 80)) {
                 exit(1);
             }
             if (!ready) {
@@ -210,10 +288,9 @@ static void panel_tick(void *opaque)
 
 static void panel_init(Error **errp)
 {
-    panel_fd = open("panel", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
-    if (panel_fd < 0 || read(panel_fd, &contacts, sizeof(contacts)) != sizeof(contacts) ||
-        pread(panel_fd, &external, 8, 40) != 8 ||
-        pread(panel_fd, &active_high, 8, 48) != 8 ||
+    if (!panel_open() || !panel_pread(&contacts, sizeof(contacts), 0) ||
+        !panel_pread(&external, 8, 40) ||
+        !panel_pread(&active_high, 8, 48) ||
         ((external | active_high) & ~contacts)) {
         error_setg(errp, "Cannot open GPIO panel");
         return;
@@ -229,8 +306,8 @@ static void panel_init(Error **errp)
     } else {
         map_pads(!strcmp(name, "esp32c6") ? 0x60090000 : 0x60009000, mux);
     }
-    if (pread(panel_fd, &adc_pins, 8, 56) != 8 ||
-        pread(panel_fd, adc_keys, 16, 64) != 16 || (adc_pins & contacts)) {
+    if (!panel_pread(&adc_pins, 8, 56) ||
+        !panel_pread(adc_keys, 16, 64) || (adc_pins & contacts)) {
         error_setg(errp, "Invalid ADC panel");
         return;
     }

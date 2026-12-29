@@ -1,0 +1,301 @@
+name: ESP32 QEMU
+on:
+  push:
+    tags:
+      - 'qemu-*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional archive version label (defaults to dev-<short-sha>)
+        required: false
+        type: string
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-linux:
+    name: build (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Fetch and patch sources
+        run: |
+          python3 .github/scripts/build_qemu.py fetch --cache cache
+          python3 .github/scripts/build_qemu.py prepare --cache cache --src work/src
+      - name: Build QEMU in Debian 11 (glibc 2.31)
+        run: |
+          mkdir -p work/build
+          docker run --rm -v "$PWD/work:/work" debian:11.11 bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            sed -i -e "/bullseye-updates/d" -e "s|deb.debian.org|archive.debian.org|" /etc/apt/sources.list
+            echo "Acquire::Check-Valid-Until \"false\";" > /etc/apt/apt.conf.d/99archive
+            apt-get update -y -q
+            apt-get install -y -q --no-install-recommends \
+              build-essential \
+              libgcrypt-dev \
+              libglib2.0-dev \
+              libpixman-1-dev \
+              ninja-build \
+              python3-pip \
+              zlib1g-dev
+            /usr/bin/pip3 install --quiet meson==1.7.0 tomli==2.2.1
+            cd /work/build
+            /work/src/configure \
+              --target-list=xtensa-softmmu,riscv32-softmmu \
+              --disable-download \
+              --disable-docs \
+              --disable-werror \
+              --disable-debug-info \
+              --without-default-features \
+              --enable-gcrypt \
+              --enable-tcg \
+              --enable-fdt=internal \
+              --enable-pixman \
+              --disable-tools \
+              --disable-guest-agent \
+              --disable-user \
+              --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
+              || { cat meson-logs/meson-log.txt && false; }
+            ninja -C /work/build qemu-system-xtensa qemu-system-riscv32
+            strip /work/build/qemu-system-xtensa /work/build/qemu-system-riscv32
+            ldd /work/build/qemu-system-xtensa /work/build/qemu-system-riscv32
+          '
+      - name: Package Linux simulator and GPL source archive
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="dev-${COMMIT:0:7}"
+          fi
+          python3 .github/scripts/build_qemu.py package \
+            --target linux-x86_64 \
+            --version "$VERSION" \
+            --src work/src \
+            --build work/build \
+            --out-dir dist
+          python3 .github/scripts/build_qemu.py source-archive \
+            --src work/src \
+            --version "$VERSION" \
+            --out-dir dist-src
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-source
+          path: dist-src/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: build (windows-x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: MINGW64
+          cache: true
+          install: >-
+            diffutils
+            patch
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-glib2
+            mingw-w64-x86_64-libgcrypt
+            mingw-w64-x86_64-libiconv
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pixman
+            mingw-w64-x86_64-pkg-config
+            mingw-w64-x86_64-python
+      - name: Fetch and patch sources
+        run: |
+          python3 .github/scripts/build_qemu.py fetch --cache cache
+          python3 .github/scripts/build_qemu.py prepare --cache cache --src work/src
+      - name: Configure and build QEMU
+        run: |
+          mkdir -p work/build
+          cd work/build
+          ../src/configure \
+            --target-list=xtensa-softmmu,riscv32-softmmu \
+            --static \
+            --disable-download \
+            --disable-docs \
+            --disable-werror \
+            --disable-debug-info \
+            --without-default-features \
+            --enable-gcrypt \
+            --enable-tcg \
+            --enable-fdt=internal \
+            --enable-pixman \
+            --disable-tools \
+            --disable-guest-agent \
+            --disable-user \
+            --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
+            || { cat meson-logs/meson-log.txt && false; }
+          MSYS_BASE=$(cygpath -w / | sed 's/\\/\//g; s|/$||')
+          MSYS_BASE=${MSYS_BASE/:/\$:}
+          sed -i -E \
+            "s|[^ ]*/mingw64/lib/libintl\.dll\.a|${MSYS_BASE}/mingw64/lib/libintl.a|g; s|[^ ]*/mingw64/lib/libiconv\.dll\.a|${MSYS_BASE}/mingw64/lib/libiconv.a|g" \
+            build.ninja
+          ninja qemu-system-xtensa.exe qemu-system-riscv32.exe
+          strip qemu-system-xtensa.exe qemu-system-riscv32.exe
+          ldd qemu-system-xtensa.exe qemu-system-riscv32.exe || true
+      - name: Package Windows simulator
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="dev-${COMMIT:0:7}"
+          fi
+          python3 .github/scripts/build_qemu.py package \
+            --target windows-x86_64 \
+            --version "$VERSION" \
+            --src work/src \
+            --build work/build \
+            --out-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: build (macos-arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build prerequisites
+        run: |
+          brew install glib libgcrypt ninja pixman pkg-config
+          python3 -m pip install --break-system-packages --user meson==1.7.0 tomli==2.2.1
+      - name: Fetch and patch sources
+        run: |
+          python3 .github/scripts/build_qemu.py fetch --cache cache
+          python3 .github/scripts/build_qemu.py prepare --cache cache --src work/src --macos
+      - name: Configure and build QEMU
+        run: |
+          export PATH="$(python3 -m site --user-base)/bin:$PATH"
+          mkdir -p work/build
+          cd work/build
+          ../src/configure \
+            --target-list=xtensa-softmmu,riscv32-softmmu \
+            --python=python3 \
+            --disable-download \
+            --disable-docs \
+            --disable-werror \
+            --disable-debug-info \
+            --without-default-features \
+            --enable-gcrypt \
+            --enable-tcg \
+            --enable-fdt=internal \
+            --enable-pixman \
+            --disable-tools \
+            --disable-guest-agent \
+            --disable-user \
+            --extra-cflags="-O2 -Wno-error=discarded-qualifiers" \
+            || { cat meson-logs/meson-log.txt && false; }
+          ninja qemu-system-xtensa qemu-system-riscv32
+          strip qemu-system-xtensa qemu-system-riscv32
+      - name: Package macOS simulator
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            VERSION="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="dev-${COMMIT:0:7}"
+          fi
+          python3 .github/scripts/build_qemu.py package \
+            --target macos-arm64 \
+            --version "$VERSION" \
+            --src work/src \
+            --build work/build \
+            --out-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-macos-arm64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: publish draft QEMU release
+    needs: [build-linux, build-windows, build-macos]
+    if: ${{ startsWith(github.ref, 'refs/tags/qemu-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/scripts/
+            /tools/
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: qemu-*
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums and draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/scripts/build_qemu.py checksums \
+            --dist-dir dist \
+            --output dist/SHA256SUMS.txt
+          python3 .github/scripts/build_qemu.py notes \
+            --version "$TAG" \
+            --commit "$COMMIT" \
+            --repository "$REPOSITORY" \
+            --dist-dir dist \
+            --output "$RUNNER_TEMP/release-notes.md"
+          gh release create "$TAG" dist/* \
+            --draft \
+            --prerelease \
+            --title "SiFlux ESP32 QEMU $TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

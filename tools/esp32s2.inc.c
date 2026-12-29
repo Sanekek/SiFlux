@@ -5,6 +5,11 @@
  * One boot per process. Only the GPIO13 fixture path has been exercised.
  */
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 static XtensaCPU *s2_cpu;
 
 static uint8_t s2_flash[4194304];
@@ -153,6 +158,9 @@ static void s2_reset(void *o)
 
 static void s2_init(MachineState *ms)
 {
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     FILE *f = fopen("flash.bin", "rb");
     if (!f || fread(s2_flash, 1, sizeof(s2_flash), f) != sizeof(s2_flash)) {
         exit(3);

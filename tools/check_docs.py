@@ -17,7 +17,6 @@ AGENTS_MAX_BYTES = 7500
 DOC_CONTENTS_MIN_LINES = 180
 DOC_CONTENTS_MIN_SECTIONS = 3
 DOC_CONTENTS_WINDOW = 30
-RS_OVERSIZED_LINES = 800
 INLINE_TEST_MAX_LINES = 150
 RUST_ROOTS = ("src", "rust-ui/src", "avr/src", "wires/src")
 
@@ -119,8 +118,6 @@ def check_context_guardrails(root, problems):
         for path in sorted(folder.rglob("*.rs")):
             lines = path.read_text(encoding="utf-8").splitlines()
             total = len(lines)
-            if total < RS_OVERSIZED_LINES:
-                continue
             i = 0
             while i < total:
                 if CFG_TEST.match(lines[i]):
@@ -136,8 +133,8 @@ def check_context_guardrails(root, problems):
                         test_lines = end - i
                         if test_lines >= INLINE_TEST_MAX_LINES:
                             problems.append(
-                                f"{path.relative_to(root)}:{i + 1}: inline test module ({test_lines} lines) "
-                                f"in {total}-line file; move it to {path.stem}/tests.rs"
+                                f"{path.relative_to(root)}:{i + 1}: inline test module ({test_lines} lines); "
+                                f"move it to {path.stem}/tests.rs"
                             )
                         i = end
                         continue

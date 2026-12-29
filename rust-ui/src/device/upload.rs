@@ -85,7 +85,7 @@ impl App {
             self.ask_program(ctx);
             return;
         }
-        if let Err(error) = upload::check_available() {
+        if let Err(error) = upload::check_available(self.board()) {
             self.notice = error.to_string();
             return;
         }
@@ -103,7 +103,7 @@ impl App {
     }
 
     pub(crate) fn continue_upload_with_port(&mut self, ctx: &Context) {
-        if let Err(error) = upload::check_available() {
+        if let Err(error) = upload::check_available(self.board()) {
             self.notice = error.to_string();
             return;
         }

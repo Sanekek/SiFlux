@@ -49,8 +49,9 @@ shared handles:
 
 `src/desktop.rs` is the desktop's facade over the engine: `boards`, `design`
 (wiring and analog solver), `live` (AVR/ESP32 simulators, debugger and firmware
-builds), `desktop::ports` (Linux USB/serial/upload, `unavailable.rs` on Windows
-and macOS), `scoring` and `process`.
+builds), `desktop::ports` (USB port discovery, serial monitor and AVR uploads
+on Linux, Windows and macOS; ESP32/ESP8266 uploads on Linux), `scoring` and
+`process`.
 
 Validation, project trust checks, build confinement (`src/platform/`) and
 hardware approval rules live in the engine. The UI freezes project snapshots

@@ -49,6 +49,12 @@
       "path": "/monitor/serial-monitor/serial-monitor_v0.15.0_Linux_64bit.tar.gz",
       "size": 2446183,
       "sha256": "f1bc9680f2cff08688bc4ccbaf5e9be4ce38aa3f10d40a487a7704c04006f19b"
+    },
+    {
+      "to": "data/packages/arduino/tools/avrdude/8.0.0-arduino1",
+      "path": "/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz",
+      "size": 1476932,
+      "sha256": "1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6"
     }
   ],
   "macos": [
@@ -93,6 +99,12 @@
       "path": "/monitor/serial-monitor/serial-monitor_v0.15.0_macOS_ARM64.tar.gz",
       "size": 2276641,
       "sha256": "2b9c5e93f36b07d3a89f7f9a62fa5fe95242042733f39f72eb29b46eea2a4a53"
+    },
+    {
+      "to": "data/packages/arduino/tools/avrdude/8.0.0-arduino1",
+      "path": "/tools/avrdude_8.0-arduino.1_macOS_64bit.tar.gz",
+      "size": 1173108,
+      "sha256": "8a36cf441a3ce21622eb30b40f0b71d27864b30ea851cb795ae654ee10e2c132"
     }
   ],
   "windows": [
@@ -137,6 +149,12 @@
       "path": "/monitor/serial-monitor/serial-monitor_v0.15.0_Windows_64bit.zip",
       "size": 2564561,
       "sha256": "005202ade1bcc5fd4b3c721a4b865f8608eef4d58518a82d43c67abfc52cdf4f"
+    },
+    {
+      "to": "data/packages/arduino/tools/avrdude/8.0.0-arduino1",
+      "path": "/tools/avrdude_8.0-arduino.1_Windows_32bit.tar.gz",
+      "size": 1890359,
+      "sha256": "833aa1a66a8e70cd597fcfdbd7e559a91a00eca1d7aa3be2ce9bcadf7ccb987c"
     }
   ]
 }

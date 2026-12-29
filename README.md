@@ -27,9 +27,10 @@ verified.
 ## Start
 
 Linux x86-64 runs everything. Windows and macOS run everything for AVR boards
-except uploads (the serial monitor and ESP8266 builds are included). Windows 11
-has been verified on a real PC; macOS [passes CI](docs/roadmap.md#systems) but
-has not been tested on a real Mac yet. With Rust 1.89 or newer:
+(including the serial monitor and AVR uploads) and build for ESP8266. Windows 11
+has been verified on a real PC for editing, setup, simulation and sound; macOS
+[passes CI](docs/roadmap.md#systems) but has not been tested on a real Mac yet.
+With Rust 1.89 or newer:
 
 ```sh
 cargo run --release

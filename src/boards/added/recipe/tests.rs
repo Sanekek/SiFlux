@@ -45,7 +45,7 @@ fn board_files_say_how_to_upload() {
     assert_eq!(spec("maker:avr:mini:clock=8"), Some(mini(57600)));
     // Without a bootloader, or at a speed that not every system has, only the file is left.
     assert_eq!((spec("maker:avr:mini:boot=none"), spec("maker:avr:mini:clock=odd")), (None, None));
-    assert_eq!(board("maker:avr:red").uploads(), cfg!(target_os = "linux"));
+    assert!(board("maker:avr:red").uploads());
     assert!(!board("maker:avr:mini:boot=none").uploads() && !board("gone:avr:red").uploads());
     for fixed in crate::boards::fixed() {
         assert!(fixed.uploads() && upload_spec(fixed).is_none());

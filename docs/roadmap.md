@@ -7,7 +7,7 @@
 | AVR simulation | All 19 boards | |
 | ESP32 simulation | All 15 boards. S2 is a prototype | |
 | ESP8266 | Builds, wiring, circuit values and uploads for 3 boards | No simulator is planned |
-| [Added boards](setup.md#more-boards) | Builds, code helper, saved programs and [uploads to many AVR boards](hardware.md#added-boards). Builds tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads to other boards. No program has run on a real board. Tried on Linux only |
+| [Added boards](setup.md#more-boards) | Builds, code helper, saved programs and [uploads to many AVR boards](hardware.md#added-boards). Builds tried with Uno R4 WiFi, Pico, Teensy 4.1, Nucleo-64, Feather M0, CH32V003, Pro Micro and MiniCore | Uploads to other boards. No program has run on a real board. Real-board tests on Linux only so far |
 | Assistant | [Five backends](assistant.md#verified-so-far) with live replies | The other backends, larger projects, an [upload](assistant.md#uploads) to a real board |
 | MCP bridge | Offline tests, a scripted client against a running window | Claude Desktop or Cursor against a running window |
 | Uploads and serial | One each of Uno, Nano, Mega 2560, NodeMCU, classic ESP32 and ESP32-S3. See [bench status](hardware.md#bench-status) | Leonardo, Micro, small ESP32 boards, D1 mini, other boards. See [hardware](hardware.md) |
@@ -26,17 +26,18 @@
 | ESP8266 builds | Yes | Yes | Yes, with Rosetta |
 | ESP32 builds and simulation | Yes | | |
 | USB port list, serial monitor | Yes | Yes | Yes |
-| Uploads | Yes | | |
+| Uploads | Yes | AVR | AVR |
 | Repair sessions | Yes | | |
 | Command-line assistants, MCP bridge | Yes | | |
 
 CI installs the compiler, builds sketches and simulates them on all three systems.
 On Windows 11 the window, compiler setup, AVR builds and simulation, wiring,
-saving and buzzer sound have been verified on a real PC. USB port discovery and
-the serial monitor are implemented on Windows and macOS, awaiting real-board
-testing. Nobody has used SiFlux on a real Mac yet, and nobody has heard its
-sound on a Mac. Next: real-board serial monitor tests on Windows, then uploads,
-ESP32 and command-line assistants.
+saving and buzzer sound have been verified on a real PC. USB port discovery, the
+serial monitor and AVR uploads (including pinned AVRDUDE in Compiler setup) are
+implemented on Windows and macOS, awaiting real-board testing. Nobody has used
+SiFlux on a real Mac yet, and nobody has heard its sound on a Mac. Next:
+real-board serial monitor and AVR upload tests on Windows, then ESP32/ESP8266
+uploads, ESP32 builds and command-line assistants.
 
 ## Boards
 

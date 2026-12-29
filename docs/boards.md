@@ -19,9 +19,10 @@ SiFlux knows 19 AVR, 15 ESP32 and 3 ESP8266 boards. You can
 | [Uploads](hardware.md#upload) | Yes | Yes | Yes | [Many AVR boards](hardware.md#added-boards), a file for others |
 | [Serial monitor](hardware.md#serial-monitor) | Yes | Yes | Yes | Yes |
 
-This is for Linux. Uploads and the serial monitor work only there, and so does
-everything for ESP32 except editing, wiring and circuit values. See
-[systems](roadmap.md#systems).
+This is for Linux. Windows and macOS support USB ports, the serial monitor,
+AVR builds, simulation and uploads, and ESP8266 builds; ESP8266 uploads and
+everything for ESP32 except editing, wiring and circuit values need Linux for
+now. See [systems](roadmap.md#systems).
 
 **Real board** below says whether SiFlux has uploaded to such a board and read its
 serial output. Uploads to all others are only tested without hardware. Details are in
@@ -29,8 +30,8 @@ the [bench status](hardware.md#bench-status).
 
 ## AVR boards
 
-They all work the same. Uploads need [AVRDUDE](setup.md#avr-uploads), which you
-install by hand.
+They all work the same. Uploads use [AVRDUDE](setup.md#avr-uploads), which
+Compiler setup installs with the Arduino compiler.
 
 | Board | Versions | Clock | Real board |
 | --- | --- | --- | --- |

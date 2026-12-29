@@ -25,7 +25,6 @@ mod macos;
 use macos as sys;
 
 pub mod monitor;
-#[cfg_attr(not(target_os = "linux"), path = "ports/upload/unavailable.rs")]
 pub mod upload;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

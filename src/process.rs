@@ -214,7 +214,7 @@ pub fn run(
     args: &[&str],
     deadline: Instant,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, reach, args, deadline, PAUSE, false, None, None, |_| Ok(()))
+    run_inner(control, root, work, program, reach, args, deadline, PAUSE, false, None, None, None, |_| Ok(()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -231,7 +231,54 @@ pub(crate) fn run_with_stream(
     on_stderr: Option<ChunkCallback<'_>>,
     mut tick: impl FnMut() -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, reach, args, deadline, pause, false, on_stdout, on_stderr, |_| tick())
+    run_inner(
+        control,
+        root,
+        work,
+        program,
+        reach,
+        args,
+        deadline,
+        pause,
+        false,
+        on_stdout,
+        on_stderr,
+        None,
+        |_| tick(),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_with_stream_pid(
+    control: &Control,
+    root: &Path,
+    work: &Path,
+    program: &Path,
+    reach: Reach,
+    args: &[&str],
+    deadline: Instant,
+    pause: Duration,
+    on_stdout: Option<ChunkCallback<'_>>,
+    on_stderr: Option<ChunkCallback<'_>>,
+    child_pid: &std::sync::atomic::AtomicU32,
+    mut tick: impl FnMut() -> io::Result<()>,
+) -> io::Result<[Log; 2]> {
+    run_inner(
+        control,
+        root,
+        work,
+        program,
+        reach,
+        args,
+        deadline,
+        pause,
+        false,
+        on_stdout,
+        on_stderr,
+        Some(child_pid),
+        |_| tick(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -248,7 +295,21 @@ pub(crate) fn run_with_io(
     on_stdout: ChunkCallback<'_>,
     tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
-    run_inner(control, root, work, program, reach, args, deadline, PAUSE, pipe_stdin, Some(on_stdout), None, tick)
+    run_inner(
+        control,
+        root,
+        work,
+        program,
+        reach,
+        args,
+        deadline,
+        PAUSE,
+        pipe_stdin,
+        Some(on_stdout),
+        None,
+        None,
+        tick,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -264,6 +325,7 @@ fn run_inner(
     pipe_stdin: bool,
     on_stdout: Option<ChunkCallback<'_>>,
     on_stderr: Option<ChunkCallback<'_>>,
+    child_pid: Option<&std::sync::atomic::AtomicU32>,
     mut tick: impl FnMut(Option<&mut std::process::ChildStdin>) -> io::Result<()>,
 ) -> io::Result<[Log; 2]> {
     control.check(deadline)?;
@@ -281,6 +343,9 @@ fn run_inner(
         let name = program.file_stem().unwrap_or_default().to_string_lossy();
         io::Error::new(e.kind(), format!("Cannot start {name}. {e}"))
     })?;
+    if let Some(slot) = child_pid {
+        slot.store(tool.child.id(), Ordering::Release);
+    }
     // Both descriptors were explicitly piped above.
     let out = tool.child.stdout.take().expect("piped stdout");
     let err = tool.child.stderr.take().expect("piped stderr");

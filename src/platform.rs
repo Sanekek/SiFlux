@@ -121,6 +121,18 @@ impl Dir {
         system::is_private(&self.file)
     }
 
+    pub fn file_id(&self) -> io::Result<(u64, u64)> {
+        system::file_id(&self.file)
+    }
+
+    pub fn same(&self, other: &Self) -> io::Result<bool> {
+        Ok(self.file_id()? == other.file_id()?)
+    }
+
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+
     /// No other user can replace an entry that the user owns, as in a home or temporary folder.
     pub fn keeps_entries(&self) -> io::Result<bool> {
         system::keeps_entries(&self.file)

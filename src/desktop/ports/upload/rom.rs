@@ -296,5 +296,5 @@ fn unpack(input: &mut Vec<u8>) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) mod tests;

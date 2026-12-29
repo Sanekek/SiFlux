@@ -185,14 +185,14 @@ impl Backend {
                 let path =
                     root.join("esp32/data/packages/esp32/tools/esptool_py").join(ESPTOOL_VERSION).join("esptool");
                 let binary = pinned(&path, 32_000_000, ESPTOOL_SHA256)?;
-                work.write("esptool", &binary, 0o500)
+                work.write_mode("esptool", &binary, 0o500)
             }
             #[cfg(test)]
             Self::Simulated { script: None, .. } => esptool3::stage(control, root, work, deadline),
             #[cfg(test)]
             Self::Fixture(script)
             | Self::Reconnects { script, .. }
-            | Self::Simulated { script: Some(script), .. } => work.write("esptool", script, 0o500),
+            | Self::Simulated { script: Some(script), .. } => work.write_mode("esptool", script, 0o500),
         }
     }
 }
@@ -235,8 +235,8 @@ fn attempt(
         let mut files = Vec::new();
         let mut sizes = Vec::new();
         for (offset, name, bytes) in regions {
-            stage.write(name, bytes, 0o400)?;
-            if live::read(&stage.0.join(name), bytes.len() as u64)? != bytes {
+            stage.write_mode(name, bytes, 0o400)?;
+            if live::read(&stage.path().join(name), bytes.len() as u64)? != bytes {
                 return Err("Staged firmware changed".into());
             }
             files.extend([format!("0x{offset:x}"), name.into()]);
@@ -341,8 +341,8 @@ fn attempt(
         let logs = process::run_with_stream(
             control,
             root,
-            &stage.0,
-            &stage.0.join("esptool"),
+            stage.path(),
+            &stage.path().join("esptool"),
             crate::platform::Reach::Everything,
             &args,
             deadline,

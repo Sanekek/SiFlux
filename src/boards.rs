@@ -125,7 +125,7 @@ impl Board {
     pub fn uploads(self) -> bool {
         match self.family() {
             Family::Avr | Family::Esp32 | Family::Esp8266 => true,
-            Family::Added => cfg!(target_os = "linux") && added::upload_spec(self).is_some(),
+            Family::Added => added::upload_spec(self).is_some(),
         }
     }
 

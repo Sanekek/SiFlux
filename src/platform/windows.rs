@@ -356,6 +356,18 @@ pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(buf, at)
 }
 
+pub fn file_id(file: &File) -> io::Result<(u64, u64)> {
+    // SAFETY: all-zero is valid for this plain Win32 structure.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is open and `info` has the exact type expected.
+    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) })?;
+    if info.nNumberOfLinks == 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Directory removed"));
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), index))
+}
+
 /// Folders cannot be locked, so this holds a file inside. Windows removes it with the process.
 pub fn try_lock(dir: &Dir) -> io::Result<Option<File>> {
     OpenOptions::new()

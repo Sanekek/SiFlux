@@ -20,9 +20,10 @@ build tools with "Desktop development with C++".
 
 ## AVR tools
 
-The AVR simulator is part of SiFlux. Only the Arduino compiler needs setup. Open
-**Tools → Compiler setup** and choose **Install compiler**. This downloads up to
-91 MB from Arduino and needs about 350 MB of space. Everything below needs it too.
+The AVR simulator is part of SiFlux. Only the Arduino compiler and AVRDUDE need
+setup. Open **Tools → Compiler setup** and choose **Install compiler**. This
+downloads up to 93 MB from Arduino and needs about 350 MB of space. Everything
+below needs it too.
 
 For a computer without internet choose **Local files**. **Copy download list**
 gives you the addresses and checksums. Put the files in one folder and select it.
@@ -146,9 +147,8 @@ and saves the program as a file for all others.
 
 ## AVR uploads
 
-Linux x86-64 only. Uploads to AVR boards, also added ones, need AVRDUDE
-8.0.0-arduino1, which setup does not install. Unpack
-[Arduino's archive](https://downloads.arduino.cc/tools/avrdude_8.0-arduino.1_Linux_64bit.tar.gz)
-(SHA-256 `1d2edadb07e070fcd016e8c802e961e30bfa606c2db63625c930526e7044aaa6`) and
-copy its `bin`, `etc` and license into
-`$SIFLUX_TOOLS/data/packages/arduino/tools/avrdude/8.0.0-arduino1`.
+Uploads to AVR boards, including added AVR boards, work on Linux, Windows and
+macOS. They use AVRDUDE 8.0.0-arduino1, which **Tools → Compiler setup**
+installs alongside the Arduino compiler. If an older tool folder was created
+without AVRDUDE, move the folder shown under **Setup details** away and install
+the Arduino compiler again once.

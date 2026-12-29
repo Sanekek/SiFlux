@@ -36,10 +36,10 @@ pub(super) fn stage(control: &process::Control, root: &Path, work: &Stage, deadl
     }
     for (package, name, digest) in FILES {
         let path = root.join(TOOLS).join(package).join(name);
-        work.write(name, &packages::read_file(Family::Esp8266, &path, digest)?, 0o400)?;
+        work.write_mode(name, &packages::read_file(Family::Esp8266, &path, digest)?, 0o400)?;
     }
-    work.write("esptool", LAUNCHER, 0o500)?;
-    check(control, root, &work.0, deadline)
+    work.write_mode("esptool", LAUNCHER, 0o500)?;
+    check(control, root, work.path(), deadline)
 }
 
 /// Fails unless the Python of this computer can run the tool. The upload itself would only find out after it

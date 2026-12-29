@@ -141,8 +141,8 @@ upload if
 **Stop** also works during an upload. If the program was on the board already, the chat says so.
 
 **SiFlux only knows the wiring in the drawing.** If yours is different, an upload can damage
-parts. The limits are in [physical boards](hardware.md#rules-the-code-enforces). Uploads work
-on Linux only.
+parts. The limits are in [physical boards](hardware.md#rules-the-code-enforces). AVR uploads
+work on Linux, Windows and macOS; ESP32 and ESP8266 uploads work on Linux only.
 
 ## Hidden passwords and keys
 

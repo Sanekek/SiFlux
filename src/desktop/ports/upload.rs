@@ -1,16 +1,22 @@
 //! Trusted desktop boundary for a single reset-capable open and one upload. No CLI, MCP, persisted grant
 //! or user-supplied lock path.
-use super::{Port, attachment_at, connection, scan};
-use crate::{
-    Result,
-    boards::Board,
-    live::{esp32, esp8266, firmware},
-    process,
-};
+use super::Port;
+#[cfg(not(target_os = "linux"))]
+use super::sys::{self, Device, UsbLock};
+#[cfg(target_os = "linux")]
+use super::{attachment_at, connection, scan};
+#[cfg(not(target_os = "linux"))]
+use crate::boards::Family;
+#[cfg(target_os = "linux")]
+use crate::live::{esp32, esp8266};
+use crate::{Result, boards::Board, live::firmware, process};
 use serde_json::Value;
+#[cfg(target_os = "linux")]
 use std::{
     fs::File,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
+};
+use std::{
     path::Path,
     sync::atomic::Ordering,
     thread,
@@ -18,27 +24,52 @@ use std::{
 };
 
 mod avrdude;
+#[cfg(target_os = "linux")]
 mod esptool;
+#[cfg(target_os = "linux")]
 mod esptool3;
+#[cfg(target_os = "macos")]
+#[path = "upload/relay_macos.rs"]
+mod relay;
+#[cfg(windows)]
+#[path = "upload/relay_windows.rs"]
+mod relay;
 mod rom;
 mod route;
+#[cfg(target_os = "linux")]
+pub(super) mod serial;
 mod stage;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) use esptool::tests::check_real_tool;
 use route::Route;
 pub use stage::{Interrupted, recover_upload};
-pub(super) mod serial;
 
+#[cfg(target_os = "linux")]
 pub(super) const SYS: &str = "/sys";
 pub(super) const TTL: Duration = Duration::from_secs(30);
 /// How long a board with built-in USB may take to come back after its restart.
 const RECONNECT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// How long a board has to stay connected after its restart.
+const STEADY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 
-/// Whether physical board uploads are supported on this system.
-pub fn check_available() -> Result<()> {
-    Ok(())
+/// Whether physical board uploads are supported for `board` on this system.
+pub fn check_available(board: Board) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = board;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        match board.family() {
+            Family::Avr | Family::Added => Ok(()),
+            Family::Esp8266 => Ok(crate::platform::linux_only("Uploading to ESP8266 boards")?),
+            Family::Esp32 => Ok(crate::platform::linux_only("Uploading to ESP32 boards")?),
+        }
+    }
 }
 
+#[cfg(target_os = "linux")]
 pub(super) struct Device {
     pub(super) port: Port,
     pub(super) location: String,
@@ -46,15 +77,18 @@ pub(super) struct Device {
     tty: File,
 }
 
+#[cfg(target_os = "linux")]
 fn directory(path: &Path) -> Result<File> {
     Ok(File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?)
 }
 
+#[cfg(target_os = "linux")]
 fn same(a: &File, b: &File) -> Result<bool> {
     let (a, b) = (a.metadata()?, b.metadata()?);
     Ok(a.nlink() != 0 && b.nlink() != 0 && (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
+#[cfg(target_os = "linux")]
 impl Device {
     pub(super) fn identify(sys: &Path, selected: &Port) -> Result<Self> {
         let inventory = scan(sys)?;
@@ -141,9 +175,42 @@ impl Device {
 /// The port to keep selected after an upload, or `None` if the board is gone. `restarted` waits for a
 /// board with built-in USB to come back on the same USB port and start its sketch.
 pub fn after_upload(port: &Port, board: Board, restarted: bool) -> Option<Port> {
-    after_upload_at(Path::new(SYS), port, board, restarted)
+    #[cfg(target_os = "linux")]
+    {
+        after_upload_at(Path::new(SYS), port, board, restarted)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Some(before) = &port.connection else { return Some(port.clone()) };
+        let place = |connection: &str| {
+            connection
+                .split_once(':')
+                .map(|(place, _)| place)
+                .filter(|place| !place.is_empty() && *place != "usb")
+                .map(str::to_owned)
+        };
+        let deadline = Instant::now() + RECONNECT;
+        loop {
+            let ports = sys::discover().map(|inventory| inventory.ports).unwrap_or_default();
+            let found = ports.into_iter().find(|now| {
+                if !restarted {
+                    return now == port;
+                }
+                let Some(before_place) = place(before) else { return false };
+                let same_type = (now.vendor, now.product) == (port.vendor, port.product);
+                now.connection.as_deref().and_then(place).as_deref() == Some(before_place.as_str())
+                    && !route::bootloader(board, now)
+                    && (same_type || route::sketch(board, now))
+            });
+            if found.is_some() || !restarted || Instant::now() >= deadline {
+                return found;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
+#[cfg(target_os = "linux")]
 fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Option<Port> {
     let Some(before) = &port.connection else { return Some(port.clone()) };
     let place = |connection: &str| connection.split_once(':').map(|(place, _)| place.to_owned());
@@ -167,15 +234,35 @@ fn after_upload_at(sys: &Path, port: &Port, board: Board, restarted: bool) -> Op
     }
 }
 
-/// How long a board has to stay connected after its restart.
-const STEADY: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
-
 /// The [attachment](super::attachment) of a board that restarts, once it stays connected at the same place as
 /// `before`.
 pub fn settled(port: &Port, before: &str) -> Option<String> {
-    settled_at(Path::new(SYS), port, before)
+    #[cfg(target_os = "linux")]
+    {
+        settled_at(Path::new(SYS), port, before)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        fn usb_port(place: &str) -> Option<&str> {
+            place.split_once(':').map(|(usb, _)| usb).filter(|usb| !usb.is_empty() && *usb != "usb")
+        }
+        let before_port = usb_port(before)?;
+        let deadline = Instant::now() + RECONNECT;
+        let (mut place, mut since) = (sys::attachment(port), Instant::now());
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+            let now = sys::attachment(port);
+            if now != place {
+                (place, since) = (now, Instant::now());
+            } else if place.is_some() && since.elapsed() >= STEADY {
+                return place.filter(|place| usb_port(place) == Some(before_port));
+            }
+        }
+        None
+    }
 }
 
+#[cfg(target_os = "linux")]
 fn settled_at(sys: &Path, port: &Port, before: &str) -> Option<String> {
     let usb_port = |place: &str| place.split_once(':').map(|(usb, _)| usb.to_owned());
     let deadline = Instant::now() + RECONNECT;
@@ -194,9 +281,24 @@ fn settled_at(sys: &Path, port: &Port, before: &str) -> Option<String> {
 
 #[derive(Clone)]
 pub(crate) enum Payload {
-    Avr { hex: Vec<u8>, flash: Vec<u8> },
-    Esp32 { chip: u16, boot: Vec<u8>, partitions: Vec<u8>, ota: Vec<u8>, app: Vec<u8> },
-    Esp8266 { image: Vec<u8> },
+    Avr {
+        hex: Vec<u8>,
+        flash: Vec<u8>,
+    },
+    Esp32 {
+        #[allow(dead_code, reason = "used on Linux uploads")]
+        chip: u16,
+        #[allow(dead_code, reason = "used on Linux uploads")]
+        boot: Vec<u8>,
+        #[allow(dead_code, reason = "used on Linux uploads")]
+        partitions: Vec<u8>,
+        #[allow(dead_code, reason = "used on Linux uploads")]
+        ota: Vec<u8>,
+        app: Vec<u8>,
+    },
+    Esp8266 {
+        image: Vec<u8>,
+    },
 }
 
 impl Payload {
@@ -212,10 +314,16 @@ impl Payload {
     fn prepare(&self, board: Board) -> Result<Value> {
         match self {
             Self::Avr { hex, flash } => firmware::prepare(board, hex, flash),
+            #[cfg(target_os = "linux")]
             Self::Esp32 { chip, boot, partitions, ota, app } => {
                 esp32::prepare_firmware(board, *chip, boot, partitions, ota, app)
             }
+            #[cfg(target_os = "linux")]
             Self::Esp8266 { image } => esp8266::prepare_firmware(board, image),
+            #[cfg(not(target_os = "linux"))]
+            Self::Esp32 { .. } | Self::Esp8266 { .. } => {
+                Err("Uploading to ESP boards needs Linux for now.".into())
+            }
         }
     }
 }
@@ -232,6 +340,7 @@ impl Firmware {
         Self { board, payload: Payload::Avr { hex, flash } }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn esp32(
         board: Board,
         chip: u16,
@@ -243,6 +352,7 @@ impl Firmware {
         Self { board, payload: Payload::Esp32 { chip, boot, partitions, ota, app } }
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn esp8266(board: Board, image: Vec<u8>) -> Self {
         Self { board, payload: Payload::Esp8266 { image } }
     }
@@ -254,14 +364,41 @@ impl Firmware {
     }
 
     pub fn review(&self, port: &Port) -> Result<Review> {
-        Review::prepare(Path::new(SYS), port, self.board, &self.payload)
+        check_available(self.board)?;
+        #[cfg(target_os = "linux")]
+        {
+            Review::prepare(Path::new(SYS), port, self.board, &self.payload)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let manifest = self.payload.prepare(self.board)?;
+            let route = route::find(self.board, &self.payload, port)?;
+            let device = Device::identify(port)?;
+            device.check()?;
+            Ok(Review { device, route, board: self.board, manifest })
+        }
     }
 
     pub fn begin(&self, grant: Grant) -> Result<Lease> {
+        check_available(self.board)?;
         if self.board != grant.review.board {
             return Err("Board changed after approval".into());
         }
-        grant.acquire(Path::new(SYS), self.payload.clone())
+        #[cfg(target_os = "linux")]
+        {
+            grant.acquire(Path::new(SYS), self.payload.clone())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let review = &grant.review;
+            if self.payload.prepare(review.board)? != review.manifest {
+                return Err("Firmware changed after approval. Review the new image.".into());
+            }
+            let lock = review.device.lock_usb()?;
+            let lease = Lease { grant, payload: self.payload.clone(), _lock: lock, followed: false };
+            lease.validate()?;
+            Ok(lease)
+        }
     }
 }
 
@@ -281,6 +418,7 @@ pub struct Review {
 }
 
 impl Review {
+    #[cfg(target_os = "linux")]
     fn prepare(sys: &Path, port: &Port, board: Board, payload: &Payload) -> Result<Self> {
         let manifest = payload.prepare(board)?;
         let route = route::find(board, payload, port)?;
@@ -343,6 +481,7 @@ pub struct Grant {
     wall: SystemTime,
 }
 
+#[cfg(target_os = "linux")]
 impl Grant {
     fn acquire(self, sys: &Path, payload: Payload) -> Result<Lease> {
         let review = &self.review;
@@ -354,25 +493,34 @@ impl Grant {
     }
 }
 
-/// Holds the per-USB-device advisory lock and the exact approved bytes.
+/// Holds the per-USB-device lock and the exact approved bytes.
 /// Dropping the lease releases the lock. No physical operations are exposed.
 #[must_use]
 pub struct Lease {
     grant: Grant,
     payload: Payload,
+    #[cfg(not(target_os = "linux"))]
+    _lock: UsbLock,
     /// The approval covers one reconnect.
     followed: bool,
 }
 
 impl Lease {
-    /// A failed check permanently invalidates the session.
+    #[cfg(target_os = "linux")]
     fn check(self, sys: &Path) -> Result<Self> {
         self.validate(sys)?;
         Ok(self)
     }
 
+    #[cfg(target_os = "linux")]
     fn validate(&self, sys: &Path) -> Result<()> {
         self.grant.review.device.check(sys)?;
+        self.fresh()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn validate(&self) -> Result<()> {
+        self.grant.review.device.check()?;
         self.fresh()
     }
 
@@ -387,6 +535,7 @@ impl Lease {
 
     /// Go on with the board after its restart: only the expected device, on the same USB port, within
     /// seconds, and once.
+    #[cfg(target_os = "linux")]
     fn follow(
         &mut self,
         sys: &Path,
@@ -404,7 +553,6 @@ impl Lease {
                 break device;
             }
             if Instant::now() >= deadline {
-                // A crashed sketch of a Leonardo or Micro ignores the request. An ESP32 chip was reset itself.
                 let advice = match self.grant.review.route {
                     Route::Caterina { .. } => " Upload again and press RESET on the board a second later.",
                     _ => "",
@@ -420,6 +568,38 @@ impl Lease {
         device.lock_usb()?;
         self.grant.review.device = device;
         self.validate(sys)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn follow(&mut self, check: impl Fn() -> Result<()>, expected: impl Fn(&Port) -> bool) -> Result<()> {
+        if std::mem::replace(&mut self.followed, true) {
+            return Err("The board disconnected again. Check its cable and choose its port again.".into());
+        }
+        let deadline = Instant::now() + RECONNECT;
+        let device = loop {
+            check()?;
+            self.fresh()?;
+            if let Some(device) = self.grant.review.device.successor(&expected)? {
+                break device;
+            }
+            if Instant::now() >= deadline {
+                let advice = match self.grant.review.route {
+                    Route::Caterina { .. } => " Upload again and press RESET on the board a second later.",
+                    _ => "",
+                };
+                return Err(format!(
+                    "The board did not come back on its USB port within {} seconds. Nothing was written.{advice}",
+                    RECONNECT.as_secs()
+                )
+                .into());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        if !self.grant.review.device.same_lock(&device) {
+            self._lock = device.lock_usb()?;
+        }
+        self.grant.review.device = device;
+        self.validate()
     }
 }
 
@@ -462,10 +642,15 @@ impl Upload {
     pub fn run(&self, root: &Path, lease: Lease, progress: impl FnMut(Progress)) -> Outcome {
         match lease.payload {
             Payload::Avr { .. } => avrdude::run(&self.control, root, lease, progress),
+            #[cfg(target_os = "linux")]
             Payload::Esp32 { .. } | Payload::Esp8266 { .. } => esptool::run(&self.control, root, lease, progress),
+            #[cfg(not(target_os = "linux"))]
+            Payload::Esp32 { .. } | Payload::Esp8266 { .. } => {
+                Outcome::NotStarted("Uploading to ESP boards needs Linux for now.".into())
+            }
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

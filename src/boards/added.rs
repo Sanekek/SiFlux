@@ -18,7 +18,6 @@ use std::{
 };
 
 use recipe::Recipe;
-#[cfg(target_os = "linux")]
 pub(crate) use recipe::ports;
 pub(crate) use recipe::upload_spec;
 

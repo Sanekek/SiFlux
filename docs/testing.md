@@ -53,7 +53,7 @@ Run the matching extra check when you touch one of these areas:
 | API keys (`assistant/keys/`) | `python3 tests/key_store.py` (Linux, needs GNOME Keyring). It uses a private keyring, never yours |
 | ESP32 simulator installer | `python3 tests/esp32_installer.py` |
 | `Cargo.lock` | `cargo fetch --locked`, then `python3 tools/licenses.py`. It updates the license texts |
-| Docs | `python3 tools/check_docs.py`. Checks links, heading anchors, code fences, `AGENTS.md` size budget, `Contents:` on large guides and oversized inline test modules. A test compares [`boards.md`](boards.md) with the profiles |
+| Docs | `python3 tools/check_docs.py`. Checks links, heading anchors, code fences, `AGENTS.md` budget, `Contents:` on large guides, the 1,200-line `.rs` limit and the 150-line inline/bare test limit. A test compares [`boards.md`](boards.md) with the profiles |
 
 `simulator.py` runs real compilers and simulators on a disposable copy of the
 installed tools, so it is always safe. `--part 1/3` runs a third of the tests; CI

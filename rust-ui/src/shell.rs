@@ -20,6 +20,7 @@ use crate::{
 };
 pub(crate) use access::app_icon;
 use chat::*;
+use eframe::egui::containers::menu::{MenuConfig, SubMenu};
 use eframe::egui::*;
 use embedded_lab::desktop::{Board, Family};
 use files::*;
@@ -72,10 +73,47 @@ pub(crate) fn item(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) -> b
     ui.painter().galley(r.right_center() + vec2(-12. - keys.size().x, middle(&keys)), keys, dim);
     if enabled && res.clicked() {
         ui.close();
+        Popup::close_all(ui.ctx());
         true
     } else {
         false
     }
+}
+
+fn submenu_style(style: &mut Style) {
+    style.spacing.menu_margin = Margin::ZERO;
+    style.visuals.clip_rect_margin = 0.;
+    style.visuals.window_fill = PANEL;
+    style.visuals.menu_corner_radius = (CORNER + 1).into();
+    style.visuals.window_stroke = Stroke::new(1_f32, rgb(0x454649));
+    style.visuals.popup_shadow =
+        epaint::Shadow { offset: [0, 6], blur: 16, spread: 0, color: Color32::from_black_alpha(0x80) };
+}
+
+pub(crate) fn submenu(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    if !ui.is_visible() {
+        add(ui);
+        return;
+    }
+    let label = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), Color32::PLACEHOLDER);
+    let need = 24. + label.size().x + 12. + 8.;
+    let width = if ui.is_sizing_pass() { need } else { ui.available_width().max(need) };
+    let (r, res) = ui.allocate_exact_size(vec2(width, ITEM), Sense::click());
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside).style(submenu_style);
+    let shown = ui
+        .scope(|ui| {
+            submenu_style(ui.style_mut());
+            SubMenu::new().config(config).show(ui, &res, |ui| edge_rows(ui, add))
+        })
+        .inner;
+    let selected = res.hovered() || res.has_focus() || shown.is_some();
+    if selected {
+        fill_row(ui, r, HOT);
+    }
+    let ink = if selected { INK } else { rgb(0xb4b7bc) };
+    let middle = |galley: &Galley| -galley.size().y / 2.;
+    ui.painter().galley(r.left_center() + vec2(12., middle(&label)), label, ink);
+    paint_fold(ui.painter(), r.right_center() + vec2(-14., 0.), false, if selected { INK } else { MUTED });
 }
 
 pub(crate) fn folder_icon(p: &Painter, center: Pos2, expanded: bool) {

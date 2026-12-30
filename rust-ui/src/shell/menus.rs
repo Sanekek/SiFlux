@@ -109,12 +109,54 @@ impl App {
         if item(ui, "Open…", &Shortcut::Open.label(ui.ctx()), idle) {
             self.open_menu()
         }
+        submenu(ui, "Examples", |ui| {
+            submenu(ui, "Basics", |ui| {
+                let rgb = Shortcut::NewRgb.label(ui.ctx());
+                for (label, kind, key) in [
+                    ("Blink example", "Blink", String::new()),
+                    ("RGB example", "RGB", rgb),
+                    ("Analog example", "Analog", String::new()),
+                    ("Mega light divider", "Light", String::new()),
+                ] {
+                    if item(ui, label, &key, idle) {
+                        self.new_project(kind)
+                    }
+                }
+            });
+            submenu(ui, "Displays", |ui| {
+                for (label, kind) in
+                    [("LED matrix example", "Matrix"), ("OLED example", "OLED"), ("LCD example", "LCD")]
+                {
+                    if item(ui, label, "", idle) {
+                        self.new_project(kind)
+                    }
+                }
+            });
+            submenu(ui, "GPIO", |ui| {
+                for &(kind, label) in crate::project::GPIO_EXAMPLES {
+                    if item(ui, label, "", idle) {
+                        self.new_project(kind)
+                    }
+                }
+            });
+            submenu(ui, "ESP32 Analog", |ui| {
+                for &(kind, label) in crate::project::ESP_ANALOG_EXAMPLES {
+                    if item(ui, label, "", idle) {
+                        self.new_project(kind)
+                    }
+                }
+            });
+        });
         separator(ui);
         if item(ui, "Save", &Shortcut::Save.label(ui.ctx()), true) {
             self.ask_save(false)
         }
         if item(ui, "Save as…", &Shortcut::SaveAs.label(ui.ctx()), true) {
             self.ask_save(true)
+        }
+        separator(ui);
+        if item(ui, "Preferences…", "", true) {
+            self.dialog = Some(Dialog::Preferences(Default::default()));
         }
         separator(ui);
         if item(ui, "Close tab", &Shortcut::CloseTab.label(ui.ctx()), source) {
@@ -167,31 +209,39 @@ impl App {
         }
         separator(ui);
         let active = !self.active.is_empty();
-        if item(ui, "Find in sketch", &Shortcut::Find.label(ui.ctx()), active) {
-            self.wiring = false;
-            self.editor.search.start(false);
-        }
-        if item(ui, "Replace…", &Shortcut::Replace.label(ui.ctx()), active) {
-            self.wiring = false;
-            self.editor.search.start_replacing();
-        }
-        for (label, key, back) in
-            [("Find next", Shortcut::NextMatch, false), ("Find previous", Shortcut::PreviousMatch, true)]
-        {
-            if item(ui, label, &key.label(ui.ctx()), source) {
-                self.editor.search.again = Some(back);
+        submenu(ui, "Find & Replace", |ui| {
+            if item(ui, "Find in sketch", &Shortcut::Find.label(ui.ctx()), active) {
+                self.wiring = false;
+                self.editor.search.start(false);
             }
-        }
-        if item(ui, "Go to line…", &Shortcut::GoToLine.label(ui.ctx()), active) {
-            self.wiring = false;
-            self.editor.search.start(true);
-        }
-        separator(ui);
-        for (label, shortcut) in CODE_KEYS {
-            if item(ui, label, &shortcut.label(ui.ctx()), source && crate::editor::syntax::is_code(&self.active)) {
-                self.editor.press_for(shortcut);
+            if item(ui, "Replace…", &Shortcut::Replace.label(ui.ctx()), active) {
+                self.wiring = false;
+                self.editor.search.start_replacing();
             }
-        }
+            for (label, key, back) in
+                [("Find next", Shortcut::NextMatch, false), ("Find previous", Shortcut::PreviousMatch, true)]
+            {
+                if item(ui, label, &key.label(ui.ctx()), source) {
+                    self.editor.search.again = Some(back);
+                }
+            }
+            if item(ui, "Go to line…", &Shortcut::GoToLine.label(ui.ctx()), active) {
+                self.wiring = false;
+                self.editor.search.start(true);
+            }
+        });
+        submenu(ui, "Code", |ui| {
+            for (label, shortcut) in CODE_KEYS {
+                if item(
+                    ui,
+                    label,
+                    &shortcut.label(ui.ctx()),
+                    source && crate::editor::syntax::is_code(&self.active),
+                ) {
+                    self.editor.press_for(shortcut);
+                }
+            }
+        });
         if !self.ai_disabled {
             separator(ui);
             if item(ui, "Last circuit diff", "", idle && self.last_wiring.is_some() && !self.agent.busy()) {
@@ -200,10 +250,6 @@ impl App {
             if item(ui, "Undo last AI change", "", self.can_undo_edit() && idle) {
                 self.undo_edit();
             }
-        }
-        separator(ui);
-        if item(ui, "Preferences…", "", true) {
-            self.dialog = Some(Dialog::Preferences(Default::default()));
         }
     }
     fn view_menu(&mut self, ui: &mut Ui, item: MenuItem) {
@@ -221,46 +267,54 @@ impl App {
                 self.open_view(view);
             }
         }
-        if item(ui, "Go to file…", &Shortcut::GoToFile.label(ui.ctx()), true) {
-            self.palette = Some(Palette::new(false));
-        }
-        if item(ui, "Find a command…", &Shortcut::FindCommand.label(ui.ctx()), true) {
-            self.palette = Some(Palette::new(true));
-        }
-        if item(ui, "Files", &Shortcut::Files.label(ui.ctx()), true) {
-            self.panes.files()
-        }
-        if item(ui, "Libraries", &Shortcut::Libraries.label(ui.ctx()), true) {
-            self.open_libraries(None);
-        }
-        if item(ui, "Next error", &Shortcut::NextError.label(ui.ctx()), true) {
-            self.next_problem(false)
-        }
-        for (name, key, back) in [("Go back", Shortcut::GoBack, true), ("Go forward", Shortcut::GoForward, false)]
-        {
-            if item(ui, name, &key.label(ui.ctx()), true) {
-                self.go_along(back)
+        separator(ui);
+        submenu(ui, "Panels", |ui| {
+            if item(ui, "Files", &Shortcut::Files.label(ui.ctx()), true) {
+                self.panes.files()
             }
-        }
-        for (name, key, back) in
-            [("Next tab", Shortcut::NextTab, false), ("Previous tab", Shortcut::PreviousTab, true)]
-        {
-            if item(ui, name, &key.label(ui.ctx()), !self.panes.tabs.is_empty()) {
-                self.cycle(back)
+            if item(ui, "Libraries", &Shortcut::Libraries.label(ui.ctx()), true) {
+                self.open_libraries(None);
             }
-        }
-        if item(ui, "Pin inspector", "", true) {
-            self.panes.layout.left = true;
-            self.panes.section = 1;
-        }
-        if item(ui, "Debugger", "", true) {
-            self.panes.layout.left = true;
-            self.panes.section = DEBUGGER;
-        }
-        if self.project.graph.is_some() && item(ui, "Parts", "", true) {
-            let r = self.attach();
-            self.report(r);
-        }
+            if item(ui, "Pin inspector", "", true) {
+                self.panes.layout.left = true;
+                self.panes.section = 1;
+            }
+            if item(ui, "Debugger", "", true) {
+                self.panes.layout.left = true;
+                self.panes.section = DEBUGGER;
+            }
+            if self.project.graph.is_some() && item(ui, "Parts", "", true) {
+                let r = self.attach();
+                self.report(r);
+            }
+        });
+        submenu(ui, "Navigation", |ui| {
+            if item(ui, "Go to file…", &Shortcut::GoToFile.label(ui.ctx()), true) {
+                self.palette = Some(Palette::new(false));
+            }
+            if item(ui, "Find a command…", &Shortcut::FindCommand.label(ui.ctx()), true) {
+                self.palette = Some(Palette::new(true));
+            }
+            separator(ui);
+            if item(ui, "Next error", &Shortcut::NextError.label(ui.ctx()), true) {
+                self.next_problem(false)
+            }
+            for (name, key, back) in
+                [("Go back", Shortcut::GoBack, true), ("Go forward", Shortcut::GoForward, false)]
+            {
+                if item(ui, name, &key.label(ui.ctx()), true) {
+                    self.go_along(back)
+                }
+            }
+            separator(ui);
+            for (name, key, back) in
+                [("Next tab", Shortcut::NextTab, false), ("Previous tab", Shortcut::PreviousTab, true)]
+            {
+                if item(ui, name, &key.label(ui.ctx()), !self.panes.tabs.is_empty()) {
+                    self.cycle(back)
+                }
+            }
+        });
     }
     fn project_menu(&mut self, ui: &mut Ui, item: MenuItem) {
         use embedded_lab::desktop::debug::Command as Step;
@@ -273,25 +327,17 @@ impl App {
             let r = self.attach();
             self.report(r);
         }
-        if item(ui, crate::libraries::FROM_CATALOG, "", idle) {
-            self.open_libraries(None);
-        }
-        for (label, zip) in [(crate::libraries::FROM_FOLDER, false), (crate::libraries::FROM_ZIP, true)] {
-            if item(ui, label, "", idle && !self.libraries.busy()) {
-                self.add_library(ui.ctx(), zip);
+        submenu(ui, "Libraries", |ui| {
+            if item(ui, crate::libraries::FROM_CATALOG, "", idle) {
+                self.open_libraries(None);
             }
-        }
-        separator(ui);
-        if item(ui, "Forget project trust", "", idle) {
-            match self.book.forget_trust(&self.project.name) {
-                Ok(()) => {
-                    self.own = false;
-                    self.vouch();
-                    self.notice = "Project trust cleared".into();
+            for (label, zip) in [(crate::libraries::FROM_FOLDER, false), (crate::libraries::FROM_ZIP, true)] {
+                if item(ui, label, "", idle && !self.libraries.busy()) {
+                    self.add_library(ui.ctx(), zip);
                 }
-                Err(e) => self.notice = e.to_string(),
             }
-        }
+        });
+        separator(ui);
         let simulates = embedded_lab::desktop::can_simulate(self.board().id);
         if item(ui, "Build", &Shortcut::Build.label(ui.ctx()), idle) {
             self.ask_build(ui.ctx(), false)
@@ -313,28 +359,40 @@ impl App {
             self.ask_build_live(ui.ctx())
         }
         separator(ui);
-        let live = self.monitor.sample.ready;
-        if live && self.monitor.contacts.paused {
-            if item(ui, "Resume", &Shortcut::Run.label(ui.ctx()), true) {
-                self.monitor.contacts.paused = false;
+        submenu(ui, "Debug", |ui| {
+            let live = self.monitor.sample.ready;
+            if live && self.monitor.contacts.paused {
+                if item(ui, "Resume", &Shortcut::Run.label(ui.ctx()), true) {
+                    self.monitor.contacts.paused = false;
+                }
+            } else if item(ui, "Pause", &Shortcut::Pause.label(ui.ctx()), live) {
+                self.monitor.contacts.paused = true;
             }
-        } else if item(ui, "Pause", &Shortcut::Pause.label(ui.ctx()), live) {
-            self.monitor.contacts.paused = true;
-        }
-        let stopped = self.debugger.is_stopped();
-        for (label, key, step) in [
-            ("Step over", Shortcut::StepOver, Step::Over),
-            ("Step into", Shortcut::StepInto, Step::Into),
-            ("Step out", Shortcut::StepOut, Step::Out),
-        ] {
-            if item(ui, label, &key.label(ui.ctx()), stopped || idle && step != Step::Out) {
-                if stopped { self.step(step) } else { self.ask_debug(ui.ctx(), Some(step)) }
+            let stopped = self.debugger.is_stopped();
+            for (label, key, step) in [
+                ("Step over", Shortcut::StepOver, Step::Over),
+                ("Step into", Shortcut::StepInto, Step::Into),
+                ("Step out", Shortcut::StepOut, Step::Out),
+            ] {
+                if item(ui, label, &key.label(ui.ctx()), stopped || idle && step != Step::Out) {
+                    if stopped { self.step(step) } else { self.ask_debug(ui.ctx(), Some(step)) }
+                }
             }
-        }
-        if item(ui, "Toggle breakpoint", &Shortcut::Breakpoint.label(ui.ctx()), source) {
-            self.toggle_breakpoint_here();
-        }
+            if item(ui, "Toggle breakpoint", &Shortcut::Breakpoint.label(ui.ctx()), source) {
+                self.toggle_breakpoint_here();
+            }
+        });
         separator(ui);
+        if item(ui, "Forget project trust", "", idle) {
+            match self.book.forget_trust(&self.project.name) {
+                Ok(()) => {
+                    self.own = false;
+                    self.vouch();
+                    self.notice = "Project trust cleared".into();
+                }
+                Err(e) => self.notice = e.to_string(),
+            }
+        }
         if self.project.is_free(&self.active) && item(ui, "Delete active file", "", source) {
             self.remove_file(&self.active.clone());
         }
@@ -347,9 +405,7 @@ impl App {
         if item(ui, "More boards…", "", true) {
             crate::more_boards::open(self, ui.ctx());
         }
-        if item(ui, "Run history…", "", idle) {
-            self.dialog = Some(Dialog::History(crate::run::history::History::load(ui.ctx(), None)));
-        }
+        separator(ui);
         if item(ui, "USB serial ports…", "", true) {
             self.dialog = Some(Dialog::Ports(crate::device::ports::Ports::load(ui.ctx())));
         }
@@ -367,29 +423,13 @@ impl App {
         if item(ui, "Serial plotter", "", true) {
             self.monitor.open_plotter();
         }
+        separator(ui);
         if item(ui, "Circuit values", "", self.canvas.has_circuit() && self.project.graph.is_some()) {
             self.monitor.tab = CIRCUIT;
             self.monitor.show = true;
         }
-        separator(ui);
-        let examples = [
-            ("Blink example", "Blink"),
-            ("RGB example", "RGB"),
-            ("Analog example", "Analog"),
-            ("Mega light divider", "Light"),
-            ("LED matrix example", "Matrix"),
-            ("OLED example", "OLED"),
-            ("LCD example", "LCD"),
-        ];
-        for (label, kind) in examples
-            .into_iter()
-            .chain(crate::project::GPIO_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
-            .chain(crate::project::ESP_ANALOG_EXAMPLES.iter().map(|&(kind, label)| (label, kind)))
-        {
-            let key = if kind == "RGB" { Shortcut::NewRgb.label(ui.ctx()) } else { String::new() };
-            if item(ui, label, &key, idle) {
-                self.new_project(kind)
-            }
+        if item(ui, "Run history…", "", idle) {
+            self.dialog = Some(Dialog::History(crate::run::history::History::load(ui.ctx(), None)));
         }
     }
     fn help_menu(&mut self, ui: &mut Ui, item: MenuItem) {

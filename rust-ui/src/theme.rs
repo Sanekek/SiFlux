@@ -231,7 +231,7 @@ pub fn choice<'a>(on: bool, label: impl IntoAtoms<'a>) -> Button<'a> {
 /// The row under the pointer in menus and lists.
 pub const HOT: Color32 = rgb(0x1c3555);
 /// The corners of popups inside their line. Highlights at an edge follow them.
-const CORNER: u8 = 3;
+pub(crate) const CORNER: u8 = 3;
 
 type Fills = Vec<(Rect, Color32)>;
 
@@ -239,6 +239,7 @@ type Fills = Vec<(Rect, Color32)>;
 pub fn edge_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let id = Id::new("edge-rows");
     let slot = ui.painter().add(Shape::Noop);
+    let outer = ui.data_mut(|d| d.remove_temp::<Fills>(id));
     ui.data_mut(|d| d.insert_temp(id, Fills::default()));
     let shown = ui.scope(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -247,6 +248,9 @@ pub fn edge_rows<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     });
     let whole = shown.response.rect;
     let fills = ui.data_mut(|d| d.remove_temp::<Fills>(id)).unwrap_or_default();
+    if let Some(outer) = outer {
+        ui.data_mut(|d| d.insert_temp(id, outer));
+    }
     let shapes = fills.into_iter().map(|(rect, color)| {
         let near = |a: f32, b: f32| (a - b).abs() < 1.;
         let corner = |x: bool, y: bool| if x && y { CORNER } else { 0 };

@@ -670,6 +670,9 @@ impl Monitor {
         ui.painter().rect_filled(border, 0., BORDER);
         let mut inner = pane(ui, area, "console");
         let ui = &mut inner;
+        let bar = Rect::from_min_size(area.min, vec2(area.width(), OUTPUT_BAR_HEIGHT));
+        ui.painter().rect_filled(bar, 0., HEADER);
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, SEP);
         let analyzer = self.analyzer.available();
         let problems = circuit.as_ref().and_then(|circuit| circuit.problems);
         let tabs: Vec<_> = [
@@ -685,7 +688,7 @@ impl Monitor {
             // The number of problems stands behind the name.
             let count = problems.filter(|_| id == CIRCUIT).map(|(count, _)| count.to_string().len());
             let letters = full.chars().count() + count.unwrap_or_default();
-            (id, full, short, 35.5 + 7.8 * letters as f32 + if count.is_some() { 10. } else { 0. })
+            (id, full, short, 26. + 7. * letters as f32 + if count.is_some() { 8. } else { 0. })
         })
         .collect();
         let full: f32 = tabs.iter().map(|(.., width)| width).sum();
@@ -706,9 +709,9 @@ impl Monitor {
             if id == CIRCUIT
                 && let Some((count, color)) = problems
             {
-                let at = pos2(area.left() + left + 80., area.top() + 20.5);
+                let at = pos2(area.left() + left + 66., area.top() + OUTPUT_BAR_HEIGHT / 2.);
                 let p = ui.painter().with_clip_rect(area.with_max_x(area.left() + left + width));
-                text(&p, at, Align2::LEFT_CENTER, &count.to_string(), 13., color);
+                text(&p, at, Align2::LEFT_CENTER, &count.to_string(), 11.5, color);
             }
             left += width;
         }
@@ -732,8 +735,11 @@ impl Monitor {
             || self.tab == ANALYZER && analyzer;
         let second_line = has_controls && area.width() - left < controls_need;
         if has_controls {
-            let (ctrl_left, top, h) =
-                if second_line { (8., area.top() + 39., 32.) } else { (left + 6., area.top(), 39.) };
+            let (ctrl_left, top, h) = if second_line {
+                (8., area.top() + OUTPUT_BAR_HEIGHT, OUTPUT_BAR_HEIGHT)
+            } else {
+                (left + 6., area.top(), OUTPUT_BAR_HEIGHT)
+            };
             if second_line {
                 let bar = Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + h));
                 ui.painter().rect_filled(bar, 0., rgb(0x18191b));
@@ -755,7 +761,8 @@ impl Monitor {
                 self.serial_controls(&mut pane(ui, controls, "serial-controls"));
             }
         }
-        let mut rect = Rect::from_min_max(r.min + vec2(0., if second_line { 73. } else { 41. }), r.max);
+        let bar_h = if second_line { OUTPUT_BAR_HEIGHT * 2. } else { OUTPUT_BAR_HEIGHT };
+        let mut rect = Rect::from_min_max(r.min + vec2(0., 2. + bar_h), r.max);
         if matches!(self.tab, 2 | PLOTTER) {
             let (above, line) = rect.split_top_bottom_at_y((rect.bottom() - COMPOSER).max(rect.top()));
             self.composer(&mut pane(ui, line, "composer"));

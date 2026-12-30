@@ -392,33 +392,28 @@ pub fn plus_button(ui: &Ui, center: Pos2, size: f32, id: Id, label: &str, hint: 
     paint_plus(p, square.center(), 11., color);
     res.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(hint)
 }
+pub(crate) const OUTPUT_BAR_HEIGHT: f32 = 32.;
+
 pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
-    let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, 39.));
-    let res = ui.interact(r, ui.id().with(label), Sense::click());
+    let r = Rect::from_min_size(ui.max_rect().min + vec2(x, 0.), vec2(width, OUTPUT_BAR_HEIGHT));
+    let res = ui.interact(r, ui.id().with(label), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter();
-    p.rect_filled(
-        r,
-        0.,
-        if on {
-            PAPER
-        } else if res.hovered() {
-            rgb(0x292a2d)
-        } else {
-            rgb(0x1c1d20)
-        },
-    );
-    p.vline(r.right() - 0.5, r.y_range(), SEP);
     if on {
-        p.rect_filled(Rect::from_min_size(r.min, vec2(width, 2.)), 0., rgb(0xd6d8db));
+        p.rect_filled(r, 0., PAPER);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(width, 2.)), 0., SIM);
+    } else if res.hovered() || res.has_focus() {
+        p.rect_filled(r.with_max_y(r.bottom() - 1.), 0., rgb(0x26282c));
     }
-    text(
-        p,
-        r.left_center() + vec2(17., 1.),
-        Align2::LEFT_CENTER,
-        label,
-        13.,
-        if on { Color32::WHITE } else { MUTED },
-    );
+    let divider = Stroke::new(1_f32, Color32::from_rgba_unmultiplied(0x38, 0x39, 0x3c, 90));
+    p.vline(r.right() - 0.5, r.y_range(), divider);
+    let color = if on {
+        INK
+    } else if res.hovered() || res.has_focus() {
+        rgb(0xd0d2d6)
+    } else {
+        DETAIL
+    };
+    text(p, r.left_center() + vec2(12., 0.5), Align2::LEFT_CENTER, label, 11.5, color);
     res
 }
 /// Paints a dialog title bar and returns its area for an icon and title.

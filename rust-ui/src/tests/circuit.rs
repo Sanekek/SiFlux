@@ -207,7 +207,7 @@ fn rows_and_the_drawing_point_at_each_other() {
     assert!(text.contains("Kingbright"), "{text}");
     // In another tab the drawing stays as it was.
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
-    click_below(&mut app, &ctx, "Build");
+    click_below(&mut app, &ctx, "Build output");
     let hidden = colors(&mut app);
     assert!(!has(&hidden, red) && !has(&hidden, amber), "{hidden:?}");
     // The same without the panel, where nobody would keep the marks up to date.

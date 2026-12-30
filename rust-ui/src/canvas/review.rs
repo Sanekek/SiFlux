@@ -384,7 +384,7 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
             Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE },
         ],
     );
-    for _ in 0..20 {
+    for _ in 0..45 {
         frame(&mut review, vec![]);
     }
     let camera = (review.zoom, review.pan);
@@ -397,7 +397,7 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
             Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(18., -12.), modifiers: Modifiers::NONE },
         ],
     );
-    for _ in 0..20 {
+    for _ in 0..45 {
         frame(&mut review, vec![]);
     }
     assert_eq!(review.zoom, camera.0);

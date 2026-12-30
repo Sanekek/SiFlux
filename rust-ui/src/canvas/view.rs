@@ -1,18 +1,57 @@
 //! Canvas viewport camera, hints, pin-plan formatting and signal-highlight queries.
 use super::*;
 
-/// Remaining pan and log-zoom motion that glides smoothly across frames.
+/// Camera motion: immediate 1:1 tracking for continuous touchpad/pinch input,
+/// and a short, crisp glide for discrete mouse-wheel notches.
 #[derive(Default)]
 pub(super) struct SmoothCamera {
     pan: Vec2,
     zoom: f32,
     anchor: Pos2,
+    direct_pan: Vec2,
+    direct_zoom: f32,
+    direct_anchor: Pos2,
 }
 
 impl SmoothCamera {
     pub(super) fn clear(&mut self) {
         self.pan = Vec2::ZERO;
         self.zoom = 0.;
+        self.direct_pan = Vec2::ZERO;
+        self.direct_zoom = 0.;
+    }
+
+    fn apply_zoom_at(
+        log_delta: f32,
+        anchor: Pos2,
+        bounds: Rect,
+        fit: f32,
+        zoom_range: &std::ops::RangeInclusive<f32>,
+        zoom: &mut f32,
+        pan: &mut Vec2,
+    ) -> bool {
+        let prev_z = (*zoom * fit).min(2.5);
+        let next_zoom = (*zoom * log_delta.exp()).clamp(*zoom_range.start(), *zoom_range.end());
+        let next_z = (next_zoom * fit).min(2.5);
+        if prev_z > 0. {
+            *pan += (anchor - bounds.center() - *pan) * (1. - next_z / prev_z);
+        }
+        let changed = (next_zoom - *zoom).abs() >= f32::EPSILON;
+        *zoom = next_zoom;
+        changed
+    }
+
+    fn queue_wheel_zoom(&mut self, dz: f32, pos: Pos2) {
+        if self.zoom != 0. && self.zoom.signum() != dz.signum() {
+            // Cancel leftover momentum immediately when reversing direction.
+            self.zoom = 0.;
+        } else if self.zoom != 0. && (pos - self.anchor).length_sq() > 24. * 24. {
+            // Finish the prior small glide at its own anchor so re-anchoring never slides sideways.
+            self.direct_zoom += std::mem::take(&mut self.zoom);
+            self.direct_anchor = self.anchor;
+        }
+        self.zoom += dz;
+        self.anchor = pos;
     }
 
     /// Reads wheel, touchpad and pinch events while hovering `pos`.
@@ -29,46 +68,65 @@ impl SmoothCamera {
                             continue;
                         }
                         moved = true;
-                        let is_zoom = modifiers.matches_any(zoom_mod);
-                        let is_horiz = modifiers.matches_any(horiz_mod);
+                        let is_zoom = modifiers.matches_any(zoom_mod)
+                            || modifiers.ctrl
+                            || i.modifiers.matches_any(zoom_mod)
+                            || i.modifiers.ctrl;
+                        let is_horiz = modifiers.matches_any(horiz_mod) || i.modifiers.matches_any(horiz_mod);
                         match unit {
                             MouseWheelUnit::Point => {
                                 if is_zoom {
-                                    // Ctrl/Cmd + two-finger scroll zooms proportionally.
-                                    self.zoom += (delta.x + delta.y) / 180.;
-                                    self.anchor = pos;
+                                    // Ctrl/Cmd + two-finger scroll zooms 1:1 immediately.
+                                    let amount = if delta.y != 0. { delta.y } else { delta.x };
+                                    self.zoom = 0.;
+                                    self.direct_zoom += amount / 180.;
+                                    self.direct_anchor = pos;
                                 } else {
-                                    // Two-finger touchpad scroll pans smoothly in 2D.
-                                    self.pan += delta;
+                                    // Two-finger touchpad scroll pans 1:1 immediately in 2D.
+                                    self.zoom = 0.;
+                                    self.pan = Vec2::ZERO;
+                                    self.direct_pan += delta;
                                 }
                             }
                             MouseWheelUnit::Line => {
                                 if is_horiz && !is_zoom {
-                                    self.pan.x += (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED;
+                                    let dx = (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED;
+                                    if self.pan.x * dx < 0. {
+                                        self.pan.x = 0.;
+                                    }
+                                    self.pan.x += dx;
                                 } else {
                                     if delta.y != 0. {
-                                        self.zoom += delta.y * 0.16;
-                                        self.anchor = pos;
+                                        self.queue_wheel_zoom(delta.y * 0.16, pos);
                                     }
                                     if delta.x != 0. {
-                                        self.pan.x += delta.x * crate::theme::LINE_SCROLL_SPEED;
+                                        let dx = delta.x * crate::theme::LINE_SCROLL_SPEED;
+                                        if self.pan.x * dx < 0. {
+                                            self.pan.x = 0.;
+                                        }
+                                        self.pan.x += dx;
                                     }
                                 }
                             }
                             MouseWheelUnit::Page => {
                                 if is_horiz && !is_zoom {
-                                    self.pan.x += (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED * 3.;
+                                    let dx = (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED * 3.;
+                                    if self.pan.x * dx < 0. {
+                                        self.pan.x = 0.;
+                                    }
+                                    self.pan.x += dx;
                                 } else if delta.y != 0. {
-                                    self.zoom += delta.y * 0.5;
-                                    self.anchor = pos;
+                                    self.queue_wheel_zoom(delta.y * 0.5, pos);
                                 }
                             }
                         }
                     }
                     Event::Zoom(factor) if factor > 0. && (factor - 1.).abs() > f32::EPSILON => {
                         moved = true;
-                        self.zoom += factor.ln();
-                        self.anchor = pos;
+                        // Native touchpad pinch zooms 1:1 immediately around the pointer.
+                        self.zoom = 0.;
+                        self.direct_zoom += factor.ln();
+                        self.direct_anchor = pos;
                     }
                     _ => {}
                 }
@@ -77,7 +135,7 @@ impl SmoothCamera {
         moved
     }
 
-    /// Advances smooth pan and zoom for this frame, keeping `anchor` fixed on screen.
+    /// Applies direct touchpad/pinch motion and advances smooth wheel glide.
     pub(super) fn advance(
         &mut self,
         ui: &Ui,
@@ -87,11 +145,18 @@ impl SmoothCamera {
         zoom: &mut f32,
         pan: &mut Vec2,
     ) {
+        if self.direct_pan != Vec2::ZERO {
+            *pan += std::mem::take(&mut self.direct_pan);
+        }
+        if self.direct_zoom != 0. {
+            let dz = std::mem::take(&mut self.direct_zoom);
+            Self::apply_zoom_at(dz, self.direct_anchor, bounds, fit, &zoom_range, zoom, pan);
+        }
         if self.pan == Vec2::ZERO && self.zoom == 0. {
             return;
         }
-        let dt = ui.input(|i| i.stable_dt).clamp(1. / 240., 0.1);
-        let t = eframe::egui::emath::exponential_smooth_factor(0.95, 0.08, dt);
+        let dt = ui.input(|i| i.stable_dt).clamp(0., 0.05);
+        let t = eframe::egui::emath::exponential_smooth_factor(0.90, 0.055, dt);
         if self.pan != Vec2::ZERO {
             let step = if self.pan.length_sq() < 0.25 * 0.25 {
                 std::mem::take(&mut self.pan)
@@ -110,16 +175,9 @@ impl SmoothCamera {
                 self.zoom -= s;
                 s
             };
-            let prev_z = (*zoom * fit).min(2.5);
-            let next_zoom = (*zoom * step.exp()).clamp(*zoom_range.start(), *zoom_range.end());
-            let next_z = (next_zoom * fit).min(2.5);
-            if prev_z > 0. {
-                *pan += (self.anchor - bounds.center() - *pan) * (1. - next_z / prev_z);
-            }
-            if (next_zoom - *zoom).abs() < f32::EPSILON {
+            if !Self::apply_zoom_at(step, self.anchor, bounds, fit, &zoom_range, zoom, pan) {
                 self.zoom = 0.;
             }
-            *zoom = next_zoom;
         }
         if self.pan != Vec2::ZERO || self.zoom != 0. {
             ui.ctx().request_repaint();
@@ -340,7 +398,8 @@ impl Canvas {
         {
             self.live.auto_fit = false;
         }
-        self.camera.advance(ui, bounds, fit, 0.02..=(2.5 / fit), &mut self.zoom, &mut self.pan);
+        let min_zoom = 0.25_f32.min(self.zoom);
+        self.camera.advance(ui, bounds, fit, min_zoom..=(2.5 / fit), &mut self.zoom, &mut self.pan);
         let mut z = (self.zoom * fit).min(2.5);
         if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {
             let area = self

@@ -350,7 +350,7 @@ fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
     let pointer = pos2(300., 200.);
     step(&mut canvas, vec![Event::PointerMoved(pointer)]);
 
-    // 1. Two-finger touchpad scroll pans smoothly in 2D without changing zoom.
+    // 1. Two-finger touchpad scroll pans 1:1 immediately in 2D without changing zoom.
     step(
         &mut canvas,
         vec![Event::MouseWheel {
@@ -359,16 +359,10 @@ fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
             modifiers: Modifiers::NONE,
         }],
     );
-    let after_one = canvas.pan;
-    assert_eq!(canvas.zoom, 1.);
-    assert!(after_one.x > 0. && after_one.x < 40., "glides smoothly: {after_one:?}");
-    for _ in 0..25 {
-        step(&mut canvas, vec![]);
-    }
-    assert!((canvas.pan - vec2(40., -30.)).length() < 0.5, "{:?}", canvas.pan);
+    assert!((canvas.pan - vec2(40., -30.)).length() < 0.01, "{:?}", canvas.pan);
     assert_eq!(canvas.zoom, 1.);
 
-    // 2. Small Ctrl+touchpad scroll zooms proportionally (no runaway jump).
+    // 2. Small Ctrl+touchpad scroll zooms 1:1 proportionally (no runaway jump).
     let before_zoom = canvas.zoom;
     step(
         &mut canvas,
@@ -378,31 +372,44 @@ fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
             modifiers: Modifiers::COMMAND,
         }],
     );
-    for _ in 0..25 {
-        step(&mut canvas, vec![]);
-    }
     let ratio = canvas.zoom / before_zoom;
     assert!(ratio > 1.005 && ratio < 1.02, "small touchpad delta stays gentle: {ratio}");
 
-    // 3. Pinch gesture zooms smoothly around the pointer.
+    // 3. Pinch gesture zooms 1:1 immediately around the pointer.
     let before_pinch = canvas.zoom;
     step(&mut canvas, vec![Event::Zoom(1.25)]);
-    assert!(canvas.zoom > before_pinch && canvas.zoom < before_pinch * 1.25, "pinch glides smoothly");
-    for _ in 0..25 {
-        step(&mut canvas, vec![]);
-    }
-    assert!((canvas.zoom / before_pinch - 1.25).abs() < 0.01, "pinch settles: {}", canvas.zoom / before_pinch);
+    assert!(
+        (canvas.zoom / before_pinch - 1.25).abs() < 0.001,
+        "pinch is immediate: {}",
+        canvas.zoom / before_pinch
+    );
 
-    // 4. Mouse wheel zooms smoothly; Shift+wheel pans horizontally.
+    // 4. Mouse wheel zooms smoothly and snappily; reversing cancels leftover glide.
     let before_wheel = canvas.zoom;
     step(
         &mut canvas,
         vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE }],
     );
-    for _ in 0..25 {
+    assert!(canvas.zoom > before_wheel && canvas.zoom < before_wheel * 1.17, "wheel glides smoothly");
+    for _ in 0..20 {
         step(&mut canvas, vec![]);
     }
     assert!(canvas.zoom > before_wheel * 1.15 && canvas.zoom < before_wheel * 1.20);
+
+    // Reversing wheel direction mid-glide moves in the new direction immediately.
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 2.), modifiers: Modifiers::NONE }],
+    );
+    let peak = canvas.zoom;
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., -1.), modifiers: Modifiers::NONE }],
+    );
+    assert!(canvas.zoom < peak, "reversing wheel cancels prior momentum");
+    for _ in 0..20 {
+        step(&mut canvas, vec![]);
+    }
 
     let before_shift = canvas.pan;
     let zoom_before_shift = canvas.zoom;
@@ -410,16 +417,20 @@ fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
         &mut canvas,
         vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::SHIFT }],
     );
-    for _ in 0..25 {
+    for _ in 0..20 {
         step(&mut canvas, vec![]);
     }
     assert_eq!(canvas.zoom, zoom_before_shift);
     assert!((canvas.pan.x - before_shift.x - crate::theme::LINE_SCROLL_SPEED).abs() < 0.5);
+
+    // 5. Zooming out stops at a usable minimum instead of shrinking to a speck.
+    step(&mut canvas, vec![Event::Zoom(0.01)]);
+    assert!((canvas.zoom - 0.25).abs() < 1e-5, "min zoom clamp: {}", canvas.zoom);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_touchpad_scroll_boost_skips_zoom_and_mouse_wheel() {
+fn linux_touchpad_scroll_boost_scales_point_and_skips_mouse_wheel() {
     let mut events = vec![
         Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(10., -20.), modifiers: Modifiers::NONE },
         Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 10.), modifiers: Modifiers::COMMAND },
@@ -429,9 +440,19 @@ fn linux_touchpad_scroll_boost_skips_zoom_and_mouse_wheel() {
     assert_eq!(
         events,
         vec![
-            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(15., -30.), modifiers: Modifiers::NONE },
-            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 10.), modifiers: Modifiers::COMMAND },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(40., -80.), modifiers: Modifiers::NONE },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 40.), modifiers: Modifiers::COMMAND },
             Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE },
         ]
     );
+}
+
+#[test]
+fn zoom_font_quantizes_to_coarse_steps() {
+    assert_eq!(zoom_font(12.3), 12.);
+    assert_eq!(zoom_font(12.9), 12.5);
+    assert_eq!(zoom_font(15.7), 15.5);
+    assert_eq!(zoom_font(16.1), 16.);
+    assert_eq!(zoom_font(43.9), 43.);
+    assert_eq!(zoom_font(44.1), 44.);
 }

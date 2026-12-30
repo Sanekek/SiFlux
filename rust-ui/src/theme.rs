@@ -432,7 +432,7 @@ pub fn dialog_footer<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Logical pixels per mouse-wheel line notch across scrollable panes.
-pub const LINE_SCROLL_SPEED: f32 = 96.;
+pub const LINE_SCROLL_SPEED: f32 = 72.;
 /// Zoom speed for Ctrl/Cmd+scroll, keeping one wheel notch at one step.
 pub const SCROLL_ZOOM_SPEED: f32 = 0.2 / LINE_SCROLL_SPEED;
 
@@ -475,7 +475,7 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
         ));
         if res.clicked() {
             scroll.state.offset[axis] =
-                (scroll.state.offset[axis] + sign as f32 * 60.).clamp(0., content - visible);
+                (scroll.state.offset[axis] + sign as f32 * 54.).clamp(0., content - visible);
             scroll.state.store(ui.ctx(), scroll.id);
             ui.ctx().request_repaint();
         }

@@ -189,6 +189,15 @@ pub struct Canvas {
 fn view_fit(bounds: Rect) -> f32 {
     (bounds.width() / 800.).min(bounds.height() / 410.).clamp(0.01, 2.5)
 }
+/// Quantizes zoom-scaled font sizes to half-pixel steps so smooth zooming stays
+/// visually fluid while keeping the font atlas bounded (preventing atlas resets).
+pub(super) fn zoom_font(size: f32) -> f32 {
+    if size <= 1. {
+        return size;
+    }
+    let step = if size < 36. { 0.5 } else { 1. };
+    (size / step).floor().max(1.) * step
+}
 fn family(info: &Value) -> Option<Family> {
     embedded_lab::desktop::wiring_family(info["graph"]["parts"]["uno"].as_str()?)
 }

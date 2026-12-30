@@ -114,7 +114,7 @@ impl Mark {
 
     pub fn draw_name(&self, p: &Painter, view: View, color: Color32) {
         if let Some(at) = self.name {
-            text(p, view.point(at), Align2::CENTER_CENTER, self.rail, TEXT * view.z, color);
+            text(p, view.point(at), Align2::CENTER_CENTER, self.rail, super::zoom_font(TEXT * view.z), color);
         }
     }
 }

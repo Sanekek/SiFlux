@@ -81,26 +81,6 @@ downloads SiFlux's patched Espressif QEMU 9.2.2-20261109 simulator and ESP32
 ROMs from GitHub (9 MB on Linux and macOS, 13 MB on Windows; about 80 MB on
 disk) into `esp-sim` in the tool folder.
 
-Building the simulator from source (for custom builds) needs Linux x86-64 and
-Python 3.12 or newer:
-
-1. Put these files in one folder:
-
-| File name | Source |
-| --- | --- |
-| `qemu.tar.gz` | [Espressif QEMU 9.2.2-20261109](https://codeload.github.com/espressif/qemu/tar.gz/refs/tags/esp-develop-9.2.2-20261109) |
-| `dtc.tar.gz` | [dtc b6910bec](https://codeload.github.com/qemu/dtc/tar.gz/b6910bec11614980a21e46fbccc35934b671bd81) |
-| `keycodemapdb.tar.gz` | [keycodemapdb f5772a62](https://codeload.github.com/qemu/keycodemapdb/tar.gz/f5772a62ec52591ff6870b7e8ef32482371f22c6) |
-| `berkeley-softfloat-3.tar.gz` | [SoftFloat b64af41c](https://codeload.github.com/qemu/berkeley-softfloat-3/tar.gz/b64af41c3276f97f0e181920400ee056b9c88037) |
-| `berkeley-testfloat-3.tar.gz` | [TestFloat e7af9751](https://codeload.github.com/qemu/berkeley-testfloat-3/tar.gz/e7af9751d9f9fd3b47911f51a5cfd08af256a9ab) |
-| `esp-rom-elfs-20241011.tar.gz` | [ROM ELF files](https://github.com/espressif/esp-rom-elfs/releases/download/20241011/esp-rom-elfs-20241011.tar.gz), for S2 and circuits |
-
-2. Run `python3 tools/esp32_qemu.py /absolute/folder --panel` to build and install
-   the simulator for all ESP32 profiles.
-
-Building QEMU needs GCC, Make, patch, Ninja, pkg-config, Python with venv and
-pip, and the glib, libgcrypt, pixman and zlib development files.
-
 ## ESP8266 tools
 
 Choose **ESP8266 boards**, then **Install for ESP8266**. This downloads Arduino-ESP8266

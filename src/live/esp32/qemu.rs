@@ -165,8 +165,7 @@ fn files(machine: &str) -> &'static [&'static str] {
 }
 
 fn panel_dir(root: &Path) -> PathBuf {
-    let installed = root.join(SIM_FOLDER);
-    if installed.join("ready.json").is_file() { installed } else { root.join(format!("esp-panel-{}", sha(PANEL))) }
+    root.join(SIM_FOLDER)
 }
 
 /// True when the interactive ESP32 simulator is installed in [`SIM_FOLDER`] and verified for all chips.

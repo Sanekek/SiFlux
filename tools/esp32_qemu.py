@@ -1,17 +1,8 @@
-"""Build the private ESP32 GPIO simulators from cached, pinned sources."""
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
+"""Pinned source metadata and patching helpers for the ESP32 QEMU simulator."""
 from hashlib import file_digest, sha256
-import json
-import os
 from pathlib import Path
-import platform
 import shutil
 import struct
-import subprocess
-import sys
 import tarfile
 import tempfile
 
@@ -114,108 +105,3 @@ def prepare_panel(src):
     end = text.index("\n}", start)
     unit.write_text(text[:start] + '    panel_init(errp);' + text[end:])
     shutil.copyfile(PANEL, unit.with_name(PANEL.name))
-
-
-def build(cache, src, out, s2=False, panel=False):
-    for name, digest in ARCHIVES.items():
-        target = src if name == "qemu" else src / "subprojects" / name
-        unpack(cache, src.parent, target.relative_to(src.parent), name + ".tar.gz", digest)
-    sub = src / "subprojects"
-    for name in ARCHIVES:
-        if name.startswith("berkeley-"):
-            shutil.copytree(sub / "packagefiles" / name, sub / name, dirs_exist_ok=True)
-    if s2 or panel:
-        prepare_s2(cache, src)
-    out.mkdir()
-    env = dict(PATH="/usr/bin:/bin", HOME=str(out), LC_ALL="C.UTF-8", PIP_NO_INDEX="1")
-    subprocess.run(["patch", "--batch", "-p1", "-i", PATCH], cwd=src, env=env, check=True)
-    if panel:
-        prepare_panel(src)
-    subprocess.run([src / "configure", "--target-list=xtensa-softmmu,riscv32-softmmu",
-                    "--disable-download", "--disable-docs", "--disable-werror", "--disable-debug-info",
-                    "--without-default-features", "--enable-gcrypt", "--enable-tcg", "--enable-fdt=internal",
-                    "--enable-pixman", "--disable-tools", "--disable-guest-agent", "--disable-user",
-                    "--disable-strip", "--extra-cflags=-O1 -Wno-error=discarded-qualifiers"],
-                   cwd=out, env=env, check=True)
-    programs = PROGRAMS[:1] if s2 else PROGRAMS
-    subprocess.run(["ninja", "-j6", *programs], cwd=out, env=env, check=True)
-
-
-def install(root, src, out, s2=False, panel=False):
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        stage = Path(tmp) / ("esp-qemu-s2" if s2 else "esp-qemu")
-        if panel:
-            digest = sha256((src / "hw/gpio" / PANEL.name).read_bytes()).hexdigest()
-            stage = Path(tmp) / ("esp-panel-" + digest)
-        stage.mkdir()
-        hashes = {"patch": sha256(PATCH.read_bytes()).hexdigest(), "sources": ARCHIVES}
-        if panel:
-            hashes["panel"] = digest
-        if s2 or panel:
-            hashes["s2_machine"] = sha256((src / "hw/xtensa" / S2_MACHINE.name).read_bytes()).hexdigest()
-            hashes["rom_archive"] = S2_ARCHIVE
-        files = [PROGRAMS[0], S2_ROM] if s2 else PROGRAMS + ROMS
-        for name in files + ([S2_ROM] if panel else []):
-            path = stage / name
-            shutil.copyfile((out if name in PROGRAMS else src / "pc-bios") / name, path)
-            path.chmod(0o500 if name in PROGRAMS else 0o400)
-            hashes[name] = sha256(path.read_bytes()).hexdigest()
-        (stage / "ready.json").write_text(json.dumps(hashes))
-        fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if os.path.lexists(root / stage.name):
-                raise ValueError("ESP observer already installed")
-            stage.rename(root / stage.name)
-        finally:
-            os.close(fd)
-
-
-def add_c6(root, src):
-    """Extend the original observer without replacing any ROM or executable."""
-    directory = root / "esp-qemu"
-    ready = directory / "ready.json"
-    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if ready.resolve() != ready or not ready.is_file() or ready.stat().st_size > 4096:
-            raise ValueError("Expected the original ESP observer")
-        pins = json.loads(ready.read_bytes())
-        if pins.get("patch") != sha256(PATCH.read_bytes()).hexdigest() or pins.get("sources") != ARCHIVES:
-            raise ValueError("ESP observer version mismatch")
-        if C6_ROM in pins:
-            raise ValueError("C6 already installed")
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            rom = Path(tmp) / C6_ROM
-            shutil.copyfile(src / "pc-bios" / C6_ROM, rom)
-            rom.chmod(0o400)
-            pins[C6_ROM] = sha256(rom.read_bytes()).hexdigest()
-            manifest = Path(tmp) / "ready.json"
-            manifest.write_text(json.dumps(pins))
-            os.link(rom, directory / C6_ROM)
-            manifest.replace(ready)
-    finally:
-        os.close(fd)
-
-
-if __name__ == "__main__":
-    panel = sys.argv[2:] == ["--panel"]
-    s2 = sys.argv[2:] == ["--s2"]
-    upgrade = sys.argv[2:] == ["--add-c6"]
-    if sys.platform != "linux" or platform.machine() != "x86_64" or (len(sys.argv) != 2 and not (upgrade or s2 or panel)):
-        sys.exit("Linux x86-64: python3 tools/esp32_qemu.py /absolute/cache [--add-c6 | --s2 | --panel]")
-    os.umask(0o077)
-    default = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share") / "SiFlux/Uno"
-    root = Path(os.getenv("SIFLUX_TOOLS", default))
-    if (root.resolve() != root or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077
-            or not (root / "esp32/archives.json").is_file()):
-        sys.exit("Install the ESP32 compiler in Tools → Compiler setup first")
-    with tempfile.TemporaryDirectory() as tmp:
-        src, out = Path(tmp) / "src", Path(tmp) / "out"
-        cache = Path(sys.argv[1])
-        if upgrade:
-            unpack(cache, src.parent, src.name, "qemu.tar.gz", ARCHIVES["qemu"])
-            add_c6(root, src)
-        else:
-            build(cache, src, out, s2, panel)
-            install(root, src, out, s2, panel)

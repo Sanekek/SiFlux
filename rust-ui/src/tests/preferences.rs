@@ -29,7 +29,6 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     app.monitor.show = false;
     app.monitor.tab = 2;
     app.monitor.baud = 115200;
-    app.monitor.zoom = true;
     app.agent.choose_model(2);
     app.agent.effort = Some("high");
     (app.agent.auto.on, app.agent.auto.limit) = (false, Some(9));
@@ -55,7 +54,7 @@ fn preferences_restore_hidden_resized_panels_and_agent_on_exit() {
     let mut app = fixture.app();
     check_sizes(&app.panes.layout);
     assert!(!app.panes.layout.left && !app.panes.layout.right && !app.monitor.show);
-    assert!(app.panes.layout.collapsed && app.monitor.zoom);
+    assert!(app.panes.layout.collapsed);
     assert_eq!((app.panes.section, app.monitor.tab, app.monitor.baud), (1, 2, 115200));
     assert_eq!((app.agent.model, app.agent.effort), (2, Some("high")));
     assert!(!app.agent.auto.on && app.agent.auto.limit == Some(9) && app.agent.messages.is_empty());

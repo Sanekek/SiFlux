@@ -278,11 +278,6 @@ impl Monitor {
         };
         let stream = source.unwrap_or(&self.uart);
         let omitted = stream.0.saturating_sub(stream.1.len() as u64);
-        let omitted = if source.is_some() {
-            omitted
-        } else {
-            omitted + self.result["measurement"]["uart_omitted"].as_u64().unwrap_or(0)
-        };
         let total = omitted + stream.1.len() as u64;
         let physical_status =
             self.physical.as_ref().map(|p| (p.status_label(), p.location.clone(), p.rx_burst, p.tx_error.clone()));
@@ -430,9 +425,6 @@ impl Monitor {
 
     pub(super) fn serial(&mut self, ui: &mut Ui, wiring: bool) {
         let physical = self.physical.as_ref().map(|p| (p.is_active(), p.allow_tx, p.tx_pending));
-        if physical.is_none() && self.result["measurement"]["uart_port"] == "Serial1" {
-            ui.label("Serial1 (UART1) output · USB Serial is unavailable.");
-        }
         let live_worker =
             physical.is_none() && self.worker.as_ref().is_some_and(|w| w.interactive && !w.handle.is_finished());
         let status = live_worker.then(|| {

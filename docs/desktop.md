@@ -62,7 +62,7 @@ Keys that belong to typing or the clipboard, such as Enter or Ctrl+C, stay as th
 | --- | --- |
 | Ctrl+N, Ctrl+Alt+N, Ctrl+Shift+N | New sketch, circuit, RGB example |
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
-| Ctrl+B, F5, Shift+F5 | Build, run live, run a fixed check |
+| Ctrl+B, F5 | Build, run live |
 | Ctrl+U | Upload review. For an added board without uploads: build and save the program |
 | Ctrl+P, Ctrl+Shift+P | Go to a file, find a command. A few letters are enough: `mdr` finds `motor_driver.cpp` |
 | Alt+1, Alt+2, Alt+3 (Cmd on macOS) | Show code, wiring, both |
@@ -321,8 +321,7 @@ can see what it changed.
 The scale grows when a value needs it but never shrinks by itself, so a height
 keeps its meaning. Simulated AVR boards give each line its exact simulated time.
 For USB and ESP32 the time is when the line arrived, usually within 20 ms. The
-plot keeps 8 curves, the last 200,000 samples and 10,000 messages. A Shift+F5
-check has no line times, so it is not drawn.
+plot keeps 8 curves, the last 200,000 samples and 10,000 messages.
 
 ## Limits
 

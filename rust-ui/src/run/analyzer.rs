@@ -6,7 +6,6 @@ use embedded_lab::desktop::{
     Sample,
     capture::{Capture, Channel, Point, Signal},
 };
-use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     ops::Range,
@@ -150,17 +149,13 @@ pub(crate) struct Analyzer {
     pub export: Option<Export>,
     /// An error ended the run.
     pub failed: bool,
-    /// A finished check instead of a run.
-    replay: bool,
-    /// The check recorded more than this.
-    partial: bool,
 }
 
 impl Analyzer {
     /// Forget the signals, but not how the person looks at them.
     pub(super) fn restart(&mut self) {
         let choice = std::mem::take(&mut self.choice);
-        *self = Self { choice, view: self.view.restart(self.replay), ..Self::default() };
+        *self = Self { choice, view: self.view.restart(), ..Self::default() };
     }
 
     pub fn available(&self) -> bool {
@@ -168,7 +163,7 @@ impl Analyzer {
     }
 
     pub fn contains(&self, pin: &str) -> bool {
-        !self.replay && self.tracks.iter().any(|track| track.channel.pin == pin)
+        self.tracks.iter().any(|track| track.channel.pin == pin)
     }
 
     /// Show this pin, even if it never changed.
@@ -266,55 +261,6 @@ impl Analyzer {
                 return;
             }
         }
-    }
-
-    /// Load the trace of a check that did not record a capture.
-    pub fn measurement(&mut self, m: &Value) {
-        let (Some(hz), Some(events)) = (m["clock_hz"].as_u64().filter(|&n| n > 0), m["events"].as_array()) else {
-            return;
-        };
-        if !self.tracks.is_empty() {
-            return;
-        }
-        let pin = if m["pin"] == "GPIO13" { "GPIO13" } else { "D13" };
-        let mut points: Vec<Point> = vec![];
-        for e in events {
-            let (Some(tick), Some(high), Some(output)) =
-                (e["cycle"].as_u64(), e["high"].as_bool(), e["output"].as_bool())
-            else {
-                return;
-            };
-            if tick == u64::MAX || points.last().is_some_and(|p| p.tick >= tick) {
-                return;
-            }
-            let sample = Sample {
-                ready: true,
-                levels: u128::from(high) << 13,
-                outputs: u128::from(output) << 13,
-                adc_mv: None,
-            };
-            points.push(Point { tick, gap: false, sample });
-        }
-        self.partial = m["truncated"] == true || m["omitted"].as_u64() != Some(0);
-        if !self.partial
-            && let Some(end) = m["end_exclusive"].as_u64()
-            && let Some(&last) = points.last()
-            && end > last.tick + 1
-        {
-            points.push(Point { tick: end - 1, ..last });
-        }
-        if self.identity.is_empty() {
-            self.identity = fingerprint(m.to_string().as_bytes());
-        }
-        self.replay = true;
-        self.view.fit();
-        self.append(Capture {
-            backend: m["backend"].as_str().unwrap_or("Recorded trace").into(),
-            hz,
-            channels: vec![Channel { pin: pin.into(), part: String::new(), signal: Signal::Output(13) }],
-            points,
-            ..Default::default()
-        });
     }
 }
 

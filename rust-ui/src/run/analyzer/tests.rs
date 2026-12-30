@@ -39,23 +39,6 @@ fn pulse(value: Option<u16>, from: Option<u64>, to: Option<u64>, period: Option<
 }
 
 #[test]
-fn a_check_keeps_the_clock_of_the_board_at_every_playback_speed() {
-    for slow in [false, true] {
-        let mut monitor = Monitor::default();
-        monitor.replay(slow).unwrap();
-        let a = &monitor.analyzer;
-        assert!(a.replay && a.available() && !a.partial && !a.contains("D13"));
-        assert_eq!(a.shown(), [0]);
-        let period = a.hz / if slow { 1 } else { 2 };
-        let pulse = a.tracks[0].pulse(3);
-        let close = |ticks: u64, expected: u64| ticks.abs_diff(expected) < expected / 100;
-        assert!(close(pulse.period.unwrap(), period), "{pulse:?}");
-        assert!(close(pulse.to.unwrap() - pulse.from.unwrap(), period / 2), "{pulse:?}");
-        assert!(a.export_job(Export::Csv)().unwrap().contains("| recorded check |"));
-    }
-}
-
-#[test]
 fn signals_keep_their_changes_across_batches_and_know_what_is_missing() {
     let mut data = fixture();
     let tail = data.points.split_off(2);

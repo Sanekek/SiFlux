@@ -38,7 +38,7 @@ fn a_new_run_keeps_the_message_but_not_what_was_sent() {
     let mut monitor = Monitor::initial(false);
     monitor.composer.message = "speed 5".into();
     monitor.serial.sent(0, b"speed 4");
-    monitor.replay(true).unwrap();
+    monitor.reset_run();
     monitor.tab = 2;
     assert_eq!(monitor.composer.message, "speed 5");
     assert!(!monitor.serial.output(b"a:1\n", 0, 9600).text.contains("speed"));
@@ -49,7 +49,6 @@ fn toolbar_fits_minimum_window() {
     let ctx = Context::default();
     crate::theme::setup(&ctx);
     let mut monitor = Monitor::preview_serial("test".into());
-    monitor.result = json!({"measurement": {}});
     monitor.serial.query = "test".into();
     let input =
         RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 197.))), ..Default::default() };

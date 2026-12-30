@@ -81,8 +81,8 @@ downloads SiFlux's patched Espressif QEMU 9.2.2-20261109 simulator and ESP32
 ROMs from GitHub (9 MB on Linux and macOS, 13 MB on Windows; about 80 MB on
 disk) into `esp-sim` in the tool folder.
 
-Building the simulator from source (for the fixed CLI GPIO13 check or custom
-builds) needs Linux x86-64 and Python 3.12 or newer:
+Building the simulator from source (for custom builds) needs Linux x86-64 and
+Python 3.12 or newer:
 
 1. Put these files in one folder:
 
@@ -95,14 +95,8 @@ builds) needs Linux x86-64 and Python 3.12 or newer:
 | `berkeley-testfloat-3.tar.gz` | [TestFloat e7af9751](https://codeload.github.com/qemu/berkeley-testfloat-3/tar.gz/e7af9751d9f9fd3b47911f51a5cfd08af256a9ab) |
 | `esp-rom-elfs-20241011.tar.gz` | [ROM ELF files](https://github.com/espressif/esp-rom-elfs/releases/download/20241011/esp-rom-elfs-20241011.tar.gz), for S2 and circuits |
 
-2. Run what you need:
-
-| Command | Installs |
-| --- | --- |
-| `python3 tools/esp32_qemu.py /absolute/folder` | Fixed GPIO13 check for all profiles except S2 |
-| `… --s2` | Fixed check for the S2 prototype |
-| `… --panel` | Live runs and circuits for all profiles |
-| `… --add-c6` | The C6 ROM for an older installation |
+2. Run `python3 tools/esp32_qemu.py /absolute/folder --panel` to build and install
+   the simulator for all ESP32 profiles.
 
 Building QEMU needs GCC, Make, patch, Ninja, pkg-config, Python with venv and
 pip, and the glib, libgcrypt, pixman and zlib development files.

@@ -105,7 +105,7 @@ impl App {
             self.notice = "Snapshot changed. Review the new request.".into();
             return false;
         }
-        let operation = if snapshot.live && snapshot.project.graph.is_none() {
+        let operation = if snapshot.simulate && snapshot.project.graph.is_none() {
             match embedded_lab::desktop::esp_uart_mode(snapshot.board.id) {
                 Some(embedded_lab::desktop::EspUartMode::TxOnly) => {
                     "Run live in QEMU · S2 prototype (UART TX only)"
@@ -124,10 +124,6 @@ impl App {
             } else {
                 "Simulate GPIO & bidirectional UART in QEMU"
             }
-        } else if snapshot.simulate && snapshot.board.id == "esp32s2" {
-            "Check GPIO13 in the experimental S2 prototype (S3 CPU model, limited peripherals)"
-        } else if snapshot.simulate && embedded_lab::desktop::check_pin(snapshot.board.id) == Some("GPIO13") {
-            "Build and check GPIO13 registers in QEMU (experimental)"
         } else if snapshot.simulate {
             "Build and simulate"
         } else {

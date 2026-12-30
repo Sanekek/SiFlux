@@ -1,4 +1,5 @@
 use super::*;
+use crate::boards::UNO;
 
 fn temporary(name: &str) -> Result<PathBuf> {
     // macOS keeps its temporary folder behind a link, which tool folders refuse.

@@ -16,8 +16,6 @@ const TEXT: usize = 8000;
 const MESSAGES: usize = 20;
 /// What stays at a level for longer than the sketch needs to start is no signal.
 const SETTLED: f64 = 0.05;
-/// How long the check of a sketch without wiring takes, in simulated seconds.
-const CHECK: f64 = 4.;
 
 struct Track {
     channel: Channel,
@@ -351,12 +349,7 @@ impl Monitor {
             let short = "The build succeeded.".into();
             return Some(Report { data, messages: said, states: None, short, kind: Kind::Build, ok: true });
         }
-        let measured = self.result["measurement"].as_object();
-        let seconds = match (self.signals.tracks.is_empty(), measured) {
-            (false, _) => self.signals.seconds(),
-            (true, Some(_)) => CHECK,
-            (true, None) => self.ran.as_secs_f64(),
-        };
+        let seconds = if self.signals.tracks.is_empty() { self.ran.as_secs_f64() } else { self.signals.seconds() };
         let time = format!("{seconds:.1} s");
         let (state, short) = match error {
             Some(error) => {
@@ -376,21 +369,6 @@ impl Monitor {
         let lost = self.uart.0.saturating_sub(self.uart.1.len() as u64);
         if lost > 0 {
             data["serial_lost_at_start"] = json!(lost);
-        }
-        if let Some(measured) = measured {
-            // Its verdict is about one exercise. What the pin did says more about other sketches.
-            let kit = self.source.as_ref().is_some_and(|(project, _)| project.graph.is_some());
-            let names: &[_] = if kit {
-                &["pin", "verdict", "reason"]
-            } else {
-                data["check"] = json!("A sketch without wiring always runs for 4 simulated seconds.");
-                &["pin", "clock_hz", "measured", "interval_count", "observed_output"]
-            };
-            let known = names
-                .iter()
-                .filter_map(|name| Some((*name, measured.get(*name)?)))
-                .filter(|(_, value)| !value.is_null());
-            data["measured"] = known.map(|(name, value)| (name, value.clone())).collect();
         }
         let pins = self.signals.report();
         if !pins.is_empty() {

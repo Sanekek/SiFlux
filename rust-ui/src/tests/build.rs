@@ -213,7 +213,7 @@ fn simulation_prompt_identifies_the_run_and_cancels_without_trust() {
     let snapshot = app.project.snapshot(named("uno"), true).unwrap();
     app.dialog = Some(Dialog::Build(snapshot, None));
     let labels = dialog_labels(&mut app, &ctx);
-    for expected in ["Build and simulate", "Trust and run", "Run once"] {
+    for expected in ["Run live in the simulator · interactive UART", "Trust and run", "Run once"] {
         assert!(labels.contains(expected), "{expected} missing from {labels}");
     }
     dialog_click(&mut app, &ctx, "Cancel");
@@ -317,7 +317,7 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     ] {
         app.select_board(named(board)).unwrap();
         let snap = app.project.snapshot_live(app.board(), None).unwrap();
-        assert!(snap.live && snap.simulate);
+        assert!(snap.simulate);
         assert_eq!(snap.requirement, embedded_lab::desktop::Requirement::Esp);
         menu_click(&mut app, &ctx, "Project", "Run");
         let text = dialog_labels(&mut app, &ctx);
@@ -332,13 +332,5 @@ fn esp32_live_simulation_menu_shortcut_and_trust_labels() {
     });
     let live_text = dialog_labels(&mut app, &ctx);
     assert!(live_text.contains("Run live in QEMU · bidirectional UART0"), "{live_text}");
-    dialog_click(&mut app, &ctx, "Cancel");
-
-    // Shift+F5 still runs the four-second GPIO13 check.
-    let _ = ctx.run(RawInput { events: vec![key(Key::F5, Modifiers::SHIFT)], ..Default::default() }, |ctx| {
-        app.shortcuts(ctx)
-    });
-    let check_text = dialog_labels(&mut app, &ctx);
-    assert!(check_text.contains("Build and check GPIO13 registers in QEMU"), "{check_text}");
     dialog_click(&mut app, &ctx, "Cancel");
 }

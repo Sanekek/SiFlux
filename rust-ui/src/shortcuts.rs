@@ -67,7 +67,6 @@ commands! {
         Upload "Upload" "Ctrl+U",
         Run "Run or resume" "F5",
         Pause "Pause" "F6",
-        Check "Run & Check" "Shift+F5",
         Breakpoint "Breakpoint" "F9",
         StepOver "Step over" "F10",
         StepInto "Step into" "F11",

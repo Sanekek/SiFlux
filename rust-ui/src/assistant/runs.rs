@@ -125,11 +125,9 @@ pub fn reach() -> (&'static str, bool) {
     }
 }
 
-/// The build or simulation that an assistant asks for. A sketch without wiring gets the check of its LED
-/// pin where that exists, because no other pin is watched then.
+/// The build or simulation that an assistant asks for.
 pub fn snapshot(project: &Project, board: Board, simulate: bool) -> Result<Snapshot> {
-    let check = embedded_lab::desktop::can_check(board.id, project.graph.is_some());
-    if simulate && !check { project.snapshot_live(board, None) } else { project.snapshot(board, simulate) }
+    project.snapshot(board, simulate)
 }
 
 impl App {

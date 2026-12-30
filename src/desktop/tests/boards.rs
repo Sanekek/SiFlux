@@ -102,49 +102,49 @@ fn check_target(target: &Target) {
 
 fn check_sketch(target: &Target) {
     let (cpu, hz, profile) = (target.cpu, target.mhz * 1_000_000, target.board());
-    let (pin, uart) = match cpu {
-        "1280" | "2560" => ("B7", 0),
-        "32U4" => ("C7", 1),
-        _ => ("B5", 0),
-    };
-    let mut fixture = include_str!("../../../fixtures/2hz.ino").replace("B5", pin);
-    if cpu == "32U4" {
-        fixture = fixture
-            .replace("DDRB", "DDRC")
-            .replace("PORTB", "PORTC")
-            .replace("int main() {", "int main() {\n  Serial1.begin(9600);\n  Serial1.write('U');");
-    }
+    let serial = if cpu == "32U4" { "Serial1.begin(9600); Serial1.write('U');" } else { "" };
     let source = format!(
-        "#include <Arduino.h>\n#if !defined(__AVR_ATmega{cpu}__) || F_CPU != {hz}L || LED_BUILTIN != 13\n#error Wrong target\n#endif\n{}",
-        fixture
+        "#include <Arduino.h>\n\
+         #if !defined(__AVR_ATmega{cpu}__) || F_CPU != {hz}L || LED_BUILTIN != 13\n\
+         #error Wrong target\n\
+         #endif\n\
+         void setup() {{ {serial} pinMode(13, OUTPUT); }}\n\
+         void loop() {{ digitalWrite(13, HIGH); delay(20); digitalWrite(13, LOW); delay(20); }}\n"
     );
     let data = json!({"board":profile.id,"source":source,"tabs":{},"simulate":true});
-    let result = request(&Control::default(), &serde_json::to_vec(&data).unwrap()).unwrap();
+    let op = Operation::default();
+    let result = std::thread::scope(|scope| {
+        let job = scope.spawn(|| request(&op.0, &serde_json::to_vec(&data).unwrap()).map_err(|e| e.to_string()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let (mut saw_high, mut saw_low) = (false, false);
+        let (mut serial_seen, mut serial_buf) = (0u64, Vec::new());
+        while std::time::Instant::now() < deadline && !job.is_finished() {
+            let sample = op.panel(0);
+            if sample.ready && (sample.outputs & (1 << 13)) != 0 {
+                if (sample.levels & (1 << 13)) != 0 {
+                    saw_high = true;
+                } else if saw_high {
+                    saw_low = true;
+                }
+            }
+            if let Some((n, bytes)) = op.uart(serial_seen) {
+                serial_seen = n;
+                serial_buf.extend_from_slice(&bytes);
+            }
+            let serial_ok = cpu != "32U4" || serial_buf.contains(&b'U');
+            if saw_high && saw_low && serial_ok {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        op.panel(1);
+        let result = job.join().unwrap().unwrap();
+        assert!(saw_high && saw_low, "D13 did not toggle on {}", profile.id);
+        if cpu == "32U4" {
+            assert!(serial_buf.contains(&b'U'), "missing Serial1 byte on {}", profile.id);
+        }
+        result
+    });
     assert_eq!(result["board"], profile.fqbn());
-    assert_eq!(result["measurement"]["verdict"], "pass", "{result}");
-    let path = std::path::PathBuf::from(std::env::var_os("SIFLUX_TOOLS").unwrap())
-        .join("runs")
-        .join(result["run"].as_str().unwrap())
-        .join("manifest.json");
-    let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let mcu = format!("atmega{}", cpu.to_ascii_lowercase());
-    assert_eq!(manifest["observation"]["direction"], format!("driver of {pin}"));
-    assert_eq!(manifest["observation"]["level"], format!("level of {pin}"));
-    assert_eq!(result["measurement"]["pin"], format!("D13/P{pin}"));
-    assert_eq!(manifest["observation"]["uart"], format!("UART{uart}, bytes when sent"));
-    if cpu == "32U4" {
-        assert_eq!(result["measurement"]["uart_port"], "Serial1");
-        assert_eq!(result["measurement"]["uart"], json!(b"U"));
-    }
-    assert!(result["measurement"]["not_simulated"].is_null(), "{result}");
-    assert_eq!(manifest["mcu"], mcu);
-    assert_eq!(manifest["flags"]["mcu"], mcu);
-    assert_eq!(result["measurement"]["backend"], format!("SiFlux AVR {} ({mcu})", siflux_avr::VERSION));
-    assert_eq!(result["measurement"]["clock_hz"], hz);
-    assert_eq!(result["measurement"]["end_exclusive"], 4 * hz);
-    assert_eq!(manifest["flags"]["F_CPU"], format!("{hz}L"));
-    assert_eq!(manifest["observation"]["score_from_cycle"], hz / 2);
-    assert_eq!(manifest["summary"]["measured"], result["measurement"]["measured"]);
-    assert_eq!(manifest["board"], profile.fqbn());
-    assert_eq!(manifest["build_args"], result["build_args"]);
+    assert!(result["interactive"]["not_simulated"].is_null(), "{result}");
 }

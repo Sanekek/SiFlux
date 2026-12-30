@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn inspector_filters_the_design_and_marks_replay_separately() {
+fn inspector_filters_the_design() {
     let (_fixture, mut app, ctx) = desktop();
     app.new_project("RGB");
     let original = app.project.clone();
@@ -31,9 +31,6 @@ fn inspector_filters_the_design_and_marks_replay_separately() {
     let details = dialog_labels(&mut app, &ctx);
     assert!(details.contains("OUTPUT · active-high") && details.contains("r2.2 (Resistor"), "{details}");
     assert!(app.canvas.clear_inspection());
-    app.monitor.replay(false).unwrap();
-    let replay = dialog_labels(&mut app, &ctx);
-    assert!(replay.contains("Replay · Open trace") && replay.contains("Design"));
     assert_eq!(app.project, original);
 }
 
@@ -148,30 +145,31 @@ fn narrow_pin_panel_keeps_values_and_live_controls_in_bounds() {
 }
 
 #[test]
-fn analyzer_tab_shows_a_recorded_check() {
-    let (_fixture, mut app, ctx) = desktop();
-    app.monitor.replay(false).unwrap();
-    dialog_click(&mut app, &ctx, "Logic analyzer");
-    let shown = dialog_labels(&mut app, &ctx);
-    for text in ["Recorded check", "Whole run", "D13"] {
-        assert!(shown.lines().any(|line| line == text), "{text} missing from {shown}");
-    }
-    // The pointer reads the pulse below it, on the time axis.
-    let lane = text_shapes(frame(&mut app, &ctx, vec![]))
-        .filter(|(s, _, _)| s == "D13")
-        .max_by_key(|(_, r, _)| r.top() as i32)
-        .unwrap()
-        .1;
-    frame(&mut app, &ctx, vec![Event::PointerMoved(lane.center() + vec2(300., 0.))]);
-    let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("D13 HIGH 250 ms · every 500 ms · 2 Hz"), "{shown}");
-}
-
-#[test]
 fn signal_exports_are_private_exclusive_and_reject_links() {
     use crate::run::analyzer::Export;
+    use embedded_lab::desktop::{
+        Sample,
+        capture::{Capture, Channel, Point, Signal},
+    };
     let (fixture, mut app, _) = desktop();
-    app.monitor.replay(false).unwrap();
+    app.monitor.analyzer.append(Capture {
+        backend: "test".into(),
+        hz: 16_000_000,
+        channels: vec![Channel { pin: "D13".into(), part: String::new(), signal: Signal::Output(13) }],
+        points: vec![
+            Point {
+                tick: 0,
+                gap: false,
+                sample: Sample { ready: true, levels: 0, outputs: 1 << 13, adc_mv: None },
+            },
+            Point {
+                tick: 4_000_000,
+                gap: false,
+                sample: Sample { ready: true, levels: 1 << 13, outputs: 1 << 13, adc_mv: None },
+            },
+        ],
+        ..Default::default()
+    });
     let save = || {
         app.book.export_trace(Export::Csv, app.monitor.analyzer.export_job(Export::Csv)).unwrap().join().unwrap()
     };

@@ -1,5 +1,5 @@
 use crate::{
-    Result, Trace,
+    Result,
     platform::{self, Dir, Reach, check_unlinked, create_dir},
     process,
 };
@@ -34,21 +34,6 @@ pub fn check_simulate(board: &str) -> Result<()> {
     }
     Ok(())
 }
-
-/// Whether SiFlux can check a sketch for a board, with or without wiring.
-pub fn can_check(board: &str, wired: bool) -> bool {
-    can_simulate(board) && (wired || check_pin(board).is_some())
-}
-
-/// The pin that the check of a sketch without wiring watches, if the board has it.
-pub fn check_pin(board: &str) -> Option<&'static str> {
-    match boards::find(board)?.family() {
-        Family::Avr => Target::for_profile(board).map(|_| "D13"),
-        // On most boards the 13 of a sketch is this one.
-        Family::Esp32 => (crate::design::board_pin(board, "13")? == "GPIO13").then_some("GPIO13"),
-        Family::Esp8266 | Family::Added => None,
-    }
-}
 use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
@@ -61,7 +46,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::boards::{self, Board, Family, Header, Layout, Pins, UNO};
+use crate::boards::{self, Board, Family, Header, Layout, Pins};
 
 pub use added::ProgramFile;
 pub(crate) mod esp32;
@@ -299,11 +284,6 @@ fn write_json(dir: &Path, name: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-pub struct Observation {
-    pub summary: Value,
-    pub trace: Trace,
-}
-
 /// What Arduino CLI made of a sketch.
 struct Compiled {
     logs: [process::Log; 2],
@@ -498,71 +478,6 @@ fn compile(
     Ok(Build { board, properties, logs, build_ms, core_reused, hex, flash, elf })
 }
 
-fn observe(
-    control: &process::Control,
-    root: &Path,
-    dir: &Path,
-    id: &str,
-    source: &[u8],
-    build: Build,
-) -> Result<Observation> {
-    let Build { board, logs, build_ms, core_reused, hex, flash, .. } = build;
-    let target = Target::for_profile(board.id).ok_or("Unsupported D13 observer profile")?;
-    fs::remove_dir_all(dir.join("work"))?;
-    let start = Instant::now();
-    let deadline = start + Duration::from_secs(30);
-    let avr::Observed { trace, uart, sent, unmodeled } = avr::observe(control, target, &flash, deadline)?;
-    let sim_ms = start.elapsed().as_millis();
-    let (report, mut summary) = target.clock.evaluate(&trace);
-    let (hz, mcu, pin, uart_index) = (target.clock.hz(), target.chip.name(), target.d13(), target.uart());
-    summary["pin"] = json!(format!("D13/P{pin}"));
-    if uart_index != 0 {
-        summary["uart_port"] = json!(format!("Serial{uart_index}"));
-    }
-    summary["backend"] = json!(target.backend());
-    if !unmodeled.is_empty() {
-        summary["not_simulated"] = json!(unmodeled);
-    }
-    summary["fixture"] = json!(id);
-    summary["evidence"] = json!({"run":dir.file_name().and_then(|s|s.to_str()),"manifest":"manifest.json","trace":"trace.json","uart":"uart.bin"});
-    write_json(dir, "trace.json", &json!(trace))?;
-    fs::write(dir.join("uart.bin"), &uart)?;
-    let mut manifest = json!({
-        "schema":1, "summary":summary, "evaluation":report,
-        "observation":{"origin":"application reset, byte 0, no bootloader","cycles":[0, hz*4],
-            "score_from_cycle":hz/2,"end_exclusive":true,"direction":format!("driver of {pin}"),
-            "level":format!("level of {pin}"),"uart":format!("UART{uart_index}, bytes when sent"),
-            "uart_omitted":sent - uart.len() as u64},
-        "board":board.fqbn(),"mcu":mcu,"build_args":board.args(&[]),
-        "toolchain":{"arduino_cli":"1.6.0 50a0e80da","core":"arduino:avr@1.8.8",
-            "avr_gcc":"7.3.0-atmel3.6.1-arduino7","ctags":"5.8-arduino11","binutils":"2.26.20160125","avr_libc":"2.0.0",
-            "platform_sha256":sha(&read(&root.join(CORE).join("platform.txt"),65536)?)},
-        "backend":target.backend(),
-        "observation_gap":trace.truncated.then_some("trace overflow"),
-        "flags":{"mcu":mcu,"F_CPU":format!("{hz}L"),"optimization":"-Os -flto","cpp":"-std=gnu++11","link":"-Wl,--gc-sections"},
-        "host":{"os":env::consts::OS,"arch":env::consts::ARCH},
-        "sha256":{"source":sha(source),"check":sha(crate::SCORER),
-            "arduino_cli":CLI_SHA256,"hex":sha(&hex),"flash":sha(&flash),
-            "trace":sha(&read(&dir.join("trace.json"),16_000_000)?),"uart":sha(&uart)},
-        "flash_bytes_half_open":[0,flash.len()],"compile_logs":logs,
-        "core_reused":core_reused,"wall_ms":{"compile":build_ms,"simulation":sim_ms}
-    });
-    if id == "desktop" {
-        manifest["sha256"]["build_manifest"] = json!(sha(&read(&dir.join("build.json"), 16384)?));
-    }
-    write_json(dir, "manifest.json", &manifest)?;
-    control.check(deadline)?;
-    Ok(Observation { summary, trace })
-}
-
-pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
-    process::install_handlers()?;
-    let tools = lock_root()?;
-    let run = new_id(id)?;
-    let observation = tools.run(&process::Control::default(), &run, id, source)?;
-    Ok(observation.summary)
-}
-
 pub struct Tools {
     pub root: PathBuf,
     _lock: (Dir, platform::Lock),
@@ -592,14 +507,6 @@ pub fn new_id(id: &str) -> Result<String> {
 }
 
 impl Tools {
-    pub fn run(&self, control: &process::Control, run: &str, id: &str, source: &[u8]) -> Result<Observation> {
-        let dir = self.begin(run, id, source)?;
-        let build = compile(control, &self.root, &dir, source, &Default::default(), &[], UNO, false)?;
-        let summary = observe(control, &self.root, &dir, id, source, build)?;
-        fs::remove_file(dir.join("incomplete"))?;
-        Ok(summary)
-    }
-
     fn begin(&self, run: &str, id: &str, source: &[u8]) -> Result<PathBuf> {
         // Only locally minted IDs reach this boundary.
         if !run.starts_with(&format!("{id}-")) || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -694,20 +601,10 @@ impl Tools {
             return Ok(result);
         }
         write_json(dir, "build.json", &result)?;
-        if sketch.simulate {
-            set_build_progress(control, 100, "Running check…");
-            let observation = observe(control, &self.root, dir, "desktop", source, build)?;
-            result["measurement"] = crate::desktop::display_measurement(
-                &observation.trace,
-                &read(&dir.join("uart.bin"), 4096)?,
-                observation.summary,
-            );
-        } else {
-            fs::remove_dir_all(dir.join("work"))?;
-            if result["firmware"].is_object() {
-                let firmware = crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash);
-                hand_over(control, firmware)?;
-            }
+        fs::remove_dir_all(dir.join("work"))?;
+        if result["firmware"].is_object() {
+            let firmware = crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash);
+            hand_over(control, firmware)?;
         }
         fs::remove_file(dir.join("incomplete"))?;
         Ok(result)

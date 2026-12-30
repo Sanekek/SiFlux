@@ -7,7 +7,6 @@ const PATCH: &[u8] = include_bytes!("../../../tools/esp32-gpio.patch");
 const S2_MACHINE: &[u8] = include_bytes!("../../../tools/esp32s2.inc.c");
 const S2_ROM: &str = "esp32s2-rom.bin";
 const S2_ROM_HASH: &str = "7f9c7d4761d909a7f06fa99189229e05d09f72f5d9be1877c42295186661c98c";
-const VERSION: &str = "Espressif QEMU 9.2.2-20261109 · GPIO13 registers";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EspUartMode {
@@ -165,17 +164,9 @@ fn files(machine: &str) -> &'static [&'static str] {
     }
 }
 
-fn observer_dir(root: &Path, machine: &str) -> PathBuf {
-    root.join(if machine == "esp32s2" { "esp-qemu-s2" } else { "esp-qemu" })
-}
-
 fn panel_dir(root: &Path) -> PathBuf {
     let installed = root.join(SIM_FOLDER);
     if installed.join("ready.json").is_file() { installed } else { root.join(format!("esp-panel-{}", sha(PANEL))) }
-}
-
-fn tool_dir(root: &Path, machine: &str, panel: bool) -> PathBuf {
-    if panel { panel_dir(root) } else { observer_dir(root, machine) }
 }
 
 /// True when the interactive ESP32 simulator is installed in [`SIM_FOLDER`] and verified for all chips.
@@ -184,7 +175,7 @@ pub fn sim_installed(root: &Path) -> bool {
     dir.join("ready.json").is_file()
         && ["esp32", "esp32s2", "esp32s3", "esp32c3", "esp32c6"]
             .into_iter()
-            .all(|machine| preflight_dir(&dir, machine, true).is_ok())
+            .all(|machine| preflight_dir(&dir, machine).is_ok())
 }
 
 fn safe_rel_path(rel: &str) -> bool {
@@ -204,34 +195,22 @@ fn verify(dir: &Path, name: &str, expected: &str) -> Result<()> {
     .into())
 }
 
-pub(super) fn preflight(root: &Path, machine: &str, panel: bool) -> Result<Value> {
-    preflight_dir(&tool_dir(root, machine, panel), machine, panel)
+pub(super) fn preflight(root: &Path, machine: &str) -> Result<Value> {
+    preflight_dir(&panel_dir(root), machine)
 }
 
-fn preflight_dir(dir: &Path, machine: &str, panel: bool) -> Result<Value> {
+fn preflight_dir(dir: &Path, machine: &str) -> Result<Value> {
     let ready = dir.join("ready.json");
-    if panel && !ready.is_file() {
-        return Err("Missing ESP32 simulator. Install it in Tools → Compiler setup.".into());
-    }
-    if machine == "esp32s2" && !ready.is_file() {
-        return Err("Missing S2 prototype. Run python3 tools/esp32_qemu.py /absolute/cache --s2".into());
-    }
     if !ready.is_file() {
-        return Err("Missing ESP simulator. Run python3 tools/esp32_qemu.py with the pinned source cache.".into());
+        return Err("Missing ESP32 simulator. Install it in Tools → Compiler setup.".into());
     }
     check_unlinked(&ready)?;
     let pins: Value = serde_json::from_slice(&read(&ready, 16_384)?)?;
-    if (panel && pins["panel"] != sha(PANEL))
-        || pins["patch"] != sha(PATCH)
-        || pins["sources"]["qemu"] != QEMU_SHA256
-    {
+    if pins["panel"] != sha(PANEL) || pins["patch"] != sha(PATCH) || pins["sources"]["qemu"] != QEMU_SHA256 {
         return Err("ESP simulator version mismatch".into());
     }
     if machine == "esp32s2" && (pins["s2_machine"] != sha(S2_MACHINE) || pins[S2_ROM] != S2_ROM_HASH) {
         return Err("S2 machine or ROM version mismatch".into());
-    }
-    if machine == "esp32c6" && pins["esp32c6-rom.bin"].is_null() {
-        return Err("Missing C6 ROM. Run python3 tools/esp32_qemu.py /absolute/cache --add-c6".into());
     }
     for name in files(machine) {
         verify(dir, name, pins[*name].as_str().ok_or("Missing ESP simulator digest")?)?;
@@ -245,51 +224,6 @@ fn preflight_dir(dir: &Path, machine: &str, panel: bool) -> Result<Value> {
     Ok(pins)
 }
 
-// QEMU reports virtual nanoseconds. Use the fixed scorer's 16 MHz time
-// base, retaining the original trace. Colliding ticks remain inconclusive.
-fn parse(raw: &[u8]) -> Result<Trace> {
-    let mut trace = Trace { events: vec![], end_exclusive: 0, truncated: false };
-    let mut previous = None;
-    for (index, line) in std::str::from_utf8(raw)?.lines().enumerate() {
-        if trace.end_exclusive != 0 {
-            return Err("Trailing GPIO data".into());
-        }
-        if line == "end 4500000000" {
-            trace.end_exclusive = crate::END;
-        } else if line == "overflow" {
-            trace.truncated = true;
-        } else {
-            let (ns, state) = line.split_once(' ').ok_or("Malformed GPIO trace")?;
-            let ns: u64 = ns.parse()?;
-            let state: u8 = state.parse()?;
-            if state > 3
-                || ns >= 4_500_000_000
-                || index >= crate::MAX_EVENTS
-                || (trace.events.is_empty() && (ns != 0 || state != 0))
-            {
-                return Err("Unexpected GPIO observation".into());
-            }
-            if previous.is_some_and(|t| ns <= t) {
-                trace.truncated = true;
-            }
-            previous = Some(ns);
-            // Preserve the state at the end of the fixed ROM boot allowance.
-            if ns <= 500_000_000 {
-                trace.events.clear();
-            }
-            trace.events.push(crate::Event {
-                cycle: ns.saturating_sub(500_000_000) * crate::CLOCK / 1_000_000_000,
-                output: Some(state & 2 != 0),
-                high: state & 1 != 0,
-            });
-        }
-    }
-    if trace.truncated {
-        trace.end_exclusive = 0;
-    }
-    Ok(trace)
-}
-
 pub(super) fn run(
     control: &process::Control,
     root: &Path,
@@ -299,18 +233,17 @@ pub(super) fn run(
     result: &mut Value,
 ) -> Result<()> {
     let machine = machine(sketch.board.id).ok_or("Unsupported ESP board")?;
-    let panel = sketch.panel.is_some();
+    let plan = sketch.panel.as_ref().ok_or("Missing ESP simulation panel")?;
     let mode = uart_mode(machine);
-    let bidirectional = panel && mode != EspUartMode::TxOnly;
-    let seconds = if panel { 300 } else { 30 };
-    let deadline = Instant::now() + Duration::from_secs(seconds);
-    if preflight(root, machine, panel)? != pins {
+    let bidirectional = mode != EspUartMode::TxOnly;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    if preflight(root, machine)? != pins {
         return Err("ESP simulator changed during build".into());
     }
     let work = dir.join("work");
     let sim = work.join("sim");
     create_dir(&sim)?;
-    let tool_dir = tool_dir(root, machine, panel);
+    let tool_dir = panel_dir(root);
     let program = tool_dir.join(files(machine)[0]);
     let roms = tool_dir.to_str().ok_or("Invalid ESP tool path")?;
     fs::copy(dir.join("flash.bin"), sim.join("flash.bin"))?;
@@ -329,13 +262,7 @@ pub(super) fn run(
         "-serial",
         "chardev:uart0",
     ];
-    args.extend([
-        "-nic",
-        "none",
-        "-no-reboot",
-        "-icount",
-        if panel { "shift=3,sleep=on" } else { "shift=3,sleep=off" },
-    ]);
+    args.extend(["-nic", "none", "-no-reboot", "-icount", "shift=3,sleep=on"]);
     if machine == "esp32s2" {
         // The S2 prototype loads both files directly from the private working directory.
         verify(&tool_dir, S2_ROM, S2_ROM_HASH)?;
@@ -348,7 +275,7 @@ pub(super) fn run(
         args.extend(["-m", "8M", "-global", "driver=ssi_psram,property=is_octal,value=true"]);
     }
     let start = Instant::now();
-    if let Some(plan) = &sketch.panel {
+    {
         let (valid, outputs) = crate::design::chip_gpio(sketch.board.id).ok_or("Missing GPIO map")?;
         let mut inputs = 0u64;
         let mut external = 0u64;
@@ -507,37 +434,8 @@ pub(super) fn run(
         result["interactive"]["simulation_ms"] = json!(start.elapsed().as_millis());
         write_json(dir, "observation.json", result)?;
         control.check(deadline)?;
-        return Ok(());
+        Ok(())
     }
-    super::super::set_build_progress(control, 100, "Running check…");
-    let logs = process::run(
-        control,
-        root,
-        &sim,
-        &program,
-        crate::platform::Reach::Only { read: &[&tool_dir], write: &[] },
-        &args,
-        deadline,
-    )?;
-    let raw = read(&sim.join("gpio13.trace"), 1_500_000)?;
-    let trace = parse(&raw)?;
-    fs::write(dir.join("gpio13.trace"), &raw)?;
-    let uart = &logs[0].bytes;
-    fs::write(dir.join("uart.bin"), uart)?;
-    let mut data = crate::summary(&crate::score(&trace));
-    data["pin"] = json!("GPIO13");
-    data["backend"] = if machine == "esp32s2" {
-        json!(format!("{VERSION} · S2 prototype with S3 CPU model"))
-    } else {
-        json!(VERSION)
-    };
-    data["uart_omitted"] = json!(logs[0].discarded_bytes + uart.len().saturating_sub(4096));
-    result["measurement"] = crate::desktop::display_measurement(&trace, &uart[..uart.len().min(4096)], data);
-    result["simulation"] = json!({"machine":machine,"observer":pins,"trace_sha256":sha(&raw),"uart_sha256":sha(uart),
-        "time_unit":"virtual ns","window_start_ns":500000000,"icount_shift":3,"reset":"ROM boot","simulation_ms":start.elapsed().as_millis(),"logs":logs});
-    write_json(dir, "observation.json", result)?;
-    control.check(deadline)?;
-    Ok(())
 }
 
 #[cfg(test)]

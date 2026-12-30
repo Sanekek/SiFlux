@@ -8,7 +8,6 @@ use eframe::egui::*;
 use embedded_lab::desktop::{
     Board, Operation,
     debug::{Command, Position, State},
-    replay,
 };
 use serde_json::{Value, json};
 use std::{
@@ -220,7 +219,6 @@ pub struct Monitor {
     composer: composer::Composer,
     plotter: plotter::Plotter,
     pub baud: u32,
-    pub zoom: bool,
     preview: bool,
     /// The person ended the last run.
     cancelled: bool,
@@ -303,7 +301,7 @@ impl Monitor {
             result
         })?;
         let interactive = snapshot.requirement != embedded_lab::desktop::Requirement::None;
-        let live_plain = snapshot.live && snapshot.project.graph.is_none();
+        let live_plain = snapshot.simulate && snapshot.project.graph.is_none();
         let open = match self.tab {
             tab @ (2 | PLOTTER) if interactive || live_plain => Some(tab),
             _ => live_plain.then_some(2),
@@ -323,8 +321,8 @@ impl Monitor {
         self.data = "Building…".into();
         Ok(())
     }
-    fn reset_run(&mut self) {
-        let (baud, zoom, options) = (self.baud, self.zoom, self.serial.options);
+    pub(crate) fn reset_run(&mut self) {
+        let (baud, options) = (self.baud, self.serial.options);
         let build_history = self.build.preserve_history();
         let destination = std::mem::take(&mut self.destination);
         let physical = self.physical.take().filter(crate::device::serial::Physical::is_active);
@@ -340,7 +338,6 @@ impl Monitor {
         self.composer = composer;
         self.analyzer = analyzer;
         self.baud = baud;
-        self.zoom = zoom;
         self.serial.options = options;
         self.build.restore_history(build_history);
         self.destination = destination;
@@ -422,32 +419,13 @@ impl Monitor {
             run.asked = Some(Instant::now());
         }
     }
-    pub fn replay(&mut self, slow: bool) -> Result<()> {
-        if self.busy() {
-            return Err("Stop the active operation first".into());
-        }
-        let m = replay(slow)?;
-        self.reset_run();
-        self.finish(json!({"measurement":m}));
-        self.show = true;
-        Ok(())
-    }
     fn finish(&mut self, mut value: Value) {
         self.sample = Default::default();
         self.analyzer.failed = value["error"].is_string();
-        if value["measurement"].is_object() {
-            self.analyzer.measurement(&value["measurement"]);
-        }
         // Only a failure opens the output by itself. The user may have closed it during the run.
         self.show |= self.analyzer.failed && !self.cancelled && self.limit.is_none();
         if value["error"].is_string() {
             self.tab = 0;
-        } else if value["measurement"].is_object() {
-            self.tab = 1;
-        }
-        if let Some(bytes) = value["measurement"]["uart"].as_array() {
-            self.uart.1 = bytes.iter().filter_map(|v| v.as_u64().map(|n| n as u8)).collect();
-            self.uart.0 = bytes.len() as u64;
         }
         if self.physical.is_none() {
             self.plotter.feed(self.uart.0, &self.uart.1, vec![]);
@@ -571,7 +549,7 @@ impl Monitor {
         out.data = if wiring {
             "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Circuit shows voltages, currents and limits without a sketch. Run starts supported digital circuits."
         } else {
-            "Build          Compile for the selected board.\nRun            Run a live interactive simulation with the Serial monitor.\nRun & Check    Check AVR D13 or supported ESP GPIO13 registers over four virtual seconds."
+            "Build          Compile for the selected board.\nRun            Run a live interactive simulation with the Serial monitor."
         }.into();
         out
     }
@@ -669,12 +647,6 @@ impl Monitor {
         let offline = matches!(self.destination, Destination::Board(_)) && !self.physical_active();
         self.connect_requested |= self.plotter.show(ui, offline);
     }
-    pub fn inspector(&mut self, ui: &mut Ui, stale: bool) {
-        if stale {
-            ui.label("Previous snapshot");
-        }
-        trace(ui, &self.result["measurement"], &mut self.zoom);
-    }
     pub fn output(&mut self, ui: &mut Ui, stale: bool, wiring: bool) {
         self.output_with(ui, stale, wiring, false, None, |_| {});
     }
@@ -696,17 +668,13 @@ impl Monitor {
         ui.painter().rect_filled(border, 0., BORDER);
         let mut inner = pane(ui, area, "console");
         let ui = &mut inner;
-        let measured = self.result["measurement"].is_object();
         let analyzer = self.analyzer.available();
-        let measured_pin =
-            if self.result["measurement"]["pin"] == "GPIO13" { "GPIO13 trace" } else { "D13 trace" };
         let problems = circuit.as_ref().and_then(|circuit| circuit.problems);
         let tabs: Vec<_> = [
             (0, "Build output", "Build", true),
             (2, "Serial monitor", "Serial", true),
             (PLOTTER, "Plotter", "Plot", true),
             (CIRCUIT, "Circuit", "Circuit", circuit.is_some()),
-            (1, measured_pin, "Trace", measured),
             (ANALYZER, "Logic analyzer", "Logic", analyzer),
         ]
         .into_iter()
@@ -815,7 +783,6 @@ impl Monitor {
             ui.add(Label::new(RichText::new(self.limits()).size(11.5).color(AMBER)).wrap());
         }
         match self.tab {
-            1 => trace(ui, &self.result["measurement"], &mut self.zoom),
             2 => self.serial(ui, wiring),
             _ => {
                 let busy = self.busy();
@@ -842,106 +809,6 @@ impl Monitor {
             }
         }
     }
-}
-fn trace(ui: &mut Ui, m: &Value, zoom: &mut bool) {
-    let Some(events) = m["events"].as_array() else {
-        ui.weak("Run a D13 check or replay a saved trace.");
-        return;
-    };
-    let compact = ui.available_width() < 275.;
-    let summary = |ui: &mut Ui| {
-        let pin = if m["pin"] == "GPIO13" { "GPIO13" } else { "D13" };
-        let verdict = m["verdict"].as_str().unwrap_or("unscored");
-        let reason = m["reason"].as_str().unwrap_or_default().replace('_', " ");
-        let color = if verdict == "pass" { TEAL } else { Color32::LIGHT_RED };
-        let title = format!("{pin}  ·  {}", verdict.to_uppercase());
-        if compact && verdict == "pass" {
-            ui.colored_label(color, title).on_hover_text(reason);
-        } else {
-            ui.colored_label(color, format!("{title}  ·  {reason}"));
-        }
-        ui.weak(m["backend"].as_str().unwrap_or_default());
-        if m["omitted"] != 0 || m["truncated"] == true {
-            ui.colored_label(AMBER, format!("Incomplete · {} events omitted", m["omitted"].as_u64().unwrap_or(0)));
-        }
-        ui.checkbox(zoom, "Measured interval");
-    };
-    if compact {
-        ui.vertical(summary);
-    } else {
-        ui.horizontal_wrapped(summary);
-    }
-    let esp = m["pin"] == "GPIO13";
-    if esp {
-        ui.label(format!(
-            "Experimental GPIO output and enable registers only. No pin routing. UART0 bytes omitted: {}",
-            m["uart_omitted"]
-        ));
-    }
-    if m["uart_port"] == "Serial1" {
-        ui.label("D13 is PC7. Serial replay captures Serial1 (UART1). USB Serial is unavailable.");
-    }
-    let unit = if esp { "ticks" } else { "cycles" };
-    let interval = &m["measured"];
-    if let Some(hz) = m["clock_hz"].as_u64().filter(|&v| v > 0) {
-        if let (Some(period), Some(high)) =
-            (interval["period_cycles"].as_u64().filter(|&v| v > 0), interval["high_cycles"].as_u64())
-        {
-            ui.label(format!(
-                "{:.3} Hz · {:.2}% duty",
-                hz as f64 / period as f64,
-                100. * high as f64 / period as f64
-            ))
-            .on_hover_text(format!("Period {period} {unit} · HIGH {high} {unit} · Clock {hz} Hz"));
-        } else {
-            ui.label(format!("Clock {hz} Hz"));
-        }
-    }
-    if let Some(t) = m["first_violation_cycle"].as_u64() {
-        ui.colored_label(Color32::LIGHT_RED, format!("First violation at {t} {unit}"));
-    }
-    let (r, p) =
-        ui.allocate_painter(vec2(ui.available_width(), ui.available_height().clamp(36., 128.)), Sense::hover());
-    let first = events.first().and_then(|e| e["cycle"].as_u64()).unwrap_or_default();
-    let last = if m["omitted"] == 0 {
-        m["end_exclusive"].as_u64()
-    } else {
-        events.last().and_then(|e| e["cycle"].as_u64())
-    }
-    .unwrap_or_default();
-    let (lo, hi) = if *zoom {
-        (interval["rise"].as_u64().unwrap_or(first), interval["next_rise"].as_u64().unwrap_or(last))
-    } else {
-        (first, last)
-    };
-    let x =
-        |v: u64| r.rect.left() + r.rect.width() * (v as f32 - lo as f32) / (hi.saturating_sub(lo).max(1) as f32);
-    let mut prev = None;
-    for e in events {
-        let Some(c) = e["cycle"].as_u64() else {
-            continue;
-        };
-        let pt = pos2(x(c), if e["high"] == true { r.rect.top() + 7. } else { r.rect.bottom() - 7. });
-        if let Some(old) = prev {
-            p.add(Shape::line(vec![old, pos2(pt.x, old.y), pt], Stroke::new(2_f32, TEAL)));
-        }
-        prev = Some(pt);
-    }
-    if let Some(end) = prev {
-        p.line_segment([end, pos2(x(last), end.y)], Stroke::new(2_f32, TEAL));
-    }
-    if let Some(c) = m["first_violation_cycle"].as_u64() {
-        p.vline(x(c), r.rect.y_range(), Stroke::new(2_f32, Color32::LIGHT_RED));
-    }
-    let bounds = r.rect;
-    r.on_hover_ui(|ui| {
-        if let Some(pt) = ui.input(|i| i.pointer.hover_pos()) {
-            ui.label(format!(
-                "Cycle {}",
-                lo + ((pt.x - bounds.left()) / bounds.width() * hi.saturating_sub(lo) as f32) as u64
-            ));
-        }
-    });
 }
 
 #[test]
@@ -997,7 +864,7 @@ fn high_and_uart_pins_do_not_overlap_panel_controls() {
 fn only_a_failure_opens_the_closed_output() {
     let mut monitor = Monitor::initial(true);
     for (cancelled, result, opens) in [
-        (false, json!({"measurement":{}}), false),
+        (false, json!({"board":"uno"}), false),
         (true, json!({"error":"cancelled"}), false),
         (false, json!({"error":"Build failed"}), true),
     ] {

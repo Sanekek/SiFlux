@@ -19,7 +19,8 @@ pub struct Preferences {
     output: bool,
     serial: bool,
     baud: u32,
-    zoom: bool,
+    #[serde(default, skip_serializing, rename = "zoom")]
+    _zoom: serde::de::IgnoredAny,
     board: String,
     model: String,
     effort: String,
@@ -201,7 +202,7 @@ impl App {
             output: self.monitor.show,
             serial: self.monitor.tab == 2,
             baud: self.monitor.baud,
-            zoom: self.monitor.zoom,
+            _zoom: Default::default(),
             board: self.sketch_board.to_string(),
             model: self.agent.remembered_model(),
             effort: self.agent.effort.unwrap_or_default().into(),
@@ -246,7 +247,6 @@ impl App {
         if prefs.baud != 0 {
             self.monitor.baud = prefs.baud;
         }
-        self.monitor.zoom = prefs.zoom;
         if let Ok(board) = prefs.board.parse() {
             self.sketch_board = board;
             (self.project.board, self.clean.board) = (Some(board), Some(board));

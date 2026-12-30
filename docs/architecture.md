@@ -9,7 +9,7 @@ Contents: [Workspace crates](#workspace-crates) · [Desktop loop and workers](#d
 
 | Package | Path | Role |
 | --- | --- | --- |
-| `embedded-lab` | `src/` | Engine library and `embedded-lab` CLI |
+| `embedded-lab` | `src/` | Engine library |
 | `siflux` | `rust-ui/` | Native desktop app (`eframe`/`egui`) and `siflux mcp` stdio server |
 | `siflux-avr` | `avr/` | Dependency-free AVR simulator |
 | `siflux-wires` | `wires/` | Dependency-free schematic wire router |
@@ -50,8 +50,7 @@ shared handles:
 `src/desktop.rs` is the desktop's facade over the engine: `boards`, `design`
 (wiring and analog solver), `live` (AVR/ESP32 simulators, debugger and firmware
 builds), `desktop::ports` (USB port discovery, serial monitor and uploads on
-Linux, Windows and macOS), `scoring` and
-`process`.
+Linux, Windows and macOS) and `process`.
 
 Validation, project trust checks, build confinement (`src/platform/`) and
 hardware approval rules live in the engine. The UI freezes project snapshots

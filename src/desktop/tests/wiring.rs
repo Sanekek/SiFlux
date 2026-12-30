@@ -187,7 +187,7 @@ fn check_radar(board: &str, rail: &str) {
         "controls":{"eye":{"level":{"start":30,"min":2,"max":400}}},
         "wires":[["arm.VCC",rail],["arm.SIG","uno.D9"],["arm.GND","uno.GND"],
             ["eye.VCC",rail],["eye.TRIG","uno.D7"],["eye.ECHO","uno.D8"],["eye.GND","uno.GND"]]});
-    let request = json!({"board":board,"source":RADAR,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":board,"source":RADAR,"tabs":{},"simulate":true,"circuit":graph});
     let op = Operation::default();
     std::thread::scope(|scope| {
         let run = scope.spawn(|| op.run(request.to_string().as_bytes()));
@@ -331,7 +331,7 @@ fn check_matrices(board: &str, [data, clock]: [u8; 2], hardware: bool) -> Result
         "properties":{"a":{"grid":"1x2"},"b":{"grid":"2x1 snake"}},"wires":wires});
     let source =
         format!("#define HARDWARE {}\n#define DATA {data}\n#define CLOCK {clock}\n{PICTURES}", u8::from(hardware));
-    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
     wait_for_pictures(&request, |shown| {
         ["a", "b"].into_iter().enumerate().all(|(display, id)| {
             let Some(Picture::Matrix(picture)) = shown.get(id) else { return false };
@@ -371,7 +371,7 @@ fn avr_led_matrix_example() -> Result<()> {
     let board = "uno";
     let mut graph = circuit;
     graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
-    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
     // The first and the last picture of this pass, as the column and when it was there.
     let mut pass: Option<[(usize, [f64; 2]); 2]> = None;
     watch_pictures(&request, |shown, time| {
@@ -473,8 +473,7 @@ void loop() {}";
 fn avr_oled() -> Result<()> {
     for board in ["uno", "mega2560"] {
         let graph = on_i2c(board, &[("a", "OLED display", "0x3C"), ("b", "OLED display", "0x3D")]);
-        let request =
-            json!({"board":board,"source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        let request = json!({"board":board,"source":SCREENS,"tabs":{},"simulate":true,"circuit":graph});
         wait_for_pictures(&request, |shown| {
             let [Some(Picture::Oled(a)), Some(Picture::Oled(b))] = ["a", "b"].map(|id| shown.get(id)) else {
                 return false;
@@ -493,7 +492,7 @@ fn avr_oled() -> Result<()> {
 #[ignore = "simulator avr: a sketch with the wrong OLED address"]
 fn avr_oled_address() -> Result<()> {
     let graph = on_i2c("uno", &[("a", "OLED display", "0x3D")]);
-    let request = json!({"board":"uno","source":SCREENS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":"uno","source":SCREENS,"tabs":{},"simulate":true,"circuit":graph});
     let right = "The sketch calls 0x3C, this display is 0x3D";
     wait_for_pictures(&request, |shown| shown.get("a").is_some_and(|picture| picture.text() == right))
 }
@@ -525,7 +524,7 @@ fn avr_oled_example() -> Result<()> {
     let mut graph = circuit;
     graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
     add_clock(&mut graph);
-    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
     let mut started = None;
     watch_pictures(&request, |shown, time| {
         let Some(Picture::Oled(picture)) = shown.get("OLED1") else { return Ok(false) };
@@ -603,8 +602,7 @@ fn letters(line: &[[u8; 8]; 16]) -> String {
 fn avr_lcd() -> Result<()> {
     for board in ["uno", "mega2560"] {
         let graph = on_i2c(board, &[("a", "OLED display", "0x3C"), ("b", "LCD display", "0x3F")]);
-        let request =
-            json!({"board":board,"source":TWO_KINDS,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+        let request = json!({"board":board,"source":TWO_KINDS,"tabs":{},"simulate":true,"circuit":graph});
         wait_for_pictures(&request, |shown| {
             let (Some(Picture::Oled(a)), Some(Picture::Lcd(b))) = (shown.get("a"), shown.get("b")) else {
                 return false;
@@ -630,7 +628,7 @@ fn avr_lcd_example() -> Result<()> {
     let mut graph = circuit;
     graph["parts"]["uno"] = json!(crate::design::wiring_kind(board));
     add_clock(&mut graph);
-    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"live":true,"circuit":graph});
+    let request = json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph});
     let mut started = None;
     watch_pictures(&request, |shown, time| {
         let Some(Picture::Lcd(picture)) = shown.get("LCD1") else { return Ok(false) };

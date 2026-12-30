@@ -11,16 +11,7 @@ Contents: [What runs](#what-runs) · [Boards](#boards) · [Digital wiring](#digi
 | Action | AVR | ESP32 |
 | --- | --- | --- |
 | Live run (F5) | [Our simulator](avr.md), controls, LEDs, UART, ADC | QEMU, controls, LEDs, UART0, ADC |
-| Fixed check (Shift+F5) | D13 for four virtual seconds | GPIO13 after a 500 ms boot allowance |
 | [Circuit tab](#circuit-tab) | Built-in solver, no firmware | Same |
-
-Without wiring, the fixed check needs a board on which pin 13 of a sketch is GPIO13.
-The [small ESP32 boards](#small-esp32-boards) have none. Add wiring there, or use a
-live run.
-
-The fixed check scores a 2 Hz square wave. Every full period must be within 1%
-and 49–51% high, with at least five periods and no gaps. UART output never
-decides a verdict. A pin trace says nothing about LED current or light.
 
 ## Boards
 

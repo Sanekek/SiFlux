@@ -234,7 +234,7 @@ void loop() {
         "Chime.h":"#pragma once\nint tune(int n);\n","Chime.cpp":"#include \"Chime.h\"\nint tune(int n) {\n  return n % 2;\n}\n"}});
     for board in ["uno", "mega2560", "leonardo"] {
         let args = json!({"board":board,"source":source,"tabs":{"step.hpp":header,"src/deep/step.cpp":step,"second part.ino":second},
-            "libraries":[library],"simulate":true,"live":true,"debug":true});
+            "libraries":[library],"simulate":true,"debug":true});
         let op = Operation::default();
         let file = |name: &str, line: u32| -> Position { (name.into(), line) };
         op.debug(Command::Into);
@@ -319,7 +319,7 @@ fn a_debugger_build_can_delay_in_inline_functions() {
 inline void pulse(int us) { digitalWrite(13, HIGH); _delay_us(us); }
 void setup() { pinMode(13, OUTPUT); pulse(5); }
 void loop() {}";
-    let args = json!({"source":source,"tabs":{},"simulate":true,"live":true,"debug":true});
+    let args = json!({"source":source,"tabs":{},"simulate":true,"debug":true});
     let op = Operation::default();
     op.set_breakpoints([("blink.ino".to_owned(), 3)].into());
     let result = std::thread::scope(|scope| {
@@ -344,7 +344,7 @@ fn a_debugger_build_that_does_not_fit_says_so() {
     let source = "const char data[32000] PROGMEM = {1};
 void setup() { Serial.begin(9600); for (long i = 0; i < 32000; i++) Serial.print(pgm_read_byte(data + i)); }
 void loop() {}";
-    let args = json!({"source":source,"tabs":{},"simulate":true,"live":true,"debug":true});
+    let args = json!({"source":source,"tabs":{},"simulate":true,"debug":true});
     let result = Operation::default().run(args.to_string().as_bytes());
     let error = result["error"].as_str().unwrap();
     assert!(error.contains("does not fit this board. Remove the breakpoints"), "{result}");
@@ -352,8 +352,8 @@ void loop() {}";
 
 #[test]
 fn the_debugger_needs_a_live_simulation_of_an_avr_board() {
-    let check = |board: &str, live: bool| {
-        let args = json!({"board":board,"source":"","tabs":{},"simulate":true,"live":live,"debug":true});
+    let check = |board: &str, simulate: bool| {
+        let args = json!({"board":board,"source":"","tabs":{},"simulate":simulate,"debug":true});
         validate(args.to_string().as_bytes()).err().map(|e| e.to_string()).unwrap_or_default()
     };
     assert_eq!(check("uno", true), "");
@@ -375,18 +375,8 @@ fn desktop_targets_enforce_simulation_capabilities() {
         let checked = validate(&serde_json::to_vec(&data).unwrap());
         if profile.family() == Family::Esp8266 {
             assert_eq!(checked.unwrap_err().to_string(), "SiFlux has no simulator for this board. Use Build.");
-            continue;
-        }
-        if check_pin(board).is_some() {
-            assert!(checked.is_ok(), "{board}");
         } else {
-            assert!(
-                checked.unwrap_err().to_string().contains("GPIO13, which is not pin 13 of this board"),
-                "{board}"
-            );
-            data["live"] = json!(true);
-            assert!(validate(&serde_json::to_vec(&data).unwrap()).is_ok(), "{board}");
-            data["live"] = json!(false);
+            assert!(checked.is_ok(), "{board}");
         }
     }
     for board in ["nano:cpu=atmega168", "--help", "arduino:avr", "arduino:avr:uno --help", "a:../b:uno", ""] {
@@ -598,14 +588,4 @@ fn reject_non_source_inputs_before_tool_access() {
     assert!(Sketch::parse(data.to_string().as_bytes()).is_ok(), "any number of tabs");
     let data = json!({"source":"a\0","tabs":{},"simulate":false});
     assert!(Sketch::parse(data.to_string().as_bytes()).is_err());
-}
-
-#[test]
-fn desktop_replay_preserves_first_failure() {
-    let pulse = replay(true).unwrap();
-    assert_eq!(pulse["verdict"], "fail");
-    assert_eq!(pulse["first_violation_cycle"], 32_149_940);
-    assert_eq!(pulse["measured"]["period_cycles"], 16_000_006);
-    assert_eq!(pulse["uart"], json!(b"PASS 2 Hz\r\n"));
-    assert_eq!(replay(false).unwrap()["verdict"], "pass");
 }

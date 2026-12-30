@@ -330,10 +330,8 @@ impl Analyzer {
             Some(("Changes between samples may be missing", AMBER))
         } else if self.failed {
             Some(("This run ended early", AMBER))
-        } else if self.partial {
-            Some(("Part of a longer recording", AMBER))
         } else {
-            self.replay.then_some(("Recorded check", FAINT))
+            None
         }
     }
 

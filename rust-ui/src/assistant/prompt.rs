@@ -28,12 +28,6 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
     data["board"] = json!(board);
     let can_check = embedded_lab::desktop::check_simulate(board.id).is_ok();
     data["can_run_check"] = json!(can_check);
-    if can_check
-        && design.is_none()
-        && let Some(pin) = embedded_lab::desktop::check_pin(board.id)
-    {
-        data["check"] = json!(format!("Without wiring, a check watches {pin} and the serial output only."));
-    }
     if embedded_lab::desktop::own_pin_numbers(board) {
         data["pin_numbers"] =
             json!("In sketches use D0 to D13 and A0 to A7. A plain number counts D pins: 5 is D5, not GPIO5.");

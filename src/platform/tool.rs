@@ -64,19 +64,36 @@ impl Tool {
         pipes: Pipes,
         prepare: impl FnOnce(&mut Command),
     ) -> io::Result<Self> {
-        let mut cmd = system::command(program);
-        cmd.current_dir(home).env_clear();
-        system::environment(&mut cmd, home)?;
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
+            let mut cmd = system::command(program);
+            cmd.current_dir(home).env_clear();
+            system::environment(&mut cmd, home)?;
             if let Reach::Only { read, write } = reach {
                 system::limit(&mut cmd, home, read, write)?;
             }
             prepare(&mut cmd);
             system::start(cmd, pipes)
         }
+        #[cfg(target_os = "macos")]
+        {
+            let mut cmd = match reach {
+                Reach::Only { read, write } if macos::limits_files() => {
+                    let profile = macos::build_profile(program, home, read, write)?;
+                    macos::confined_command(&profile, program)
+                }
+                _ => guard::command(program),
+            };
+            cmd.current_dir(home).env_clear();
+            unix_environment(&mut cmd, home)?;
+            prepare(&mut cmd);
+            guard::start(cmd, pipes)
+        }
         #[cfg(windows)]
         {
+            let mut cmd = system::command(program);
+            cmd.current_dir(home).env_clear();
+            system::environment(&mut cmd, home)?;
             let _ = reach;
             prepare(&mut cmd);
             windows::start(cmd, pipes, None)
@@ -168,24 +185,8 @@ pub(super) fn unix_environment(cmd: &mut Command, home: &Path) -> io::Result<()>
     Ok(())
 }
 
-/// Systems without a limit for files.
-#[cfg(target_os = "macos")]
-mod unlimited {
-    use super::*;
-
-    pub fn limits_files() -> bool {
-        false
-    }
-
-    pub fn limits_sockets() -> bool {
-        false
-    }
-
-    /// The window that asks for trust says that nothing limits a build here.
-    pub fn limit(_cmd: &mut Command, _home: &Path, _read: &[&Path], _write: &[&Path]) -> io::Result<()> {
-        Ok(())
-    }
-}
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod macos;
 
 /// Tools run in their own process namespace, which ends with them, and without a network.
 #[cfg(target_os = "linux")]
@@ -261,10 +262,9 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    pub(super) use super::unix_environment as environment;
     pub use super::{
-        guard::{command, start, stop},
-        unlimited::{limit, limits_files, limits_sockets},
+        guard::stop,
+        macos::{limits_files, limits_sockets},
     };
 }
 

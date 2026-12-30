@@ -56,6 +56,19 @@ fn helper() {
             println!("socket={}", std::os::unix::net::UnixStream::connect("socket").is_ok());
             fs::write("written", []).unwrap();
         }
+        #[cfg(target_os = "macos")]
+        "read" => {
+            for path in fs::read_to_string("paths").unwrap().lines() {
+                println!("{path}={}", fs::read_to_string(path).is_ok());
+            }
+            let ro = fs::read_to_string("ro_write").unwrap();
+            println!("ro_write={}", fs::write(ro.trim(), b"nope").is_ok());
+            let sock = fs::read_to_string("sock").unwrap();
+            println!("unix={}", std::os::unix::net::UnixStream::connect(sock.trim()).is_ok());
+            let addr = fs::read_to_string("addr").unwrap();
+            println!("tcp={}", std::net::TcpStream::connect(addr.trim()).is_ok());
+            fs::write("written", []).unwrap();
+        }
         #[cfg(windows)]
         "read" => {
             for path in fs::read_to_string("paths").unwrap().lines() {
@@ -181,6 +194,35 @@ fn a_tool_in_a_namespace_ends_with_everything_it_started() {
         |home| Tool::start(&std::env::current_exe()?, home, Reach::Everything, Pipes::default(), arguments),
         Tool::stop,
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_limited_tool_reads_only_what_it_is_given_on_macos() {
+    assert!(limits_files() && limits_sockets(), "sandbox-exec must be active on macOS");
+    let [folder, given, other] = ["read", "given", "other"].map(Folder::new);
+    let program = std::env::current_exe().unwrap();
+    let cases = [(folder.0.join("part"), true), (given.0.join("part"), true), (other.0.join("part"), false)];
+    let paths: Vec<_> = cases.iter().map(|(path, _)| path.to_str().unwrap()).collect();
+    fs::write(folder.0.join("paths"), paths.join("\n")).unwrap();
+    fs::write(folder.0.join("ro_write"), given.0.join("denied").to_str().unwrap()).unwrap();
+    let sock_path = std::path::PathBuf::from(format!("/tmp/siflux-sb-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&sock_path);
+    let _unix = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+    fs::write(folder.0.join("sock"), sock_path.to_str().unwrap()).unwrap();
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(folder.0.join("addr"), tcp.local_addr().unwrap().to_string()).unwrap();
+    let reach = Reach::Only { read: &[&given.0], write: &[] };
+    let logs = run(&Control::default(), &folder.0, &folder.0, &program, reach, &HELPER, Instant::now() + SOON);
+    let _ = fs::remove_file(&sock_path);
+    let output = String::from_utf8(logs.unwrap()[0].bytes.clone()).unwrap();
+    for (path, readable) in cases {
+        assert!(output.contains(&format!("{}={readable}", path.display())), "{output}");
+    }
+    assert!(output.contains("ro_write=false"), "{output}");
+    assert!(output.contains("unix=false"), "{output}");
+    assert!(output.contains("tcp=false"), "{output}");
+    assert!(folder.0.join("written").exists());
 }
 
 #[cfg(windows)]

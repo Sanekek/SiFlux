@@ -11,10 +11,11 @@ fn button_circuit() -> (Fixture, App, Context) {
         "parts": {
             "uno": "Uno Rev3",
             "sw": "Pushbutton",
-            "r2": "10 kΩ pull-up",
-            "r1": "330 Ω",
-            "led": "Red LED"
+            "r2": "Resistor",
+            "r1": "Resistor",
+            "led": "LED"
         },
+        "properties": {"r2": {"ohms": 10000}, "r1": {"ohms": 330}, "led": {"color": "red"}},
         "layout": {
             "uno": [60, 124],
             "sw": [360, 154],
@@ -278,7 +279,7 @@ fn another_board_or_a_change_on_disk_keeps_the_marks() {
     app.select_board(named("nano")).unwrap();
     assert!(app.canvas.marked());
     dialog_click(&mut app, &ctx, "Undo all");
-    assert_eq!((&label(&app)["r1"], app.board().id), (&json!("330 Ω"), "nano"));
+    assert_eq!((ohms(&app, "r1"), app.board().id), (json!(330), "nano"));
     assert_eq!(label(&app)["uno"], "AVR nano");
 
     app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
@@ -287,7 +288,7 @@ fn another_board_or_a_change_on_disk_keeps_the_marks() {
     app.install(disk).unwrap();
     assert!(app.canvas.marked());
     dialog_click(&mut app, &ctx, "Undo all");
-    assert_eq!((&label(&app)["r1"], ohms(&app, "r2")), (&json!("330 Ω"), json!(12000)));
+    assert_eq!((ohms(&app, "r1"), ohms(&app, "r2")), (json!(330), json!(12000)));
 
     app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
     app.replace(Project::new("Circuit"), true).unwrap();

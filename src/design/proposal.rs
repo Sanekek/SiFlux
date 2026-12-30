@@ -124,10 +124,7 @@ impl Part {
                 *v = (center + 10 * center.signum()) / 20 * 20 - d;
             }
         }
-        // Keep legacy labels unless an explicit value replaces them.
-        if existing.is_none() || !self.value.is_empty() {
-            plan.parts.insert(id.clone(), self.kind);
-        }
+        plan.parts.insert(id.clone(), self.kind);
         plan.layout.insert(id.clone(), position);
         if self.rotation == 0 {
             plan.rotations.remove(&id);

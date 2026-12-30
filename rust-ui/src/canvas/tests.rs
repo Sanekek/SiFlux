@@ -162,7 +162,7 @@ fn group_drag_preview_cancel_and_one_step_undo() {
     assert_eq!(g, original);
 }
 #[test]
-fn editing_legacy_labels_and_copying_a_connected_group() {
+fn editing_values_and_copying_a_connected_group() {
     let (mut c, mut g) = setup();
     c.select(Selection::from(["r1".into(), "r2".into()]));
     c.change_value(&mut g, "Resistor", "4.7k");

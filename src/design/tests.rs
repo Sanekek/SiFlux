@@ -309,11 +309,11 @@ fn invalid_designs_are_rejected() {
     let mut plan = design();
     for i in 0..150 {
         let id = format!("p{i}");
-        plan["parts"][&id] = json!("Green LED");
+        plan["parts"][&id] = json!("LED");
         plan["layout"][&id] = json!([0, 0]);
     }
     assert!(check(&plan).is_ok(), "circuits have no part count limit");
-    plan["parts"]["a".repeat(MAX_ID + 1)] = json!("Green LED");
+    plan["parts"]["a".repeat(MAX_ID + 1)] = json!("LED");
     plan["layout"]["a".repeat(MAX_ID + 1)] = json!([0, 0]);
     assert!(check(&plan).is_err());
     assert!(describe(&[b' '; 65537]).is_err());

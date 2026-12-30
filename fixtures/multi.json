@@ -2,8 +2,12 @@
   "version": 2,
   "parts": {
     "uno": "Uno Rev3", "a": "Pushbutton", "b": "Switch", "c": "Pushbutton",
-    "pull": "10 kΩ pull-up", "r1": "Resistor", "r2": "Resistor", "r3": "Resistor",
-    "red": "Red LED", "green": "Green LED", "blue": "Blue LED"
+    "pull": "Resistor", "r1": "Resistor", "r2": "Resistor", "r3": "Resistor",
+    "red": "LED", "green": "LED", "blue": "LED"
+  },
+  "properties": {
+    "pull": {"ohms": 10000},
+    "red": {"color": "red"}, "green": {"color": "green"}, "blue": {"color": "blue"}
   },
   "layout": {
     "uno": [220, 30], "a": [27, 24], "b": [27, 144], "c": [27, 244],

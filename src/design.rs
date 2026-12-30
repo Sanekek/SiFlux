@@ -142,15 +142,11 @@ impl Property {
     }
 }
 
-// Resolve legacy names for the panel without rewriting the saved graph or kit.
+// Default property values for configurable parts.
 fn component(kind: &str) -> (&str, Option<Property>) {
     match kind {
-        "330 Ω" | "Resistor" => ("Resistor", Some(Property::Ohms(330))),
-        "1 kΩ" => ("Resistor", Some(Property::Ohms(1000))),
-        "10 kΩ pull-up" => ("Resistor", Some(Property::Ohms(10000))),
-        "Red LED" | "LED" => ("LED", Some(Property::Color(Color::Red))),
-        "Green LED" => ("LED", Some(Property::Color(Color::Green))),
-        "Blue LED" => ("LED", Some(Property::Color(Color::Blue))),
+        "Resistor" => ("Resistor", Some(Property::Ohms(330))),
+        "LED" => ("LED", Some(Property::Color(Color::Red))),
         "Potentiometer" => ("Potentiometer", Some(Property::Ohms(10000))),
         "Capacitor" => ("Capacitor", Some(Property::Picofarads(100000))),
         "Inductor" => ("Inductor", Some(Property::Nanohenries(10000))),
@@ -355,10 +351,6 @@ impl Design {
     /// The same design with another value of a part.
     fn with(&self, id: &str, value: Property) -> Self {
         let mut changed = self.clone();
-        // Older labels such as "330 Ω" name a value themselves.
-        if let Some(part) = changed.parts.get_mut(id) {
-            *part = component(part).0.to_owned();
-        }
         changed.properties.insert(id.into(), value);
         changed
     }

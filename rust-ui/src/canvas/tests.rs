@@ -329,3 +329,109 @@ fn an_led_matrix_renders_per_led_dimming_levels() {
     assert!(reds[0] > reds[1] && reds[1] > reds[2] && reds[2] > reds[3], "{:?}", &reds[..4]);
     assert_eq!(reds[3], rgb(0x3a2a2c).r());
 }
+
+#[test]
+fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
+    let ctx = Context::default();
+    crate::theme::setup(&ctx);
+    let mut canvas = Canvas::default();
+    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(800., 500.));
+    canvas.zoom = 1.;
+    canvas.pan = Vec2::ZERO;
+    let step = |canvas: &mut Canvas, events: Vec<Event>| {
+        let input = RawInput { screen_rect: Some(bounds), events, ..Default::default() };
+        ctx.run(input, |ctx| {
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                let res = ui.interact(bounds, Id::new("canvas-cam-test"), Sense::click_and_drag());
+                canvas.view(ui, bounds, &res);
+            });
+        })
+    };
+    let pointer = pos2(300., 200.);
+    step(&mut canvas, vec![Event::PointerMoved(pointer)]);
+
+    // 1. Two-finger touchpad scroll pans smoothly in 2D without changing zoom.
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(40., -30.),
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let after_one = canvas.pan;
+    assert_eq!(canvas.zoom, 1.);
+    assert!(after_one.x > 0. && after_one.x < 40., "glides smoothly: {after_one:?}");
+    for _ in 0..25 {
+        step(&mut canvas, vec![]);
+    }
+    assert!((canvas.pan - vec2(40., -30.)).length() < 0.5, "{:?}", canvas.pan);
+    assert_eq!(canvas.zoom, 1.);
+
+    // 2. Small Ctrl+touchpad scroll zooms proportionally (no runaway jump).
+    let before_zoom = canvas.zoom;
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., 2.),
+            modifiers: Modifiers::COMMAND,
+        }],
+    );
+    for _ in 0..25 {
+        step(&mut canvas, vec![]);
+    }
+    let ratio = canvas.zoom / before_zoom;
+    assert!(ratio > 1.005 && ratio < 1.02, "small touchpad delta stays gentle: {ratio}");
+
+    // 3. Pinch gesture zooms smoothly around the pointer.
+    let before_pinch = canvas.zoom;
+    step(&mut canvas, vec![Event::Zoom(1.25)]);
+    assert!(canvas.zoom > before_pinch && canvas.zoom < before_pinch * 1.25, "pinch glides smoothly");
+    for _ in 0..25 {
+        step(&mut canvas, vec![]);
+    }
+    assert!((canvas.zoom / before_pinch - 1.25).abs() < 0.01, "pinch settles: {}", canvas.zoom / before_pinch);
+
+    // 4. Mouse wheel zooms smoothly; Shift+wheel pans horizontally.
+    let before_wheel = canvas.zoom;
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE }],
+    );
+    for _ in 0..25 {
+        step(&mut canvas, vec![]);
+    }
+    assert!(canvas.zoom > before_wheel * 1.15 && canvas.zoom < before_wheel * 1.20);
+
+    let before_shift = canvas.pan;
+    let zoom_before_shift = canvas.zoom;
+    step(
+        &mut canvas,
+        vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::SHIFT }],
+    );
+    for _ in 0..25 {
+        step(&mut canvas, vec![]);
+    }
+    assert_eq!(canvas.zoom, zoom_before_shift);
+    assert!((canvas.pan.x - before_shift.x - crate::theme::LINE_SCROLL_SPEED).abs() < 0.5);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_touchpad_scroll_boost_skips_zoom_and_mouse_wheel() {
+    let mut events = vec![
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(10., -20.), modifiers: Modifiers::NONE },
+        Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 10.), modifiers: Modifiers::COMMAND },
+        Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE },
+    ];
+    crate::app::scale_linux_touchpad_scroll(&mut events);
+    assert_eq!(
+        events,
+        vec![
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(15., -30.), modifiers: Modifiers::NONE },
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 10.), modifiers: Modifiers::COMMAND },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE },
+        ]
+    );
+}

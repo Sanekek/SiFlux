@@ -156,8 +156,8 @@ impl Buzzer {
 
     /// The mouse wheel, and the arrow keys while the speaker has the focus.
     fn nudge(&mut self, ui: &Ui, focus: bool) {
-        // A notch of the wheel is 40 points, or 5 percent.
-        self.scrolled += ui.input(|i| i.smooth_scroll_delta.y) / 8.;
+        // One notch of the wheel is 5 percent.
+        self.scrolled += ui.input(|i| i.smooth_scroll_delta.y) / (crate::theme::LINE_SCROLL_SPEED / 5.);
         let mut by = self.scrolled.trunc();
         self.scrolled -= by;
         if focus {

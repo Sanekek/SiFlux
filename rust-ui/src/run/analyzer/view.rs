@@ -475,7 +475,7 @@ impl Analyzer {
                     ui.input_mut(|i| (std::mem::take(&mut i.smooth_scroll_delta), f64::from(i.zoom_delta())));
                 if scroll.y != 0. || pinch != 1. {
                     let anchor = f64::from((at.x - plot.left()) / plot.width());
-                    self.zoom((-f64::from(scroll.y) / 200.).exp() / pinch, anchor);
+                    self.zoom((-f64::from(scroll.y) / 260.).exp() / pinch, anchor);
                 }
                 if scroll.x != 0. {
                     self.look(self.end() - f64::from(scroll.x / plot.width()) * self.span());

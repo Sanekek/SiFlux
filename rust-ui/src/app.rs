@@ -728,6 +728,19 @@ fn along(ctx: &Context) -> Option<bool> {
     pressed(Key::ArrowLeft).then_some(true).or_else(|| pressed(Key::ArrowRight).then_some(false))
 }
 
+/// Wayland touchpads report raw unaccelerated surface deltas that feel slow
+/// compared to native apps. Boost non-zoom point scroll gently on Linux.
+#[cfg(target_os = "linux")]
+pub(crate) fn scale_linux_touchpad_scroll(events: &mut [Event]) {
+    for event in events {
+        if let Event::MouseWheel { unit: MouseWheelUnit::Point, delta, modifiers } = event
+            && !modifiers.command
+        {
+            *delta *= 1.5;
+        }
+    }
+}
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         // Another program can only have changed the file while its window was in front.
@@ -735,6 +748,8 @@ impl eframe::App for App {
         {
             self.read_shortcuts(ctx);
         }
+        #[cfg(target_os = "linux")]
+        scale_linux_touchpad_scroll(&mut input.events);
         crate::shortcuts::current(ctx).translate(&mut input.events, &mut self.keys_down);
     }
 

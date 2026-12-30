@@ -149,6 +149,7 @@ pub struct Canvas {
     pub changed: bool,
     zoom: f32,
     pan: Vec2,
+    camera: view::SmoothCamera,
     selected: Selection,
     pending: Option<String>,
     undo: VecDeque<Step>,

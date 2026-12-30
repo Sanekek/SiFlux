@@ -32,6 +32,7 @@ pub struct Review {
     mode: Mode,
     zoom: f32,
     pan: Vec2,
+    camera: super::view::SmoothCamera,
     sketch: bool,
     pub diff: String,
     /// Where the change comes from.
@@ -106,6 +107,7 @@ impl Review {
             mode: Mode::Changes,
             zoom: 1.,
             pan: Vec2::ZERO,
+            camera: super::view::SmoothCamera::default(),
             sketch: base.files != next.files,
             diff,
             source: "Applied · Read only",
@@ -231,16 +233,13 @@ impl Review {
         let fit = (bounds.width() / area.width()).min(bounds.height() / area.height()).min(1.4);
         let response = ui.interact(bounds, ui.id().with("comparison"), Sense::drag());
         if response.dragged() {
+            self.camera.clear();
             self.pan += response.drag_delta();
         }
         if let Some(pos) = response.hover_pos() {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll != 0. {
-                let next = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.35, (2.5 / fit).min(64.));
-                self.pan += (pos - bounds.center() - self.pan) * (1. - next / self.zoom);
-                self.zoom = next;
-            }
+            self.camera.take_input(ui, pos);
         }
+        self.camera.advance(ui, bounds, fit, 0.35..=((2.5 / fit).min(64.)), &mut self.zoom, &mut self.pan);
         response.on_hover_cursor(CursorIcon::Grab);
         let z = (fit * self.zoom).min(2.5);
         let view = paint::View { bounds, z, zero: bounds.center() + self.pan - area.center().to_vec2() * z };
@@ -296,9 +295,12 @@ impl Review {
         let fit = Rect::from_min_size(r.right_top() + vec2(-54., 6.), vec2(46., 30.));
         if self.mode != Mode::Diff
             && flat(ui, fit, "Fit", false)
-                .on_hover_text("Fit both versions · Drag to pan · Scroll to zoom")
+                .on_hover_text(
+                    "Fit both versions · Drag or two-finger scroll to pan · Scroll or Ctrl+scroll to zoom",
+                )
                 .clicked()
         {
+            self.camera.clear();
             self.pan = Vec2::ZERO;
             self.zoom = 1.;
         }
@@ -379,11 +381,28 @@ fn camera_survives_mode_changes_and_fit_resets_it() {
         &mut review,
         vec![
             Event::PointerMoved(pos2(230., 210.)),
-            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0., 20.), modifiers: Modifiers::NONE },
+            Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0., 1.), modifiers: Modifiers::NONE },
         ],
     );
+    for _ in 0..20 {
+        frame(&mut review, vec![]);
+    }
     let camera = (review.zoom, review.pan);
     assert!(camera.0 > 1. && camera.1 != Vec2::ZERO);
+    // Two-finger touchpad scroll pans without changing zoom.
+    frame(
+        &mut review,
+        vec![
+            Event::PointerMoved(pos2(230., 210.)),
+            Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(18., -12.), modifiers: Modifiers::NONE },
+        ],
+    );
+    for _ in 0..20 {
+        frame(&mut review, vec![]);
+    }
+    assert_eq!(review.zoom, camera.0);
+    assert!((review.pan - camera.1 - vec2(18., -12.)).length() < 0.5);
+    let camera = (review.zoom, review.pan);
     click(&mut review, pos2(35., 20.));
     assert!(review.mode == Mode::Before);
     click(&mut review, pos2(177., 20.));

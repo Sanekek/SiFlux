@@ -1,6 +1,132 @@
 //! Canvas viewport camera, hints, pin-plan formatting and signal-highlight queries.
 use super::*;
 
+/// Remaining pan and log-zoom motion that glides smoothly across frames.
+#[derive(Default)]
+pub(super) struct SmoothCamera {
+    pan: Vec2,
+    zoom: f32,
+    anchor: Pos2,
+}
+
+impl SmoothCamera {
+    pub(super) fn clear(&mut self) {
+        self.pan = Vec2::ZERO;
+        self.zoom = 0.;
+    }
+
+    /// Reads wheel, touchpad and pinch events while hovering `pos`.
+    /// Returns true if any camera input arrived this frame.
+    pub(super) fn take_input(&mut self, ui: &Ui, pos: Pos2) -> bool {
+        let mut moved = false;
+        let zoom_mod = ui.ctx().options(|o| o.input_options.zoom_modifier);
+        let horiz_mod = ui.ctx().options(|o| o.input_options.horizontal_scroll_modifier);
+        ui.input(|i| {
+            for event in &i.events {
+                match *event {
+                    Event::MouseWheel { unit, delta, modifiers } => {
+                        if delta == Vec2::ZERO {
+                            continue;
+                        }
+                        moved = true;
+                        let is_zoom = modifiers.matches_any(zoom_mod);
+                        let is_horiz = modifiers.matches_any(horiz_mod);
+                        match unit {
+                            MouseWheelUnit::Point => {
+                                if is_zoom {
+                                    // Ctrl/Cmd + two-finger scroll zooms proportionally.
+                                    self.zoom += (delta.x + delta.y) / 180.;
+                                    self.anchor = pos;
+                                } else {
+                                    // Two-finger touchpad scroll pans smoothly in 2D.
+                                    self.pan += delta;
+                                }
+                            }
+                            MouseWheelUnit::Line => {
+                                if is_horiz && !is_zoom {
+                                    self.pan.x += (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED;
+                                } else {
+                                    if delta.y != 0. {
+                                        self.zoom += delta.y * 0.16;
+                                        self.anchor = pos;
+                                    }
+                                    if delta.x != 0. {
+                                        self.pan.x += delta.x * crate::theme::LINE_SCROLL_SPEED;
+                                    }
+                                }
+                            }
+                            MouseWheelUnit::Page => {
+                                if is_horiz && !is_zoom {
+                                    self.pan.x += (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED * 3.;
+                                } else if delta.y != 0. {
+                                    self.zoom += delta.y * 0.5;
+                                    self.anchor = pos;
+                                }
+                            }
+                        }
+                    }
+                    Event::Zoom(factor) if factor > 0. && (factor - 1.).abs() > f32::EPSILON => {
+                        moved = true;
+                        self.zoom += factor.ln();
+                        self.anchor = pos;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        moved
+    }
+
+    /// Advances smooth pan and zoom for this frame, keeping `anchor` fixed on screen.
+    pub(super) fn advance(
+        &mut self,
+        ui: &Ui,
+        bounds: Rect,
+        fit: f32,
+        zoom_range: std::ops::RangeInclusive<f32>,
+        zoom: &mut f32,
+        pan: &mut Vec2,
+    ) {
+        if self.pan == Vec2::ZERO && self.zoom == 0. {
+            return;
+        }
+        let dt = ui.input(|i| i.stable_dt).clamp(1. / 240., 0.1);
+        let t = eframe::egui::emath::exponential_smooth_factor(0.95, 0.08, dt);
+        if self.pan != Vec2::ZERO {
+            let step = if self.pan.length_sq() < 0.25 * 0.25 {
+                std::mem::take(&mut self.pan)
+            } else {
+                let s = self.pan * t;
+                self.pan -= s;
+                s
+            };
+            *pan += step;
+        }
+        if self.zoom != 0. {
+            let step = if self.zoom.abs() < 0.001 {
+                std::mem::take(&mut self.zoom)
+            } else {
+                let s = self.zoom * t;
+                self.zoom -= s;
+                s
+            };
+            let prev_z = (*zoom * fit).min(2.5);
+            let next_zoom = (*zoom * step.exp()).clamp(*zoom_range.start(), *zoom_range.end());
+            let next_z = (next_zoom * fit).min(2.5);
+            if prev_z > 0. {
+                *pan += (self.anchor - bounds.center() - *pan) * (1. - next_z / prev_z);
+            }
+            if (next_zoom - *zoom).abs() < f32::EPSILON {
+                self.zoom = 0.;
+            }
+            *zoom = next_zoom;
+        }
+        if self.pan != Vec2::ZERO || self.zoom != 0. {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 impl Canvas {
     pub(super) fn hint(&self, ctx: &Context) -> String {
         if !self.error.is_empty() {
@@ -188,6 +314,7 @@ impl Canvas {
                 .min(limit);
             self.zoom = z / view_fit(bounds);
             self.pan = (pos2(400., 205.) - scene.center()) * z;
+            self.camera.clear();
         }
     }
     /// Whether all parts and wires are in sight.
@@ -204,22 +331,17 @@ impl Canvas {
         if self.zoom == 0. {
             self.fit_scene(bounds, 1.1);
         }
-        let mut z = (self.zoom * fit).min(2.5);
         let center = pos2(400., 205.);
         if self.gesture.is_none()
             && self.live.drag.is_none()
             && (!res.ctx.is_using_pointer() || self.live.editor.is_none())
             && let Some(pos) = res.hover_pos()
+            && self.camera.take_input(ui, pos)
         {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll != 0. {
-                self.live.auto_fit = false;
-                self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.02, 2.5 / fit);
-                let next = self.zoom * fit;
-                self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
-                z = next;
-            }
+            self.live.auto_fit = false;
         }
+        self.camera.advance(ui, bounds, fit, 0.02..=(2.5 / fit), &mut self.zoom, &mut self.pan);
+        let mut z = (self.zoom * fit).min(2.5);
         if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {
             let area = self
                 .selected
@@ -233,6 +355,7 @@ impl Canvas {
                 ))
             {
                 self.pan = (center - area.center()) * z;
+                self.camera.clear();
             }
         }
         if self.pin_accent.as_ref().is_some_and(|(_, until)| ui.input(|i| i.time >= *until)) {
@@ -267,6 +390,7 @@ impl Canvas {
         if let Some(at) = self.inspector.locate.take() {
             self.live.auto_fit = false;
             self.pan = (center - at) * z;
+            self.camera.clear();
         }
         self.whole = self.shows_whole(bounds);
         paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }

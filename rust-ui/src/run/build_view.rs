@@ -127,7 +127,7 @@ impl BuildView {
             if copied {
                 text(ui.painter(), copy.rect.center(), Align2::CENTER_CENTER, "✔", 13., TEAL);
             } else {
-                copy_icon(ui.painter(), copy.rect.center(), INK);
+                copy_icon(ui.painter(), copy.rect.center(), if copy.hovered() { INK } else { ICON });
             }
             if copy.clicked()
                 && let Some(report) = &self.report

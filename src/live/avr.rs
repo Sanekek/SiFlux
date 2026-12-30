@@ -1,11 +1,11 @@
-//! Runs AVR firmware in the simulator: fixed checks and live circuits.
+//! Runs AVR firmware in the interactive simulator.
 use super::{
     clock::Target,
     debug::{Debugger, Reason},
     devices::Devices,
 };
 use crate::{
-    Event, MAX_EVENTS, Result, Trace,
+    Result,
     design::{
         adc_pins,
         analog::adc::{Feed, Plan},
@@ -23,8 +23,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Serial text that a check keeps.
-const TAIL: usize = 4096;
 /// Serial text that waits for the panel, which may be hidden and not ask for a while.
 const PANEL_TAIL: usize = 65_536;
 /// Looks at the controls per simulated second.
@@ -43,91 +41,6 @@ fn stopped(error: siflux_avr::Error) -> String {
 /// What a sketch used that the simulator does not model.
 fn gaps(avr: &Avr) -> Vec<String> {
     avr.gaps().iter().map(ToString::to_string).collect()
-}
-
-/// A few pins with every change of their level and direction.
-struct Watch<const N: usize> {
-    pins: [Pin; N],
-    end: u64,
-    changes: Vec<(u64, [(bool, bool); N])>,
-    /// When the list was full.
-    full: Option<u64>,
-    uart: usize,
-    serial: Vec<u8>,
-    sent: u64,
-}
-
-impl<const N: usize> Watch<N> {
-    fn new(pins: [Pin; N], target: Target, end: u64) -> Self {
-        let changes = vec![(0, [(false, false); N])];
-        Self { pins, end, changes, full: None, uart: target.uart(), serial: vec![], sent: 0 }
-    }
-
-    /// Run to `until`, or to the end of the slice in which the list filled up.
-    fn run(&mut self, avr: &mut Avr, until: u64, control: &Control, deadline: Instant) -> Result<()> {
-        while avr.cycle() < until && self.full.is_none() {
-            control.check(deadline)?;
-            let slice = avr.cycle() + u64::from(avr.clock_hz()) / RATE;
-            avr.run(self, slice.min(until)).map_err(stopped)?;
-        }
-        Ok(())
-    }
-}
-
-impl<const N: usize> Host for Watch<N> {
-    fn pins(&mut self, cycle: u64, port: char, pins: Pins) {
-        let &(last, before) = self.changes.last().expect("starts with one entry");
-        let mut state = before;
-        for (pin, state) in self.pins.iter().zip(&mut state) {
-            if pin.port == port {
-                *state = (pins.levels >> pin.bit & 1 != 0, pins.outputs >> pin.bit & 1 != 0);
-            }
-        }
-        if state == before || cycle >= self.end || self.full.is_some() {
-        } else if cycle == last {
-            self.changes.pop();
-            // Two changes in one cycle can cancel each other.
-            if self.changes.last().is_none_or(|c| c.1 != state) {
-                self.changes.push((cycle, state));
-            }
-        } else if self.changes.len() == MAX_EVENTS {
-            self.full = Some(cycle);
-        } else {
-            self.changes.push((cycle, state));
-        }
-    }
-
-    fn serial(&mut self, _cycle: u64, uart: usize, byte: u8) {
-        if uart == self.uart {
-            self.sent += 1;
-            if self.serial.len() < TAIL {
-                self.serial.push(byte);
-            }
-        }
-    }
-}
-
-pub(super) struct Observed {
-    pub trace: Trace,
-    /// The first bytes a sketch sent, and how many it sent in all.
-    pub uart: Vec<u8>,
-    pub sent: u64,
-    pub unmodeled: Vec<String>,
-}
-
-/// Four simulated seconds of pin 13.
-pub(super) fn observe(control: &Control, target: Target, flash: &[u8], deadline: Instant) -> Result<Observed> {
-    let end = 4 * target.clock.hz();
-    let mut avr = start(target, flash)?;
-    let mut watch = Watch::new([target.d13()], target, end);
-    watch.run(&mut avr, end, control, deadline)?;
-    let events = watch
-        .changes
-        .iter()
-        .map(|&(cycle, [(high, output)])| Event { cycle, output: Some(output), high })
-        .collect();
-    let trace = Trace { events, end_exclusive: watch.full.unwrap_or(end), truncated: watch.full.is_some() };
-    Ok(Observed { trace, uart: watch.serial, sent: watch.sent, unmodeled: gaps(&avr) })
 }
 
 /// Everything wired to the board. Bit n of a mask is Arduino pin n.

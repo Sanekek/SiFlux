@@ -281,7 +281,6 @@ fn show_idle(ui: &mut Ui, wiring: bool) {
             (Shortcut::Build, "Build sketch"),
             (Shortcut::Run, "Run live"),
             (Shortcut::Upload, "Program for the board"),
-            (Shortcut::Check, "Check"),
         ] {
             let key = key.label(ui.ctx());
             if key.is_empty() {

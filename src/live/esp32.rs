@@ -244,7 +244,7 @@ pub(super) fn build(
     preflight(root, board)?;
     let simulator = if sketch.simulate {
         let machine = qemu::machine(board.id).ok_or("No ESP simulator for this board")?;
-        Some(qemu::preflight(root, machine, sketch.panel.is_some())?)
+        Some(qemu::preflight(root, machine)?)
     } else {
         None
     };

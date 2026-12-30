@@ -52,15 +52,9 @@ impl Analyzer {
         let meta = format!(
             "SiFlux | {} | {} | {hz} Hz | input SHA256 {} | ticks {lo}..{hi} | {} | ADC solver mV",
             self.backend,
-            if self.replay {
-                "recorded check"
-            } else if self.host {
-                "host polls, changes can be missed"
-            } else {
-                "virtual time"
-            },
+            if self.host { "host polls, changes can be missed" } else { "virtual time" },
             self.identity,
-            if self.failed || self.partial { "incomplete" } else { "display window" },
+            if self.failed { "incomplete" } else { "display window" },
         );
         move || {
             if lanes.is_empty() {

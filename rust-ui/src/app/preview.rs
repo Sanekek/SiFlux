@@ -32,14 +32,6 @@ pub const SCENARIOS: &[Scenario] = &[
         title: "Build failure",
         build: || Ok(Content::Monitor(Box::new(Monitor::preview_build(build_log())))),
     },
-    Scenario {
-        title: "D13 trace",
-        build: || {
-            let mut monitor = Monitor::default();
-            monitor.replay(false)?;
-            Ok(Content::Monitor(Box::new(monitor)))
-        },
-    },
     Scenario { title: "Chat reply", build: || Ok(Content::Chat) },
     Scenario { title: "Source diff", build: || Ok(Content::SourceDiff) },
 ];

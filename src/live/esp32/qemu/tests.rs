@@ -1,59 +1,10 @@
 use super::*;
-use crate::{Verdict, score};
-
-#[test]
-fn virtual_time_and_incomplete_observations() {
-    let mut raw = String::from("0 0\n1000000 2\n");
-    for i in 4..18 {
-        raw.push_str(&format!("{} {}\n", i * 250_000_000u64, 3 - i % 2));
-    }
-    let verdict = |text: &str| score(&parse(text.as_bytes()).unwrap()).verdict;
-    assert_eq!(verdict(&raw), Verdict::Inconclusive);
-    let end = "end 4500000000\n";
-    assert_eq!(verdict(&format!("{raw}overflow\n{end}")), Verdict::Inconclusive);
-    raw.push_str(end);
-    assert_eq!(verdict(&raw), Verdict::Pass);
-    assert_eq!(verdict(&raw.replace("1000000 2", "500000001 2")), Verdict::Inconclusive);
-    assert_eq!(verdict(&raw.replace("1000000000 3\n", "1000000000 1\n")), Verdict::Fail);
-    for bad in ["0 1", "0 0\n1 4", "0 0\n4500000000 2", "0 0\nend 4500000000\n2 3", "UART says pass"] {
-        assert!(parse(bad.as_bytes()).is_err());
-    }
-}
-
-#[test]
-fn c6_requires_its_own_rom_without_breaking_c3() -> Result<()> {
-    let root = env::temp_dir().canonicalize()?.join(new_id("c6")?);
-    let dir = root.join("esp-qemu");
-    fs::create_dir_all(&dir)?;
-    let mut pins = json!({"patch":sha(PATCH),"sources":{"qemu":QEMU_SHA256}});
-    for name in files("esp32c3") {
-        fs::write(dir.join(name), name)?;
-        pins[*name] = json!(sha(name.as_bytes()));
-    }
-    write_json(&dir, "ready.json", &pins)?;
-    preflight(&root, "esp32c3", false)?;
-    assert!(preflight(&root, "esp32s2", false).unwrap_err().to_string().contains("--s2"));
-    let s2 = observer_dir(&root, "esp32s2");
-    fs::create_dir(&s2)?;
-    write_json(&s2, "ready.json", &pins)?;
-    assert!(preflight(&root, "esp32s2", false).unwrap_err().to_string().contains("version mismatch"));
-    assert!(preflight(&root, "esp32c6", false).unwrap_err().to_string().contains("--add-c6"));
-    pins["esp32c6-rom.bin"] = json!(sha(b"c6"));
-    write_json(&dir, "ready.json", &pins)?;
-    fs::write(dir.join("esp32c6-rom.bin"), b"c3")?;
-    assert!(preflight(&root, "esp32c6", false).is_err());
-    fs::write(dir.join("esp32c6-rom.bin"), b"c6")?;
-    preflight(&root, "esp32c6", false)?;
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
 
 #[test]
 fn panel_requires_its_own_verified_worker() -> Result<()> {
     let root = env::temp_dir().canonicalize()?.join(new_id("panel")?);
     let dir = root.join(SIM_FOLDER);
-    assert_ne!(dir, observer_dir(&root, "esp32c3"));
-    assert!(preflight(&root, "esp32c3", true).unwrap_err().to_string().contains("Compiler setup"));
+    assert!(preflight(&root, "esp32c3").unwrap_err().to_string().contains("Compiler setup"));
     fs::create_dir_all(dir.join("lib"))?;
     let mut pins = json!({"patch":sha(PATCH),"sources":{"qemu":QEMU_SHA256}});
     for name in files("esp32c3") {
@@ -63,23 +14,23 @@ fn panel_requires_its_own_verified_worker() -> Result<()> {
     fs::write(dir.join("lib/libglib.dylib"), b"dylib")?;
     pins["libs"] = json!({"lib/libglib.dylib": sha(b"dylib")});
     write_json(&dir, "ready.json", &pins)?;
-    assert!(preflight(&root, "esp32c3", true).is_err());
+    assert!(preflight(&root, "esp32c3").is_err());
     pins["panel"] = json!(sha(PANEL));
     write_json(&dir, "ready.json", &pins)?;
-    preflight(&root, "esp32c3", true)?;
+    preflight(&root, "esp32c3")?;
     fs::write(dir.join("lib/libglib.dylib"), b"tampered")?;
-    assert!(preflight(&root, "esp32c3", true).is_err());
+    assert!(preflight(&root, "esp32c3").is_err());
     fs::write(dir.join("lib/libglib.dylib"), b"dylib")?;
     for bad in ["../escape", "/abs/lib.dylib", "", "./lib/libglib.dylib"] {
         assert!(!safe_rel_path(bad), "{bad}");
     }
     pins["libs"] = json!(["not-an-object"]);
     write_json(&dir, "ready.json", &pins)?;
-    assert!(preflight(&root, "esp32c3", true).is_err());
+    assert!(preflight(&root, "esp32c3").is_err());
     pins["libs"] = json!({"lib/libglib.dylib": sha(b"dylib")});
     write_json(&dir, "ready.json", &pins)?;
     fs::write(dir.join(files("esp32c3")[0]), "changed")?;
-    assert!(preflight(&root, "esp32c3", true).is_err());
+    assert!(preflight(&root, "esp32c3").is_err());
     fs::remove_dir_all(root)?;
     Ok(())
 }

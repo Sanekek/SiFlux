@@ -448,21 +448,7 @@ impl App {
         } else if self.panes.section == 1 {
             let mut inspector = pane(&mut body, area.shrink(9.), "inspector");
             let stale = self.stale();
-            let measured = self.monitor.result["measurement"].is_object();
             if self.project.graph.is_some() {
-                if measured {
-                    let kind = if self.monitor.source.is_none() {
-                        "Replay"
-                    } else if stale {
-                        "Previous snapshot"
-                    } else {
-                        "Check"
-                    };
-                    if inspector.button(format!("{kind} · Open trace")).clicked() {
-                        self.monitor.show = true;
-                        self.monitor.tab = 1;
-                    }
-                }
                 self.canvas.pins(
                     &mut inspector,
                     self.monitor.sample,
@@ -476,13 +462,6 @@ impl App {
                 if self.canvas.locating() {
                     self.wiring = true;
                 }
-            } else if measured {
-                if self.monitor.source.is_none() {
-                    inspector.strong("Replay");
-                }
-                ScrollArea::vertical()
-                    .id_salt("trace-inspector")
-                    .show(&mut inspector, |ui| self.monitor.inspector(ui, stale));
             } else if self.monitor.analyzer.available() {
                 if stale {
                     inspector.colored_label(AMBER, "Previous snapshot");
@@ -491,9 +470,7 @@ impl App {
                 inspector.label("Pins that never changed stand below the signals. Click one to show it.");
             } else {
                 inspector.strong("No circuit");
-                inspector.label(
-                    "Use Project → Add wiring to sketch to inspect pins, or Tools → Replay to view a saved trace.",
-                );
+                inspector.label("Use Project → Add wiring to sketch to inspect pins.");
             }
         } else {
             let at = heading.right_center() - vec2(21., 0.);

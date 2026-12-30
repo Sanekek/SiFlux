@@ -87,11 +87,11 @@ impl Default for View {
 }
 
 impl View {
-    /// `replay` showed all of a finished check.
-    pub(super) fn restart(&self, replay: bool) -> Self {
-        Self { span: self.span, whole: self.whole && !replay, keys: self.keys.again(), ..Self::default() }
+    pub(super) fn restart(&self) -> Self {
+        Self { span: self.span, whole: self.whole, keys: self.keys.again(), ..Self::default() }
     }
 
+    #[cfg(test)]
     pub(super) fn fit(&mut self) {
         self.whole = true;
     }

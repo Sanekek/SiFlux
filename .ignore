@@ -5,7 +5,6 @@ LICENSE
 tools/licenses/
 Cargo.lock
 docs/bench-log.md
-tests/recorded/
 fixtures/debugger/*.elf
 **/testdata/
 rust-ui/assets/

@@ -37,9 +37,8 @@ pub fn check_build(board: &str) -> Result<()> {
 }
 pub use crate::live::{AVRDUDE, PROGRAMS, ProgramFile, check_host, packages, tool};
 use crate::{
-    Result, Trace, live,
+    Result, live,
     process::{self, Control},
-    score, summary,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -165,8 +164,6 @@ pub(crate) struct Sketch {
     #[serde(default)]
     pub libraries: Vec<crate::library::Source>,
     pub simulate: bool,
-    #[serde(default)]
-    pub live: bool,
     /// Build with debug information, so that the live simulation can stop at lines.
     #[serde(default)]
     pub debug: bool,
@@ -190,7 +187,7 @@ pub use crate::language;
 pub fn rename_folders(text: &str, folders: &[(&std::path::Path, &str)]) -> String {
     process::redact(text, folders, cfg!(windows))
 }
-pub use crate::live::{can_check, can_simulate, check_pin, check_simulate};
+pub use crate::live::{can_simulate, check_simulate};
 
 impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
@@ -204,10 +201,7 @@ impl Sketch {
         if sketch.simulate && !can_simulate(sketch.board.id) {
             return Err(crate::live::NO_SIMULATOR.into());
         }
-        if sketch.live && !sketch.simulate {
-            return Err("A live run needs the simulator. Set simulate to true.".into());
-        }
-        if sketch.debug && !sketch.live {
+        if sketch.debug && !sketch.simulate {
             return Err("The debugger needs a live simulation. Use Run.".into());
         }
         if sketch.debug && !can_debug(sketch.board.id) {
@@ -363,28 +357,6 @@ pub fn check_file_paths<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<
     Ok(())
 }
 
-pub fn measurement(trace: &Trace, uart: &[u8], backend: &str) -> Value {
-    let report = score(trace);
-    let mut data = summary(&report);
-    data["backend"] = json!(backend);
-    display_measurement(trace, uart, data)
-}
-
-pub(crate) fn display_measurement(trace: &Trace, uart: &[u8], mut data: Value) -> Value {
-    data["uart"] = json!(uart);
-    data["truncated"] = json!(trace.truncated);
-    data["end_exclusive"] = json!(trace.end_exclusive);
-    // The display never receives an unbounded event vector. Score every edge
-    // first, then send a contiguous window around the first offending period.
-    let index =
-        data["first_violation_cycle"].as_u64().map(|t| trace.events.partition_point(|e| e.cycle < t)).unwrap_or(0);
-    let start = index.saturating_sub(128);
-    let end = trace.events.len().min(start + 256);
-    data["events"] = json!(&trace.events[start..end]);
-    data["omitted"] = json!(trace.events.len() - (end - start));
-    data
-}
-
 fn validated_panel(data: &Value) -> Result<Panel> {
     let mut checked = crate::design::describe(&serde_json::to_vec(data)?)?;
     if checked["ready"] != true {
@@ -432,16 +404,6 @@ fn request_with_tools(
     live::check_host(sketch.board.family())?;
     crate::platform::check_tool_support()?;
     lock()?.desktop(control, &sketch)
-}
-
-/// Replay the bundled trace without a simulator or any access to tools.
-pub fn replay(slow: bool) -> Result<Value> {
-    let (trace, uart): (&[u8], &[u8]) = if slow {
-        (include_bytes!("../tests/recorded/1hz.json"), b"PASS 2 Hz\r\n")
-    } else {
-        (include_bytes!("../tests/recorded/2hz.json"), b"")
-    };
-    Ok(measurement(&serde_json::from_slice(trace)?, uart, "Replay · SiFlux AVR"))
 }
 
 /// Every board, as JSON.
@@ -500,14 +462,10 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
 fn prepared(input: &[u8]) -> Result<Sketch> {
     let mut sketch = Sketch::parse(input)?;
     if sketch.simulate {
-        match &sketch.circuit {
-            Some(data) => sketch.panel = Some(validated_panel(data)?),
-            None if sketch.live => sketch.panel = Some(Panel::default()),
-            None if !can_check(sketch.board.id, false) => {
-                return Err("The check of a sketch without wiring watches GPIO13, which is not pin 13 of this board. Add wiring, or use Run.".into());
-            }
-            None => (),
-        }
+        sketch.panel = Some(match &sketch.circuit {
+            Some(data) => validated_panel(data)?,
+            None => Panel::default(),
+        });
     }
     Ok(sketch)
 }

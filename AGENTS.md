@@ -1,7 +1,7 @@
 # SiFlux
 
 Embedded IDE: a Rust desktop (`rust-ui/`, binary `siflux`) on a Rust engine
-(repository root, binary `embedded-lab`). One Cargo workspace. Linux x86-64 runs
+(repository root, crate `embedded-lab`). One Cargo workspace. Linux x86-64 runs
 everything. Windows and macOS lack a few features, see
 [roadmap](docs/roadmap.md#systems).
 
@@ -9,12 +9,12 @@ everything. Windows and macOS lack a few features, see
 
 | Path | Package | Contents and guide |
 | --- | --- | --- |
-| `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `scoring`, `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `language`, `library`, `process`, `platform`, `cli` ([cli](docs/cli.md)) |
+| `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `language`, `library`, `process`, `platform` |
 | `avr/` | `siflux-avr` | Dependency-free AVR simulator ([avr](docs/avr.md)) |
 | `wires/` | `siflux-wires` | Dependency-free schematic wire router ([design](docs/design.md#wires)) |
 | `rust-ui/src/` | `siflux` | `app`, `shell`, `editor`, `canvas` ([design](docs/design.md)), `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant` ([assistant](docs/assistant.md)), `markdown`, `device` ([hardware](docs/hardware.md)), `setup` ([setup](docs/setup.md)), `licenses`, `tests` |
 | `tools/` | — | Pinned downloads, ESP32 simulator installer, QEMU additions, license texts |
-| `tests/` | — | Rust and Python tests, `recorded/` simulator traces |
+| `tests/` | — | Rust and Python tests |
 | `fixtures/` | — | Sample sketches and circuits |
 | `docs/` | — | One guide per area: [architecture](docs/architecture.md), [decisions](docs/decisions.md), [desktop](docs/desktop.md), [roadmap](docs/roadmap.md), [safety](docs/safety.md), [testing](docs/testing.md) |
 
@@ -38,7 +38,7 @@ checks or [safety rules](docs/safety.md).
 - For files over ~400 lines, search first to locate relevant lines and read
   slices rather than whole files.
 - `.ignore` excludes licenses, `Cargo.lock`, `docs/bench-log.md`, ELF binaries,
-  recorded traces, testdata and provider assets from default search. Read them
+  testdata and provider assets from default search. Read them
   by path when needed.
 
 ## Branches and pull requests

@@ -1,7 +1,6 @@
 //! Small hand-assembled programs, so this needs no compiler and runs on every system.
 use super::*;
 use crate::{
-    Verdict,
     desktop::capture::{Capture, Signal},
     live::clock::Clock,
 };
@@ -129,45 +128,8 @@ fn pin_maps_match_the_editor() {
             pins.iter().map(ToString::to_string).collect::<std::collections::BTreeSet<_>>().len(),
             pins.len()
         );
-        assert_eq!(pins[13], target.d13(), "{}", board.id);
         assert!(target.channels().len() >= adc_pins(board.id).len());
     }
-}
-
-#[test]
-fn a_check_sees_every_edge_and_the_serial_text() {
-    let quiet = flash(&[&[ldi(8), STS, UCSR0B, ldi(b'A' as u16), STS, UDR0, sbi(DDRB, 5), sbi(PORTB, 5), STAY]]);
-    let seen = observe(&Control::default(), UNO, &quiet, soon()).unwrap();
-    let edges: Vec<_> = seen.trace.events.iter().map(|e| (e.cycle, e.output, e.high)).collect();
-    assert_eq!(edges, [(0, Some(false), false), (8, Some(true), false), (10, Some(true), true)]);
-    assert_eq!((seen.trace.end_exclusive, seen.trace.truncated), (4 * HZ, false));
-    assert_eq!((seen.uart.as_slice(), seen.sent), (b"A".as_slice(), 1));
-    assert!(seen.unmodeled.is_empty());
-    assert_eq!(crate::score(&seen.trace).verdict, Verdict::Fail);
-}
-
-#[test]
-fn a_check_with_too_many_edges_is_inconclusive() {
-    let fast = flash(&[&[sbi(DDRB, 5), sbi(PORTB, 5), cbi(PORTB, 5), rjmp(-3)]]);
-    let seen = observe(&Control::default(), UNO, &fast, soon()).unwrap();
-    assert!(seen.trace.truncated && seen.trace.events.len() == MAX_EVENTS);
-    assert!(seen.trace.end_exclusive > seen.trace.events.last().unwrap().cycle && seen.trace.end_exclusive < HZ);
-    assert_eq!(crate::score(&seen.trace).verdict, Verdict::Inconclusive);
-}
-
-#[test]
-fn checks_stop_on_cancel_deadline_and_crash() {
-    let idle = flash(&[&[STAY]]);
-    let control = Control::default();
-    let late = observe(&control, UNO, &idle, Instant::now()).err().unwrap();
-    assert!(late.to_string().contains("deadline"), "{late}");
-    control.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-    let cancelled = observe(&control, UNO, &idle, soon()).err().unwrap();
-    assert!(cancelled.to_string().contains("cancelled"), "{cancelled}");
-    // A sketch that runs into the empty flash behind it.
-    let lost = observe(&Control::default(), UNO, &flash(&[&[ldi(0)]]), soon()).err().unwrap();
-    assert!(lost.to_string().starts_with("The sketch crashed. "), "{lost}");
-    assert!(observe(&Control::default(), UNO, &[], soon()).is_err());
 }
 
 #[test]
@@ -513,6 +475,9 @@ fn an_echo_pin_must_stay_an_input() {
 fn unmodeled_features_are_named() {
     // CLKPR slows the clock, which the simulator ignores.
     let code = flash(&[&[ldi(0x80), STS, 0x61, ldi(1), STS, 0x61, STAY]]);
-    let seen = observe(&Control::default(), UNO, &code, soon()).unwrap();
-    assert_eq!(seen.unmodeled, ["Changing the CPU clock with CLKPR"]);
+    let mut avr = start(UNO, &code).unwrap();
+    struct Quiet;
+    impl Host for Quiet {}
+    avr.run(&mut Quiet, 20).unwrap();
+    assert_eq!(gaps(&avr), ["Changing the CPU clock with CLKPR"]);
 }

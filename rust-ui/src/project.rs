@@ -50,7 +50,6 @@ pub struct Snapshot {
     pub project: Project,
     pub board: Board,
     pub simulate: bool,
-    pub live: bool,
     pub after: After,
     /// Build for the debugger and start it like this.
     pub debug: Option<Launch>,
@@ -313,12 +312,12 @@ impl Project {
         self.listed_files()
     }
     pub fn snapshot(&self, board: Board, simulate: bool) -> Result<Snapshot> {
-        self.snapshot_with(board, simulate, false, None)
+        self.snapshot_with(board, simulate, None)
     }
     pub fn snapshot_live(&self, board: Board, debug: Option<Launch>) -> Result<Snapshot> {
-        self.snapshot_with(board, true, true, debug)
+        self.snapshot_with(board, true, debug)
     }
-    fn snapshot_with(&self, board: Board, simulate: bool, live: bool, debug: Option<Launch>) -> Result<Snapshot> {
+    fn snapshot_with(&self, board: Board, simulate: bool, debug: Option<Launch>) -> Result<Snapshot> {
         self.check()?;
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
@@ -330,7 +329,7 @@ impl Project {
             })
             .collect();
         let bytes = serde_json::to_vec(&json!({
-            "board":board, "simulate":simulate, "live":live, "debug":debug.is_some(),
+            "board":board, "simulate":simulate, "debug":debug.is_some(),
             "source":self.files[&main], "tabs":tabs, "libraries":libraries,
             "circuit":if simulate { self.graph.as_ref() } else { None }
         }))?;
@@ -339,7 +338,6 @@ impl Project {
             project: self.clone(),
             board,
             simulate,
-            live,
             after: After::Nothing,
             debug,
             requirement,

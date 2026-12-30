@@ -1,8 +1,5 @@
-//! AVR boards: chip, clock and pin numbers. The scorer works at 16 MHz, so slower clocks are
-//! scaled to it.
-use crate::{CLOCK, Event, PERIOD, Report, Trace, score, summary};
-use serde_json::{Value, json};
-use siflux_avr::{Chip, Pin};
+//! AVR boards: chip, clock and pin numbers.
+use siflux_avr::Chip;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Clock {
@@ -30,15 +27,6 @@ impl Target {
             _ => return None,
         };
         Some(Self { chip, clock })
-    }
-
-    /// Arduino pin 13, which has the onboard LED.
-    pub(super) fn d13(self) -> Pin {
-        match self.chip {
-            Chip::Atmega168 | Chip::Atmega328p => Pin::new('B', 5),
-            Chip::Atmega1280 | Chip::Atmega2560 => Pin::new('B', 7),
-            Chip::Atmega32u4 => Pin::new('C', 7),
-        }
     }
 
     /// The UART on pins 0 and 1. `Serial` of the 32U4 is USB, so there it is `Serial1`.
@@ -84,66 +72,8 @@ impl Target {
 impl Clock {
     pub(super) fn hz(self) -> u64 {
         match self {
-            Self::Mhz16 => CLOCK,
-            Self::Mhz8 => CLOCK / 2,
+            Self::Mhz16 => 16_000_000,
+            Self::Mhz8 => 8_000_000,
         }
-    }
-
-    pub(super) fn evaluate(self, trace: &Trace) -> (Report, Value) {
-        if self == Self::Mhz16 {
-            let report = score(trace);
-            let data = summary(&report);
-            return (report, data);
-        }
-        // One 8 MHz cycle spans exactly two reference cycles. Saturating
-        // malformed timestamps stay outside the valid observation window.
-        let mut report = score(&Trace {
-            events: trace.events.iter().map(|e| Event { cycle: e.cycle.saturating_mul(2), ..*e }).collect(),
-            end_exclusive: trace.end_exclusive.saturating_mul(2),
-            truncated: trace.truncated,
-        });
-        report.first_violation_cycle = report.first_violation_cycle.map(|t| t / 2);
-        for i in &mut report.intervals {
-            i.rise /= 2;
-            i.fall /= 2;
-            i.next_rise /= 2;
-            i.period_cycles /= 2;
-            i.high_cycles /= 2;
-        }
-        let mut data = summary(&report);
-        data["clock_hz"] = json!(self.hz());
-        data["expected"]["period_cycles"] = json!(PERIOD.map(|p| p / 2));
-        (report, data)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Verdict;
-
-    #[test]
-    fn eight_mhz_native_cycles_and_invalid_traces() {
-        let event = |cycle, high| Event { cycle, high, output: Some(true) };
-        let mut trace = Trace { events: vec![event(0, false)], end_exclusive: 32_000_000, truncated: false };
-        for rise in (4_000_000..32_000_000).step_by(4_000_000) {
-            trace.events.extend([event(rise, true), event(rise + 2_000_000, false)]);
-        }
-        let (report, data) = Clock::Mhz8.evaluate(&trace);
-        assert_eq!(report.verdict, Verdict::Pass);
-        assert_eq!(data["expected"]["period_cycles"], json!([3_960_000, 4_040_000]));
-        assert_eq!(data["measured"]["rise"], 4_000_000);
-        assert_eq!(data["measured"]["high_cycles"], 2_000_000);
-        assert_eq!(Clock::Mhz16.evaluate(&trace).0.verdict, Verdict::Inconclusive);
-        trace.events[3].cycle += 40_001;
-        let (report, data) = Clock::Mhz8.evaluate(&trace);
-        assert_eq!(report.verdict, Verdict::Fail);
-        assert_eq!(data["first_violation_cycle"], 8_040_001);
-        assert_eq!(data["measured"]["period_cycles"], 4_040_001);
-        trace.truncated = true;
-        assert_eq!(Clock::Mhz8.evaluate(&trace).0.verdict, Verdict::Inconclusive);
-        trace.truncated = false;
-        trace.events[3].cycle = u64::MAX;
-        assert_eq!(Clock::Mhz8.evaluate(&trace).0.verdict, Verdict::Inconclusive);
     }
 }

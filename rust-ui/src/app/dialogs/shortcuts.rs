@@ -46,7 +46,6 @@ const COLUMNS: [[Group; 2]; 2] = [
                 Own("Upload to a board", &[S::Upload]),
                 Own("Run or resume", &[S::Run]),
                 Own("Pause", &[S::Pause]),
-                Own("Run & Check", &[S::Check]),
                 Own("Breakpoint", &[S::Breakpoint]),
                 Own("Step over", &[S::StepOver]),
                 Own("Step into, out", &[S::StepInto, S::StepOut]),

@@ -50,9 +50,8 @@ def affects_avr(path: str) -> bool:
         "rust-ui/Cargo.toml",
         "rust-ui/src/setup.rs",
         "tools/archives.json",
-        "tests/checks.rs",
         "tests/simulator.py",
-    } or path.startswith("tests/recorded/")
+    }
 
 
 def classify(paths: list[str], full: bool = False) -> dict[str, bool]:

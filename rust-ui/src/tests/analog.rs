@@ -45,7 +45,7 @@ fn live_analog_window() {
 fn analog_examples_match_the_avr_board() {
     let (_fixture, mut app, _) = desktop();
     for board in embedded_lab::desktop::all_boards() {
-        if embedded_lab::desktop::check_pin(board.id) != Some("D13") {
+        if board.family() != embedded_lab::desktop::Family::Avr {
             continue;
         }
         app.new_project("Sketch");

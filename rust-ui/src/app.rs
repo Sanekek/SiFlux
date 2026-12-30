@@ -258,7 +258,6 @@ impl App {
         monitor.show = self.monitor.show;
         monitor.tab = if matches!(self.monitor.tab, 2 | CIRCUIT | PLOTTER) { self.monitor.tab } else { 0 };
         monitor.baud = self.monitor.baud;
-        monitor.zoom = self.monitor.zoom;
         self.monitor = monitor;
     }
     pub fn edited(&mut self) {
@@ -686,9 +685,6 @@ impl App {
             self.next_problem(false)
         } else if let Some(back) = along(ctx) {
             self.go_along(back)
-        } else if idle && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F5)) {
-            self.use_simulator();
-            self.ask_build(ctx, true)
         } else if idle && ctx.input(|i| i.key_pressed(Key::F5)) {
             self.use_simulator();
             self.ask_build_live(ctx)
@@ -774,10 +770,8 @@ impl eframe::App for App {
         {
             if debugged {
                 self.ask_debug(ctx, None);
-            } else if self.monitor.live_plain {
-                self.ask_build_live(ctx);
             } else {
-                self.ask_build(ctx, true);
+                self.ask_build_live(ctx);
             }
         }
         if running && !self.monitor.busy() {

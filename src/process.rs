@@ -11,24 +11,6 @@ use serde::Serialize;
 
 use crate::platform::{Reach, Tool};
 
-static CANCELLED: AtomicBool = AtomicBool::new(false);
-
-#[cfg(unix)]
-extern "C" fn cancel(_: libc::c_int) {
-    CANCELLED.store(true, Ordering::Relaxed);
-}
-
-pub fn install_handlers() -> io::Result<()> {
-    #[cfg(unix)]
-    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler has C ABI and only sets a lock-free flag.
-        if unsafe { libc::signal(sig, cancel as *const () as libc::sighandler_t) } == libc::SIG_ERR {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
 /// One attempt. Restricted sessions also cap both phases by the same deadline
 /// and never relay tool output to their client, even on failure.
 #[derive(Default)]
@@ -59,7 +41,7 @@ pub struct Control {
 
 impl Control {
     pub fn check(&self, deadline: Instant) -> io::Result<()> {
-        if CANCELLED.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed) {
+        if self.cancelled.load(Ordering::Relaxed) {
             Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
         } else if Instant::now() >= self.session_end.map_or(deadline, |end| end.min(deadline)) {
             Err(io::Error::new(io::ErrorKind::TimedOut, "deadline exceeded"))

@@ -149,39 +149,6 @@ fn reject_wrong_chip_corruption_and_truncation() {
 }
 
 #[test]
-#[ignore = "simulator esp32: GPIO13 check"]
-fn check_gpio13() -> Result<()> {
-    let id = env::var("SIFLUX_TEST_ESP32").unwrap_or_else(|_| "esp32".into());
-    let machine = qemu::machine(&id).ok_or("unsupported ESP simulator")?;
-    let mut tools = lock_root()?;
-    tools.runs = tools.root.join("esp32-checks");
-    let fixture = include_str!("../../../fixtures/esp32-gpio13.ino");
-    let case = env::var("SIFLUX_CASE").unwrap_or_else(|_| "blink".into());
-    let (source, verdict, reason) = match case.as_str() {
-        "blink" => (fixture.to_string(), "pass", "within_bounds"),
-        "slow" => (fixture.replace("= 250;", "= 500;"), "fail", "period"),
-        "stuck" => (fixture.replace("13, LOW", "13, HIGH"), "fail", "insufficient_intervals"),
-        "input" => (fixture.replace("13, OUTPUT", "13, INPUT_PULLUP"), "fail", "not_output"),
-        _ => return Err("unknown GPIO fixture".into()),
-    };
-    let sketch = crate::desktop::Sketch::parse(&serde_json::to_vec(
-        &json!({"board":id,"source":source,"tabs":{},"simulate":true}),
-    )?)?;
-    let result = tools.desktop(&process::Control::default(), &sketch)?;
-    let m = &result["measurement"];
-    eprintln!("{id} {case} {} {} {} {}", result["run"], m["verdict"], m["reason"], m["measured"]);
-    assert_eq!(result["simulation"]["machine"], machine);
-    assert_eq!(m["pin"], "GPIO13");
-    let uart: Vec<u8> = serde_json::from_value(m["uart"].clone())?;
-    assert!(String::from_utf8_lossy(&uart).contains("GPIO13 passes at 2 Hz"));
-    assert_eq!(m["truncated"], false);
-    assert_eq!(m["end_exclusive"], crate::END);
-    assert_eq!(m["verdict"], verdict);
-    assert_eq!(m["reason"], reason);
-    Ok(())
-}
-
-#[test]
 fn virtual_flash_checks_offsets_and_bounds() {
     let mut table = [0xff; 0xc00];
     table[64..76].copy_from_slice(&[0xaa, 0x50, 0, 0x10, 0, 0, 1, 0, 0, 0, 0x14, 0]);

@@ -55,7 +55,6 @@ project on your computer, so only trust projects that you know.
 | [Setup](docs/setup.md) | Toolchains, offline install, ESP32, ESP8266, more boards |
 | [Assistant](docs/assistant.md) | Backends, privacy, MCP bridge |
 | [Physical boards](docs/hardware.md) | Uploads, serial monitor, recovery |
-| [Command line](docs/cli.md) | `embedded-lab` and scoring |
 | [AVR simulator](docs/avr.md) | What it models and how it is checked |
 | [Architecture](docs/architecture.md) | Crates, desktop loop, engine boundary, UI test harness |
 | [Testing](docs/testing.md) · [Safety](docs/safety.md) | Checks, product safety guarantees |

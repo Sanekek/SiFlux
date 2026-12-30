@@ -202,7 +202,7 @@ fn a_result_of_another_run_is_not_handed_over() {
     assert!(app.agent.verifying() && app.monitor.contacts.fixed, "it cannot be restarted");
     // Two things happen before SiFlux draws again.
     app.monitor.pretend_result(&app.project, app.board(), json!({"board":"uno"}));
-    app.monitor.replay(false).unwrap();
+    app.monitor.reset_run();
     app.poll_agent(&ctx);
     assert!(app.agent.status.contains("Another run"), "{}", app.agent.status);
     assert_eq!(roles(&app), ["You", "Codex"]);

@@ -161,7 +161,7 @@ void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
 #[test]
 fn live_plain_sketch_validation_and_requirements() {
     for board in crate::boards::fixed().filter(|b| can_simulate(b.id)) {
-        let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true,"live":true});
+        let live_req = json!({"board":board.id,"source":"void setup(){} void loop(){}","tabs":{},"simulate":true});
         let req = simulator_requirement(&serde_json::to_vec(&live_req).unwrap()).unwrap();
         if board.family() == Family::Esp32 {
             assert_eq!(req, Requirement::Esp, "{}", board.id);
@@ -169,8 +169,6 @@ fn live_plain_sketch_validation_and_requirements() {
             assert_eq!(req, Requirement::Avr, "{}", board.id);
         }
     }
-    let bad = json!({"board":"esp32","source":"","tabs":{},"simulate":false,"live":true});
-    assert!(Sketch::parse(bad.to_string().as_bytes()).is_err());
 }
 
 #[test]
@@ -213,7 +211,6 @@ void loop(){{if(Serial.available()){{String line=Serial.readStringUntil('\\n');l
             "source": source,
             "tabs": {},
             "simulate": true,
-            "live": circuit.is_none(),
             "circuit": circuit,
         });
         let sketch = prepared(&serde_json::to_vec(&request)?)?;

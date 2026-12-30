@@ -312,10 +312,6 @@ impl App {
             self.use_simulator();
             self.ask_build_live(ui.ctx())
         }
-        if item(ui, "Run & Check", &Shortcut::Check.label(ui.ctx()), idle && simulates) {
-            self.use_simulator();
-            self.ask_build(ui.ctx(), true)
-        }
         separator(ui);
         let live = self.monitor.sample.ready;
         if live && self.monitor.contacts.paused {
@@ -374,15 +370,6 @@ impl App {
         if item(ui, "Circuit values", "", self.canvas.has_circuit() && self.project.graph.is_some()) {
             self.monitor.tab = CIRCUIT;
             self.monitor.show = true;
-        }
-        separator(ui);
-        for (label, slow) in [("Replay 1 Hz", true), ("Replay 2 Hz", false)] {
-            if item(ui, label, "", idle) {
-                let r = self.monitor.replay(slow);
-                self.report(r);
-                self.panes.section = 1;
-                self.panes.layout.left = true;
-            }
         }
         separator(ui);
         let examples = [

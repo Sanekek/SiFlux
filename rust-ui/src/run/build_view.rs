@@ -150,10 +150,11 @@ impl BuildView {
             let sep = ui.allocate_exact_size(vec2(7., 16.), Sense::hover()).0;
             ui.painter().vline(sep.center().x, sep.y_range(), Stroke::new(1_f32, rgb(0x33353b)));
 
+            ui.spacing_mut().item_spacing.x = 8.;
             for (tab, label) in
                 [(BuildTab::Manifest, "Manifest"), (BuildTab::Log, "Log"), (BuildTab::Summary, "Summary")]
             {
-                choice_value(ui, &mut self.tab, tab, label);
+                underline_tab_value(ui, &mut self.tab, tab, label);
             }
         });
     }

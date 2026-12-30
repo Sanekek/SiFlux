@@ -322,14 +322,32 @@ pub fn option_row(ui: &mut Ui, on: bool, label: &str) -> Response {
     res
 }
 
-/// A [`choice`] that sets `current` to `option`.
-pub fn choice_value<'a, T: PartialEq>(
-    ui: &mut Ui,
-    current: &mut T,
-    option: T,
-    label: impl IntoAtoms<'a>,
-) -> Response {
-    let mut res = ui.add(choice(*current == option, label));
+/// Quiet text tab with a 2px bottom accent line while active.
+pub fn underline_tab(ui: &mut Ui, active: bool, label: &str) -> Response {
+    let text_w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size().x;
+    let (rect, res) = ui.allocate_exact_size(vec2(text_w + 8., 24.), Sense::click());
+    let res = res.on_hover_cursor(CursorIcon::PointingHand);
+    res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, label));
+    let color = if active {
+        INK
+    } else if res.hovered() || res.has_focus() {
+        rgb(0xd0d2d6)
+    } else {
+        DETAIL
+    };
+    let p = ui.painter();
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, color);
+    if active {
+        let line =
+            Rect::from_min_max(pos2(rect.left() + 4., rect.bottom() - 2.), pos2(rect.right() - 4., rect.bottom()));
+        p.rect_filled(line, 0., SIM);
+    }
+    res
+}
+
+/// An [`underline_tab`] that sets `current` to `option`.
+pub fn underline_tab_value<T: PartialEq>(ui: &mut Ui, current: &mut T, option: T, label: &str) -> Response {
+    let mut res = underline_tab(ui, *current == option, label);
     if res.clicked() && *current != option {
         *current = option;
         res.mark_changed();

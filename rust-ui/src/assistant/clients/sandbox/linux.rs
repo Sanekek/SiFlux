@@ -19,8 +19,8 @@ use std::{
 
 /// A package binary that only root can replace. Ancestors must also be
 /// root-owned and not writable by group or others. Links are rejected.
-pub fn trusted(binary: &str) -> bool {
-    let path = Path::new(binary);
+pub fn trusted(binary: impl AsRef<Path>) -> bool {
+    let path = binary.as_ref();
     let owned = |meta: &fs::Metadata| meta.uid() == 0 && meta.permissions().mode() & 0o022 == 0;
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -212,7 +212,8 @@ impl Confinement {
 
 /// The client process, running in `cwd` and limited to `files`. Callers add
 /// arguments and fixed variables.
-pub fn confined(binary: &'static str, cwd: &Path, files: &Confinement) -> Result<Command> {
+pub fn confined(binary: impl AsRef<Path>, cwd: &Path, files: &Confinement) -> Result<Command> {
+    let binary = binary.as_ref().to_str().ok_or("Non-UTF-8 client binary path")?;
     let mut cmd = Command::new(binary);
     cmd.current_dir(cwd)
         .env_clear()

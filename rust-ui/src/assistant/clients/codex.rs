@@ -1,4 +1,4 @@
-//! Linux transport for the separately installed official client.
+//! Transport for the separately installed official Codex CLI.
 pub use crate::assistant::provider::{Progress, Report};
 use crate::{
     Result,
@@ -7,7 +7,7 @@ use crate::{
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
     time::Duration,
@@ -18,9 +18,47 @@ const CLIENT: &str = "/usr/lib/openai-codex/bin/codex";
 pub const DEFAULT: &str = "Codex default";
 pub const MODELS: &[&str] = &["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"];
 
+fn candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        vec![PathBuf::from(CLIENT)]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut paths = vec![PathBuf::from("/opt/homebrew/bin/codex"), PathBuf::from("/usr/local/bin/codex")];
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join(".local/bin/codex"));
+        }
+        paths
+    }
+    #[cfg(windows)]
+    {
+        let mut paths = Vec::new();
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            paths.push(PathBuf::from(home).join(r".local\bin\codex.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join(r"Programs\codex\codex.exe"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            paths.push(PathBuf::from(pf).join(r"OpenAI\Codex\codex.exe"));
+        }
+        paths
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Vec::new()
+    }
+}
+
+fn locate() -> Option<PathBuf> {
+    candidates().into_iter().find(|path| sandbox::trusted(path))
+}
+
 /// Codex may write only its own sign-in and state in `~/.codex`.
 fn command(work: &Path) -> Result<Command> {
-    sandbox::confined(CLIENT, work, &sandbox::Confinement::new(work)?.home(&[".codex"])?)
+    let binary = locate().ok_or("Codex was not found. Install the official Codex CLI.")?;
+    sandbox::confined(&binary, work, &sandbox::Confinement::new(work)?.home(&[".codex"])?)
 }
 
 fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&str>) {
@@ -338,20 +376,20 @@ fn serve(cmd: &mut Command) {
 
 fn with_client(stop: &AtomicBool, action: impl FnOnce(&Path, Command) -> Result<String>) -> Result<String> {
     if !installed() {
-        return Err(format!("Codex was not found at {CLIENT}. Install the openai-codex package.").into());
+        return Err("Codex was not found. Install the official Codex CLI.".into());
     }
     sandbox::workspace(|work| {
         let version = run(command(work)?.arg("--version"), "", stop, Duration::from_secs(5))?;
         if !supported(&version) {
-            return Err("This preview requires packaged Codex CLI 0.177.4 or newer".into());
+            return Err("This preview requires Codex CLI 0.177.4 or newer".into());
         }
         action(work, command(work)?)
     })
 }
 
-/// Detected when the packaged client is present and root-owned.
+/// Detected when a trusted official client binary is present.
 pub fn installed() -> bool {
-    sandbox::trusted(CLIENT)
+    locate().is_some()
 }
 
 pub const LOCATION: &str = CLIENT;

@@ -4,9 +4,12 @@
 //! Landlock ruleset that allows executing only that binary and its ELF loader
 //! and limits files to system paths, the private directory and the client's
 //! own data. Without such a confinement no client starts.
-#[cfg_attr(not(target_os = "linux"), path = "sandbox/unavailable.rs")]
-mod linux;
-pub use linux::*;
+#[cfg_attr(target_os = "linux", path = "sandbox/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "sandbox/macos.rs")]
+#[cfg_attr(windows, path = "sandbox/windows.rs")]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), path = "sandbox/unavailable.rs")]
+mod system;
+pub use system::*;
 
 use std::io::{self, Read};
 

@@ -358,6 +358,9 @@ impl Provider {
     }
 
     pub fn offered(self) -> bool {
+        if cfg!(any(target_os = "macos", windows)) && matches!(self, Self::Codex | Self::ClaudeCode) {
+            return true;
+        }
         self.offered_with(CLIENTS)
     }
 

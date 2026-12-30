@@ -15,7 +15,7 @@ fn unavailable<T>() -> Result<T> {
     Err("Command-line assistants are unavailable".into())
 }
 
-pub fn trusted(_: &str) -> bool {
+pub fn trusted(_: impl AsRef<Path>) -> bool {
     false
 }
 
@@ -38,7 +38,7 @@ impl Confinement {
     }
 }
 
-pub fn confined(_: &'static str, _: &Path, _: &Confinement) -> Result<Command> {
+pub fn confined(_: impl AsRef<Path>, _: &Path, _: &Confinement) -> Result<Command> {
     unavailable()
 }
 

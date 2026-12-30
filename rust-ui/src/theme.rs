@@ -324,7 +324,7 @@ pub fn option_row(ui: &mut Ui, on: bool, label: &str) -> Response {
 
 /// Quiet text tab with a 2px bottom accent line while active.
 pub fn underline_tab(ui: &mut Ui, active: bool, label: &str) -> Response {
-    let text_w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(11.5), INK).size().x;
+    let text_w = ui.painter().layout_no_wrap(label.into(), FontId::monospace(13.), INK).size().x;
     let (rect, res) = ui.allocate_exact_size(vec2(text_w + 8., 24.), Sense::click());
     let res = res.on_hover_cursor(CursorIcon::PointingHand);
     res.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, active, label));
@@ -336,7 +336,7 @@ pub fn underline_tab(ui: &mut Ui, active: bool, label: &str) -> Response {
         DETAIL
     };
     let p = ui.painter();
-    text(p, rect.center(), Align2::CENTER_CENTER, label, 11.5, color);
+    text(p, rect.center(), Align2::CENTER_CENTER, label, 13., color);
     if active {
         let line =
             Rect::from_min_max(pos2(rect.left() + 4., rect.bottom() - 2.), pos2(rect.right() - 4., rect.bottom()));
@@ -413,7 +413,7 @@ pub fn tab(ui: &mut Ui, x: f32, label: &str, width: f32, on: bool) -> Response {
     } else {
         DETAIL
     };
-    text(p, r.left_center() + vec2(12., 0.5), Align2::LEFT_CENTER, label, 11.5, color);
+    text(p, r.left_center() + vec2(12., 0.5), Align2::LEFT_CENTER, label, 13., color);
     res
 }
 /// Paints a dialog title bar and returns its area for an icon and title.

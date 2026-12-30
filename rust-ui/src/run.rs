@@ -688,7 +688,7 @@ impl Monitor {
             // The number of problems stands behind the name.
             let count = problems.filter(|_| id == CIRCUIT).map(|(count, _)| count.to_string().len());
             let letters = full.chars().count() + count.unwrap_or_default();
-            (id, full, short, 26. + 7. * letters as f32 + if count.is_some() { 8. } else { 0. })
+            (id, full, short, 26. + 7.8 * letters as f32 + if count.is_some() { 10. } else { 0. })
         })
         .collect();
         let full: f32 = tabs.iter().map(|(.., width)| width).sum();
@@ -709,9 +709,9 @@ impl Monitor {
             if id == CIRCUIT
                 && let Some((count, color)) = problems
             {
-                let at = pos2(area.left() + left + 66., area.top() + OUTPUT_BAR_HEIGHT / 2.);
+                let at = pos2(area.left() + left + 72., area.top() + OUTPUT_BAR_HEIGHT / 2.);
                 let p = ui.painter().with_clip_rect(area.with_max_x(area.left() + left + width));
-                text(&p, at, Align2::LEFT_CENTER, &count.to_string(), 11.5, color);
+                text(&p, at, Align2::LEFT_CENTER, &count.to_string(), 13., color);
             }
             left += width;
         }

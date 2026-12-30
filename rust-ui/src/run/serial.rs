@@ -12,6 +12,16 @@ const BAUD_RATES: &[u32] = &[
 
 fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) {
     let supported = |rate: u32| !physical || embedded_lab::desktop::ports::monitor::is_supported_baud(rate);
+    let saved = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = Stroke::NONE;
+    for visual in [&mut w.hovered, &mut w.active, &mut w.open] {
+        visual.weak_bg_fill = rgb(0x26282c);
+        visual.bg_fill = rgb(0x26282c);
+        visual.bg_stroke = Stroke::NONE;
+    }
     ComboBox::from_id_salt("serial-baud")
         .icon(crate::theme::combo_arrow)
         .width(114.)
@@ -19,6 +29,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) 
         .selected_text(format!("{baud} baud"))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            ui.visuals_mut().widgets = saved.clone();
             ui.spacing_mut().item_spacing.y = 2.;
             ui.set_width(332.);
             ui.horizontal(|ui| {
@@ -73,6 +84,7 @@ fn baud_picker(ui: &mut Ui, baud: &mut u32, draft: &mut String, physical: bool) 
                 }
             });
         });
+    ui.visuals_mut().widgets = saved;
 }
 
 enum Icon {

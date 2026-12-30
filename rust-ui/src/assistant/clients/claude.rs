@@ -17,17 +17,57 @@ const TOKEN: &str = "Claude Code is using a sign-in token from its environment. 
     tokens on. Run `claude auth login` in a terminal to sign in through Anthropic, or set \
     ANTHROPIC_API_KEY before starting SiFlux.";
 
+fn candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        vec![PathBuf::from(LOCATION)]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut paths = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            paths.push(PathBuf::from(home).join(".local/bin/claude"));
+        }
+        paths.push(PathBuf::from("/opt/homebrew/bin/claude"));
+        paths.push(PathBuf::from("/usr/local/bin/claude"));
+        paths
+    }
+    #[cfg(windows)]
+    {
+        let mut paths = Vec::new();
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            paths.push(PathBuf::from(home).join(r".local\bin\claude.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join(r"Programs\claude\claude.exe"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            paths.push(PathBuf::from(pf).join(r"Claude\claude.exe"));
+        }
+        paths
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        Vec::new()
+    }
+}
+
+fn locate() -> Option<PathBuf> {
+    candidates().into_iter().find(|path| sandbox::trusted(path))
+}
+
 pub fn installed() -> bool {
-    sandbox::trusted(LOCATION)
+    locate().is_some()
 }
 
 /// Claude Code may write only its own state: `~/.claude`, `~/.claude.json` and an
 /// account directory the user chose with CLAUDE_CONFIG_DIR.
 pub(super) fn command(work: &Path) -> Result<Command> {
+    let binary = locate().ok_or("Claude Code was not found. Install the official Claude Code CLI.")?;
     let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| Path::new(d).is_absolute());
     let mut files = sandbox::Confinement::new(work)?.home(&[".claude", ".claude.json"])?;
     files.write.extend(config.iter().map(PathBuf::from));
-    let mut cmd = sandbox::confined(LOCATION, work, &files)?;
+    let mut cmd = sandbox::confined(&binary, work, &files)?;
     // The package wrapper sets the first two. Nothing else leaves the host.
     cmd.env("DISABLE_UPDATES", "1")
         .env("DISABLE_INSTALLATION_CHECKS", "1")
@@ -93,7 +133,7 @@ pub(super) fn configure(cmd: &mut Command, model: Option<&str>, effort: Option<&
 /// The answer also describes the account; only the model list is kept.
 pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
     if !installed() {
-        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+        return Err(format!("{NAME} was not found. Install the official {NAME} CLI.").into());
     }
     sandbox::workspace(|work| {
         check_version(&mut command(work)?, NAME, MINIMUM, stop)?;
@@ -113,7 +153,7 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
 /// Sends no prompt and never reads credential files.
 pub fn usage(stop: &AtomicBool) -> Result<String> {
     if !installed() {
-        return Err(format!("{NAME} was not found at {LOCATION}.").into());
+        return Err(format!("{NAME} was not found. Install the official {NAME} CLI.").into());
     }
     sandbox::workspace(|work| {
         check_version(&mut command(work)?, NAME, MINIMUM, stop)?;

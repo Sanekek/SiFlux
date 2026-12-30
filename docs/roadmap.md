@@ -30,17 +30,17 @@
 | Uploads | Yes | Yes | Yes (ESP8266 with Rosetta) |
 | Repair sessions | Yes | | |
 | MCP bridge (external apps) | Yes | Yes | Yes |
-| Command-line assistants | Yes | | |
+| Command-line assistants | Yes | Codex, Claude Code | Codex, Claude Code |
 
 CI installs the compiler, builds sketches and simulates them on all three systems.
 On Windows 11 the window, compiler setup, AVR builds and simulation, wiring,
 saving and buzzer sound have been verified on a real PC. USB port discovery, the
-serial monitor, the MCP bridge for external apps, ESP32 simulation, and AVR,
-ESP32 and ESP8266 builds and uploads (including pinned AVRDUDE and ESP32 QEMU in
-Compiler setup) are implemented on Windows and macOS, awaiting real-PC/board
-testing. Nobody has used SiFlux on a real Mac yet, and nobody has heard its sound
-on a Mac. Next: real-board serial monitor and upload tests on Windows, sandboxing
-and command-line assistants.
+serial monitor, the MCP bridge for external apps, ESP32 simulation, AVR, ESP32
+and ESP8266 builds and uploads (including pinned AVRDUDE and ESP32 QEMU in
+Compiler setup), macOS Seatbelt build sandboxing, and Codex and Claude Code
+command-line assistants are implemented on Windows and macOS, awaiting
+real-PC/board testing. Nobody has used SiFlux on a real Mac yet, and nobody has
+heard its sound on a Mac. Next: real-PC/board verification on Windows and macOS.
 
 ## Boards
 

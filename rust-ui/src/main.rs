@@ -1,4 +1,4 @@
-// Command-line assistants only work on Linux so far.
+// OpenCode, Copilot and Antigravity CLI clients only work on Linux so far.
 // Elsewhere they say so, which leaves some of their helpers unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 // Windows would open a console next to the window.

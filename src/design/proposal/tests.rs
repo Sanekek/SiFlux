@@ -473,7 +473,5 @@ fn reject_out_of_scope_or_invalid_batches() {
         delta["parts"][0][key] = value;
         assert!(propose(&graph, &delta).is_err(), "{key}");
     }
-    let kit: Value = serde_json::from_str(crate::circuit::KIT).unwrap();
-    assert!(propose(&kit, &change()).is_err());
     assert!(super::propose(br#"[false,{},{"summary":"x","summary":"x","sketch":"","parts":[],"remove":[],"connect":[],"disconnect":[]}]"#).is_err());
 }

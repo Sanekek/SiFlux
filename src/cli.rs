@@ -1,5 +1,5 @@
 //! The `embedded-lab` command line. One JSON line on stdout, diagnostics on stderr.
-use crate::{Result, Trace, circuit, live, process, score, summary};
+use crate::{Result, Trace, live, score, summary};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -23,24 +23,11 @@ fn execute() -> Result<Value> {
             result["backend"] = json!("replay");
             return Ok(result);
         }
-        (Some("button"), None) => {
-            process::install_handlers()?;
-            let tools = live::lock_root()?;
-            let obs = tools.button(
-                &process::Control::default(),
-                &live::new_id("button")?,
-                &circuit::example(),
-                circuit::SOURCE.as_bytes(),
-                &Default::default(),
-                &[],
-            )?;
-            return Ok(obs.summary);
-        }
         (Some("2hz"), None) => ("2hz", include_bytes!("../fixtures/2hz.ino")),
         (Some("1hz"), None) => ("1hz", include_bytes!("../fixtures/1hz.ino")),
         (Some("stuck-high"), None) => ("stuck-high", include_bytes!("../fixtures/stuck-high.ino")),
         (Some("pullup"), None) => ("pullup", include_bytes!("../fixtures/pullup.ino")),
-        _ => return Err("usage: embedded-lab button | 2hz | 1hz | stuck-high | pullup | replay".into()),
+        _ => return Err("usage: embedded-lab 2hz | 1hz | stuck-high | pullup | replay".into()),
     };
     live::execute(id, source)
 }

@@ -153,21 +153,35 @@ fn multiple_channels_are_independent_and_order_invariant() {
 
 #[test]
 fn interactive_uses_exact_nets_and_custom_pins() {
-    let mut graph: Value = serde_json::from_str(include_str!("../../fixtures/button.json")).unwrap();
-    graph["version"] = json!(2);
-    graph["parts"]["sw"] = json!("Switch");
-    graph["parts"]["j"] = json!("Junction");
-    graph["layout"]["j"] = json!([0, 0]);
-    graph["wires"] = json!([
-        ["uno.D9", "j.J"],
-        ["j.J", "sw.B"],
-        ["sw.A", "uno.GND"],
-        ["uno.5V", "r2.2"],
-        ["sw.B", "r2.1"],
-        ["uno.D4", "r1.2"],
-        ["r1.1", "led.A"],
-        ["led.K", "uno.GND"]
-    ]);
+    let mut graph = json!({
+        "version": 2,
+        "parts": {
+            "uno": "Uno Rev3",
+            "sw": "Switch",
+            "r2": "Resistor",
+            "r1": "Resistor",
+            "led": "LED",
+            "j": "Junction"
+        },
+        "layout": {
+            "uno": [60, 124],
+            "sw": [360, 154],
+            "r2": [360, 36],
+            "r1": [360, 286],
+            "led": [604, 286],
+            "j": [0, 0]
+        },
+        "wires": [
+            ["uno.D9", "j.J"],
+            ["j.J", "sw.B"],
+            ["sw.A", "uno.GND"],
+            ["uno.5V", "r2.2"],
+            ["sw.B", "r2.1"],
+            ["uno.D4", "r1.2"],
+            ["r1.1", "led.A"],
+            ["led.K", "uno.GND"]
+        ]
+    });
     let plan = check(&graph).unwrap()["interactive"].clone();
     assert_eq!(plan, json!({"inputs":{"sw":{"pin":9,"toggle":true,"pull":true}},"outputs":{"led":4}}));
     graph["wires"].as_array_mut().unwrap().reverse();
@@ -267,10 +281,6 @@ fn properties_are_typed_bounded_and_part_of_the_design() {
         plan["properties"] = bad;
         assert!(check(&plan).is_err());
     }
-    let kit = describe(include_bytes!("../../fixtures/button.json")).unwrap();
-    assert_eq!(kit["components"]["r2"]["value"]["ohms"], 10000);
-    assert_eq!(kit["components"]["led"]["value"]["color"], "red");
-    assert_eq!(check(&kit["graph"]).unwrap()["graph"], kit["graph"]);
 }
 
 #[test]

@@ -121,7 +121,7 @@ fn esp_live_panel() -> Result<()> {
     let tools = live::esp_wiring_tools()?;
     let source = "void setup(){pinMode(0,INPUT);pinMode(42,OUTPUT);}
 void loop(){digitalWrite(42,!digitalRead(0));delay(1);}";
-    let (sketch, _) = prepared(&serde_json::to_vec(
+    let sketch = prepared(&serde_json::to_vec(
         &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"circuit":esp_circuit("esp32s3",0,42)}),
     )?)?;
     let op = Operation::default();
@@ -216,7 +216,7 @@ void loop(){{if(Serial.available()){{String line=Serial.readStringUntil('\\n');l
             "live": circuit.is_none(),
             "circuit": circuit,
         });
-        let (sketch, _) = prepared(&serde_json::to_vec(&request)?)?;
+        let sketch = prepared(&serde_json::to_vec(&request)?)?;
         let op = Operation::default();
         std::thread::scope(|scope| -> Result<()> {
             let job = scope.spawn(|| tools.desktop(&op.0, &sketch).map_err(|e| e.to_string()));

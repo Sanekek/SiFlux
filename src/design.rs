@@ -317,13 +317,7 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
         return Err(format!("Circuit exceeds {} MiB", MAX_CIRCUIT >> 20).into());
     }
     let mut design: Design = serde_json::from_slice(bytes)?;
-    let mut response = if design.version == 1 {
-        let mut kit: crate::circuit::Graph = serde_json::from_slice(bytes)?;
-        kit.normalize()?;
-        kit.describe()
-    } else {
-        design.validate()?
-    };
+    let mut response = design.validate()?;
     let mut components = serde_json::Map::new();
     for (id, part) in &design.parts {
         let (kind, default) = component(part);
@@ -335,9 +329,7 @@ pub fn describe(bytes: &[u8]) -> crate::Result<Value> {
         components.insert(id.clone(), entry);
     }
     response["components"] = Value::Object(components);
-    if design.version == 2 {
-        response["library"] = json!(PARTS.iter().copied().collect::<BTreeMap<_, _>>());
-    }
+    response["library"] = json!(PARTS.iter().copied().collect::<BTreeMap<_, _>>());
     Ok(response)
 }
 

@@ -175,18 +175,6 @@ fn shift(g: &mut Value, id: &str, by: Vec2) {
 }
 
 impl Canvas {
-    /// The board of the first circuits gets another size with most edits. This is what it needs then.
-    fn next_board(&self) -> Option<Areas> {
-        let mut g = self.info["graph"].clone();
-        if g["version"] != 1 {
-            return None;
-        }
-        g["version"] = json!(2);
-        let info = embedded_lab::desktop::describe(&serde_json::to_vec(&g).ok()?).ok()?;
-        let d = Diagram::new(&info["graph"], &info);
-        Some(areas("uno", d.parts.get("uno")?))
-    }
-
     /// The way of these parts to a free place among all others, which can have some more areas.
     fn way(
         &self,
@@ -255,9 +243,7 @@ impl Canvas {
         // What was on others before can stay there, but not go to other ones.
         let still = delta == Vec2::ZERO && turns == 0;
         let last = old.as_ref().and_then(|old| old.landing).map(|last| last - delta);
-        let board = if turns != 0 && !self.selected.contains("uno") { self.next_board() } else { None };
-        let way =
-            if still { Some(Vec2::ZERO) } else { self.way(&next, &wish, &self.selected, board, last, false) };
+        let way = if still { Some(Vec2::ZERO) } else { self.way(&next, &wish, &self.selected, None, last, false) };
         let landing = way.map(|by| delta + by);
         let held = if way == Some(Vec2::ZERO) {
             vec![]
@@ -342,8 +328,7 @@ impl Canvas {
     /// Where a new part lands that is held here. `part` stands at zero.
     pub(super) fn landing(&self, part: &Part, at: Vec2, last: Option<Vec2>, far: bool) -> Option<Vec2> {
         let own = areas("", part).map(|r| if r.is_positive() { r.translate(at) } else { r });
-        let others =
-            self.diagram.parts.iter().map(|(id, part)| areas(id, part)).chain(self.next_board()).collect();
+        let others = self.diagram.parts.iter().map(|(id, part)| areas(id, part)).collect();
         let range = range([at - symbol::offset(&part.kind)].into_iter());
         let search = Search { own: vec![own], others, range };
         search.nearest(last.map(|last| last - at), self.free, far).map(|by| at + by)

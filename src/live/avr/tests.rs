@@ -171,20 +171,6 @@ fn checks_stop_on_cancel_deadline_and_crash() {
 }
 
 #[test]
-fn the_button_kit_judges_the_answer_of_the_led() {
-    let schedule = circuit::example().schedule().unwrap();
-    let judge = |code: &[u8]| {
-        let (capture, _) = button(&Control::default(), UNO, code, &schedule, soon()).unwrap();
-        capture.evaluate(&schedule).unwrap().1
-    };
-    let pass = judge(&flash(&[FOLLOW]));
-    assert_eq!((&pass["verdict"], &pass["reason"]), (&json!("pass"), &json!("button_followed")), "{pass}");
-    assert!(pass["response_cycles"].as_array().unwrap().iter().all(|c| c.as_u64().unwrap() < 20), "{pass}");
-    assert_eq!(judge(&flash(&[&[sbi(DDRB, 5), STAY]]))["reason"], "D13_response");
-    assert_eq!(judge(&flash(&[&[sbi(DDRD, 2)], FOLLOW]))["reason"], "conflicting_D2_direction");
-}
-
-#[test]
 fn a_press_and_its_answer_are_recorded_to_the_cycle() {
     let (d2, led) = (1 << 2, 1 << 13);
     for active_high in [false, true] {

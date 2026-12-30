@@ -551,9 +551,6 @@ fn apply(free: bool, graph: Value, reply: Proposal) -> crate::Result<Value> {
     }
     let mut base = describe(&serde_json::to_vec(&graph)?)?;
     let old: Design = serde_json::from_value(base["graph"].take())?;
-    if old.version == 1 && (!parts.is_empty() || !remove.is_empty()) {
-        return Err("The button kit permits wire edits only".into());
-    }
     let mut next = old.clone();
     let mut touched = BTreeSet::new();
     for wire in disconnect {

@@ -93,10 +93,6 @@ impl Canvas {
         self.format_pin_plan(false)
     }
     pub(super) fn format_pin_plan(&self, detailed: bool) -> String {
-        if self.info["graph"]["version"] == 1 {
-            let detail = if detailed { " (external pull-up, active-low)" } else { "" };
-            return format!("sw D2 INPUT{detail} · led D13 OUTPUT");
-        }
         let name = |pin| digital_name(&self.info, pin);
         let board_kind = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
         let board = embedded_lab::desktop::wiring_board(board_kind);

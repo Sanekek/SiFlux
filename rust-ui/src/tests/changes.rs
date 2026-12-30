@@ -6,9 +6,32 @@ use crate::editor::Typed;
 fn button_circuit() -> (Fixture, App, Context) {
     let (fixture, mut app, ctx) = desktop();
     let mut base = Project::new("Circuit");
-    let mut graph: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
-    graph["version"] = json!(2);
-    base.graph = Some(graph);
+    base.graph = Some(json!({
+        "version": 2,
+        "parts": {
+            "uno": "Uno Rev3",
+            "sw": "Pushbutton",
+            "r2": "10 kΩ pull-up",
+            "r1": "330 Ω",
+            "led": "Red LED"
+        },
+        "layout": {
+            "uno": [60, 124],
+            "sw": [360, 154],
+            "r2": [360, 36],
+            "r1": [360, 286],
+            "led": [604, 286]
+        },
+        "wires": [
+            ["uno.D2", "sw.A"],
+            ["sw.B", "uno.GND"],
+            ["uno.5V", "r2.1"],
+            ["r2.2", "sw.A"],
+            ["uno.D13", "r1.1"],
+            ["r1.2", "led.A"],
+            ["led.K", "uno.GND"]
+        ]
+    }));
     app.replace(base, true).unwrap();
     trust(&mut app);
     frame(&mut app, &ctx, vec![]);

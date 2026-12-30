@@ -49,7 +49,7 @@ fn live_mega_panel() -> Result<()> {
         let source = format!(
             "void setup() {{ {setup} pinMode(69,INPUT_PULLUP); pinMode(1,OUTPUT); }}\nvoid loop() {{ digitalWrite(1,!digitalRead(0) && !digitalRead(69)); }}"
         );
-        let (sketch, _) = prepared(&serde_json::to_vec(
+        let sketch = prepared(&serde_json::to_vec(
             &json!({"board":"mega2560","source":source,"tabs":{},"simulate":true,"circuit":graph}),
         )?)?;
         let op = Operation::default();

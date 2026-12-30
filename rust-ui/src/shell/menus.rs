@@ -146,6 +146,7 @@ impl App {
                     }
                 }
             });
+            self.library_examples(ui, item);
         });
         separator(ui);
         if item(ui, "Save", &Shortcut::Save.label(ui.ctx()), true) {
@@ -164,6 +165,48 @@ impl App {
         }
         if item(ui, "Quit", &Shortcut::Quit.label(ui.ctx()), true) {
             self.quit(ui.ctx())
+        }
+    }
+    fn library_examples(&mut self, ui: &mut Ui, item: MenuItem) {
+        if !ui.is_visible() {
+            return;
+        }
+        let libraries: Vec<_> = self
+            .project
+            .libraries
+            .iter()
+            .filter_map(|lib| {
+                let examples = lib.examples();
+                (!examples.is_empty()).then(|| {
+                    let title = if lib.name.is_empty() { lib.dir.clone() } else { lib.name.clone() };
+                    (title, lib.dir.clone(), examples)
+                })
+            })
+            .collect();
+        if libraries.is_empty() {
+            return;
+        }
+        separator(ui);
+        section(ui, "From libraries");
+        let max_height = (ui.ctx().content_rect().height() - 120.).max(240.);
+        for (title, dir, examples) in libraries {
+            submenu(ui, &title, |ui| {
+                let mut rows = |ui: &mut Ui| {
+                    for (name, path) in &examples {
+                        if item(ui, name, "", true) {
+                            self.open_library_file(&dir, path);
+                        }
+                    }
+                };
+                if examples.len() > 14 {
+                    ScrollArea::vertical()
+                        .id_salt(("lib-examples", dir.as_str()))
+                        .max_height(max_height)
+                        .show(ui, rows);
+                } else {
+                    rows(ui);
+                }
+            });
         }
     }
     fn edit_menu(&mut self, ui: &mut Ui, item: MenuItem) {

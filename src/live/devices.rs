@@ -103,7 +103,8 @@ impl Devices {
                     edge: None,
                 }),
                 Device::LedMatrix { clock, select, data, ref grid } => {
-                    matrices.push((id, Matrix::new([clock, select, data], grid.places().len())));
+                    matrices
+                        .push((id, Matrix::new([clock, select, data], grid.places().len(), target.clock.hz())));
                 }
                 Device::I2c { clock, display, .. } => {
                     let hz = target.clock.hz();
@@ -153,7 +154,7 @@ impl Devices {
     pub fn follow(&mut self, cycle: u64, high: u128, low: u128) {
         let microseconds = |cycles: u64| cycles as f64 / self.rate;
         for (_, matrix) in &mut self.matrices {
-            matrix.follow(high);
+            matrix.follow(cycle, high);
         }
         self.i2c.follow(low);
         for servo in &mut self.servos {
@@ -225,7 +226,8 @@ impl Devices {
 
     /// What the displays show at this moment.
     pub fn pictures(&mut self, cycle: u64) -> BTreeMap<String, Picture> {
-        let matrices = self.matrices.iter().map(|(id, matrix)| (id.clone(), Picture::Matrix(matrix.picture())));
+        let matrices =
+            self.matrices.iter_mut().map(|(id, matrix)| (id.clone(), Picture::Matrix(matrix.picture(cycle))));
         matrices.chain(self.i2c.pictures(cycle)).collect()
     }
 

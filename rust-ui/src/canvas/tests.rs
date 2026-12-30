@@ -281,7 +281,9 @@ fn an_lcd_display_shows_letters_and_boxes() {
 fn an_led_matrix_shows_each_module_where_it_stands() {
     use embedded_lab::desktop::display::matrix::Module;
     // Only the dot at the top left of every module is lit.
-    let module = Module { rows: [0x80, 0, 0, 0, 0, 0, 0, 0], brightness: 1. };
+    let mut levels = [[0; 8]; 8];
+    levels[0][0] = 255;
+    let module = Module { rows: [0x80, 0, 0, 0, 0, 0, 0, 0], levels, brightness: 1. };
     for (deg, first, others) in [
         (0, pos2(390., 458.), [pos2(378., 362.), pos2(294., 638.)]),
         // The whole part is turned too.
@@ -299,4 +301,31 @@ fn an_led_matrix_shows_each_module_where_it_stands() {
         });
         assert_eq!(lit.collect::<Vec<_>>(), [&[first][..], &others].concat(), "{deg}");
     }
+}
+
+#[test]
+fn an_led_matrix_renders_per_led_dimming_levels() {
+    use embedded_lab::desktop::display::matrix::Module;
+    let mut levels = [[0; 8]; 8];
+    levels[0][0] = 255;
+    levels[0][1] = 128;
+    levels[0][2] = 64;
+    let module = Module { rows: [0xe0, 0, 0, 0, 0, 0, 0, 0], levels, brightness: 3. / 32. };
+    let output = Context::default().run(RawInput::default(), |ctx| {
+        let p = ctx.layer_painter(LayerId::background());
+        let grid = "1x1".parse().ok();
+        let state = symbol::State { grid, modules: vec![module], ..Default::default() };
+        symbol::draw(&p, pos2(500., 500.), symbol::MATRIX, 1., 0, state);
+    });
+    let reds: Vec<u8> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            Shape::Circle(circle) => Some(circle.fill.r()),
+            _ => None,
+        })
+        .collect();
+    // Row 0 dots are emitted in column order 0..8: full > half > quarter > off.
+    assert!(reds[0] > reds[1] && reds[1] > reds[2] && reds[2] > reds[3], "{:?}", &reds[..4]);
+    assert_eq!(reds[3], rgb(0x3a2a2c).r());
 }

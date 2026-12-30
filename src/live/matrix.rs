@@ -1,8 +1,6 @@
 //! LED matrix displays with a MAX7219 for every 8 × 8 LEDs, wired like FC-16 modules. Written from the
 //! datasheet of the chip (19-4452).
 
-use std::collections::VecDeque;
-
 /// What a display shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -15,6 +13,8 @@ pub struct Picture {
 pub struct Module {
     /// From the top. The highest bit is the LED on the left.
     pub rows: [u8; 8],
+    /// Time-averaged on-fraction per LED, from top-left (`[row][col]`), 0 = off, 255 = always on.
+    pub levels: [[u8; 8]; 8],
     /// The share of time that a row is on while its turn lasts, up to 31/32.
     pub brightness: f32,
 }
@@ -24,9 +24,12 @@ impl Module {
     pub fn turned(mut self, turns: u8) -> Self {
         for _ in 0..turns % 4 {
             // The lowest row becomes the column on the left.
-            let old = self.rows;
-            self.rows =
-                std::array::from_fn(|n| old.iter().rev().fold(0, |row, &from| row << 1 | from >> (7 - n) & 1));
+            let old_rows = self.rows;
+            self.rows = std::array::from_fn(|n| {
+                old_rows.iter().rev().fold(0, |row, &from| row << 1 | from >> (7 - n) & 1)
+            });
+            let old_levels = self.levels;
+            self.levels = std::array::from_fn(|r| std::array::from_fn(|c| old_levels[7 - c][r]));
         }
         self
     }
@@ -103,6 +106,49 @@ const DIGITS: [u8; 16] =
     [0x7e, 0x30, 0x6d, 0x79, 0x33, 0x5b, 0x5f, 0x70, 0x7f, 0x7b, 0x01, 0x4f, 0x37, 0x0e, 0x67, 0x00];
 /// Current of an LED while it is on, with the usual resistor of 10 kΩ.
 const LED_AMPS: f32 = 0.04;
+/// Persistence window for fast per-LED flickering (6 × 4 ms = 24 ms).
+const BUCKETS: usize = 6;
+const BUCKET_US: u64 = 4_000;
+
+/// Time-accumulated LED activity within one sub-window.
+#[derive(Clone, Default)]
+struct Bucket {
+    /// Cycles each LED was lit in this bucket, indexed `[row][col]` (col 0 = left).
+    on: [[u32; 8]; 8],
+    /// Cycles the chip was active (on or in display test) in this bucket.
+    active: u32,
+    /// Sum of `dt * chip_brightness` while active.
+    bright: f64,
+}
+
+impl Bucket {
+    fn clear(&mut self) {
+        self.on = [[0; 8]; 8];
+        self.active = 0;
+        self.bright = 0.;
+    }
+
+    fn add(&mut self, rows: &[u8; 8], active: bool, brightness: f32, dt: u32) {
+        if !active || dt == 0 {
+            return;
+        }
+        self.active += dt;
+        self.bright += f64::from(dt) * f64::from(brightness);
+        for (r, &row) in rows.iter().enumerate() {
+            let mut bits = row;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                self.on[r][7 - bit] += dt;
+                bits &= bits - 1;
+            }
+        }
+    }
+
+    fn fill(&mut self, rows: &[u8; 8], active: bool, brightness: f32, dt: u32) {
+        self.clear();
+        self.add(rows, active, brightness, dt);
+    }
+}
 
 /// The registers of one chip, as they are after power-up.
 #[derive(Clone, Default)]
@@ -113,6 +159,10 @@ struct Chip {
     scan_limit: u8,
     on: bool,
     test: bool,
+    /// Cached visible rows for the current registers.
+    shown_rows: [u8; 8],
+    /// Sliding persistence window of recent LED activity.
+    buckets: [Bucket; BUCKETS],
 }
 
 impl Chip {
@@ -126,8 +176,9 @@ impl Chip {
             12 => self.on = value & 1 != 0,
             15 => self.test = value & 1 != 0,
             // Zero does nothing, so that a chip can pass a command on.
-            _ => (),
+            _ => return,
         }
+        self.shown_rows = self.compute_rows();
     }
 
     /// Digits that take turns.
@@ -135,22 +186,57 @@ impl Chip {
         if self.test { 8 } else { self.scan_limit + 1 }
     }
 
-    fn module(&self) -> Module {
+    fn active(&self) -> bool {
+        self.on || self.test
+    }
+
+    fn raw_brightness(&self) -> f32 {
+        if self.test { 31. / 32. } else { f32::from(2 * self.intensity + 1) / 32. }
+    }
+
+    fn compute_rows(&self) -> [u8; 8] {
         if self.test {
-            return Module { rows: [0xff; 8], brightness: 31. / 32. };
+            return [0xff; 8];
         }
         let mut rows = [0; 8];
         for (n, row) in rows.iter_mut().enumerate().take(usize::from(self.scanned())).filter(|_| self.on) {
             let value = self.digits[n];
             *row = if self.decode >> n & 1 != 0 { value & 0x80 | DIGITS[usize::from(value & 0xf)] } else { value };
         }
-        Module { rows, brightness: f32::from(2 * self.intensity + 1) / 32. }
+        rows
     }
 
-    fn amps(&self) -> f32 {
-        let Module { rows, brightness } = self.module();
-        let lit: u32 = rows.iter().map(|row| row.count_ones()).sum();
-        lit as f32 * LED_AMPS * brightness / f32::from(self.scanned())
+    fn module(&self, total: u64) -> Module {
+        let rows = self.shown_rows;
+        if total == 0 {
+            let levels = std::array::from_fn(|r| {
+                std::array::from_fn(|c| if rows[r] >> (7 - c) & 1 != 0 { 255 } else { 0 })
+            });
+            return Module { rows, levels, brightness: self.raw_brightness() };
+        }
+        let mut sum_on = [[0u64; 8]; 8];
+        let mut sum_active = 0u64;
+        let mut sum_bright = 0f64;
+        for bucket in &self.buckets {
+            sum_active += u64::from(bucket.active);
+            sum_bright += bucket.bright;
+            for (dst_row, src_row) in sum_on.iter_mut().zip(&bucket.on) {
+                for (dst, &src) in dst_row.iter_mut().zip(src_row) {
+                    *dst += u64::from(src);
+                }
+            }
+        }
+        let levels = std::array::from_fn(|r| {
+            std::array::from_fn(|c| ((sum_on[r][c] * 255 + total / 2) / total).min(255) as u8)
+        });
+        let brightness =
+            if sum_active > 0 { (sum_bright / sum_active as f64) as f32 } else { self.raw_brightness() };
+        Module { rows, levels, brightness }
+    }
+
+    fn amps(&self, module: &Module) -> f32 {
+        let lit: f32 = module.levels.iter().flatten().map(|&v| f32::from(v) / 255.).sum();
+        lit * LED_AMPS * module.brightness / f32::from(self.scanned())
     }
 }
 
@@ -159,8 +245,8 @@ pub(super) struct Matrix {
     clock: u8,
     select: u8,
     data: u8,
-    /// The shift registers of all chips, with the bit that came first in front.
-    shift: VecDeque<bool>,
+    /// One 16-bit shift register per chip; index 0 is closest to DIN.
+    shift: Vec<u16>,
     chips: Vec<Chip>,
     clock_high: bool,
     select_high: bool,
@@ -172,15 +258,22 @@ pub(super) struct Matrix {
     woken: bool,
     /// Where the SPI controller sends, if that is not here.
     elsewhere: Option<[u8; 2]>,
+    /// Cycles per persistence bucket (0 disables time integration).
+    bucket_cycles: u64,
+    last_cycle: u64,
+    bucket_idx: usize,
+    bucket_elapsed: u64,
+    bucket_totals: [u64; BUCKETS],
 }
 
 impl Matrix {
-    pub fn new([clock, select, data]: [u8; 3], modules: usize) -> Self {
+    pub fn new([clock, select, data]: [u8; 3], modules: usize, hz: u64) -> Self {
+        let bucket_cycles = if hz == 0 { 0 } else { (hz * BUCKET_US / 1_000_000).max(1) };
         Self {
             clock,
             select,
             data,
-            shift: vec![false; 16 * modules].into(),
+            shift: vec![0; modules],
             chips: vec![Chip::default(); modules],
             clock_high: false,
             select_high: false,
@@ -189,20 +282,28 @@ impl Matrix {
             taken: None,
             woken: false,
             elsewhere: None,
+            bucket_cycles,
+            last_cycle: 0,
+            bucket_idx: 0,
+            bucket_elapsed: 0,
+            bucket_totals: [0; BUCKETS],
         }
     }
 
     /// The sketch now drives these pins high.
-    pub fn follow(&mut self, high: u128) {
+    pub fn follow(&mut self, cycle: u64, high: u128) {
         let level = |pin: u8| high >> pin & 1 != 0;
         let clock = level(self.clock);
-        if clock && !std::mem::replace(&mut self.clock_high, clock) {
-            self.shift_in(std::iter::once(level(self.data)));
+        let select = level(self.select);
+        if clock == self.clock_high && select == self.select_high {
+            return;
+        }
+        if clock && !self.clock_high {
+            self.shift_bit(level(self.data));
         }
         self.clock_high = clock;
-        let select = level(self.select);
         match (std::mem::replace(&mut self.select_high, select), select) {
-            (false, true) => self.take(),
+            (false, true) => self.take(cycle),
             (true, false) => self.bits = 0,
             _ => (),
         }
@@ -211,29 +312,84 @@ impl Matrix {
     /// The SPI controller sends a byte on its data and clock pins.
     pub fn spi(&mut self, pins: [u8; 2], byte: u8) {
         if pins == [self.data, self.clock] {
-            self.shift_in((0..8).rev().map(|bit| byte >> bit & 1 != 0));
+            let mut carry = u16::from(byte);
+            for reg in &mut self.shift {
+                let out = *reg >> 8;
+                *reg = (*reg << 8) | carry;
+                carry = out;
+            }
+            self.received = true;
+            if !self.select_high {
+                self.bits += 8;
+            }
         } else {
             self.elsewhere = Some(pins);
         }
     }
 
     /// The chips shift with the clock, whatever CS is. Other parts on the bus rely on that.
-    fn shift_in(&mut self, bits: impl Iterator<Item = bool>) {
-        let before = self.shift.len();
-        self.shift.extend(bits);
-        let count = self.shift.len() - before;
-        self.shift.drain(..count);
+    fn shift_bit(&mut self, bit: bool) {
+        let mut carry = u16::from(bit);
+        for reg in &mut self.shift {
+            let out = *reg >> 15;
+            *reg = (*reg << 1) | carry;
+            carry = out;
+        }
         self.received = true;
         if !self.select_high {
-            self.bits += count;
+            self.bits += 1;
+        }
+    }
+
+    /// Accumulate elapsed cycles of the current LED state into the sliding persistence window.
+    fn advance_to(&mut self, cycle: u64) {
+        if self.bucket_cycles == 0 || cycle <= self.last_cycle {
+            return;
+        }
+        let mut remaining = cycle - self.last_cycle;
+        self.last_cycle = cycle;
+        let full_window = self.bucket_cycles * BUCKETS as u64;
+        if remaining >= full_window {
+            let dt = self.bucket_cycles as u32;
+            self.bucket_totals = [self.bucket_cycles; BUCKETS];
+            self.bucket_idx = BUCKETS - 1;
+            self.bucket_elapsed = self.bucket_cycles;
+            for chip in &mut self.chips {
+                let (rows, active, bright) = (chip.shown_rows, chip.active(), chip.raw_brightness());
+                for bucket in &mut chip.buckets {
+                    bucket.fill(&rows, active, bright, dt);
+                }
+            }
+            return;
+        }
+        while remaining > 0 {
+            if self.bucket_elapsed == self.bucket_cycles {
+                self.bucket_idx = (self.bucket_idx + 1) % BUCKETS;
+                self.bucket_elapsed = 0;
+                self.bucket_totals[self.bucket_idx] = 0;
+                for chip in &mut self.chips {
+                    chip.buckets[self.bucket_idx].clear();
+                }
+            }
+            let space = self.bucket_cycles - self.bucket_elapsed;
+            let step = remaining.min(space);
+            let idx = self.bucket_idx;
+            let dt = step as u32;
+            self.bucket_totals[idx] += step;
+            for chip in &mut self.chips {
+                let (rows, active, bright) = (chip.shown_rows, chip.active(), chip.raw_brightness());
+                chip.buckets[idx].add(&rows, active, bright, dt);
+            }
+            self.bucket_elapsed += step;
+            remaining -= step;
         }
     }
 
     /// CS rises, and every chip takes the 16 bits that it has at this moment.
-    fn take(&mut self) {
-        // What came first is in the last chip.
-        for (n, chip) in self.chips.iter_mut().rev().enumerate() {
-            chip.write(self.shift.range(16 * n..16 * (n + 1)).fold(0, |word, &bit| word << 1 | u16::from(bit)));
+    fn take(&mut self, cycle: u64) {
+        self.advance_to(cycle);
+        for (chip, &word) in self.chips.iter_mut().zip(&self.shift) {
+            chip.write(word);
         }
         self.woken |= self.chips.iter().any(|chip| chip.on);
         if self.bits > 0 {
@@ -241,11 +397,15 @@ impl Matrix {
         }
     }
 
-    pub fn picture(&self) -> Picture {
-        Picture { modules: self.chips.iter().map(Chip::module).collect(), state: self.state() }
+    pub fn picture(&mut self, cycle: u64) -> Picture {
+        self.advance_to(cycle);
+        let total: u64 = self.bucket_totals.iter().sum();
+        let modules: Vec<_> = self.chips.iter().map(|chip| chip.module(total)).collect();
+        let state = self.state(&modules);
+        Picture { modules, state }
     }
 
-    fn state(&self) -> State {
+    fn state(&self, modules: &[Module]) -> State {
         let all = self.chips.len();
         let count = |is: fn(&Chip) -> bool| self.chips.iter().filter(|chip| is(chip)).count();
         let off = count(|chip| !chip.on && !chip.test);
@@ -266,7 +426,7 @@ impl Matrix {
             _ if count(|chip| chip.test) > 0 => State::Test,
             _ if rows < 8 => State::Rows(rows),
             _ if count(|chip| chip.decode != 0) > 0 => State::Digits,
-            _ => State::On(self.chips.iter().map(Chip::amps).sum()),
+            _ => State::On(self.chips.iter().zip(modules).map(|(chip, m)| chip.amps(m)).sum()),
         }
     }
 }

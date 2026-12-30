@@ -214,6 +214,44 @@ fn hover_switches_sibling_submenus_and_disabled_clicks_keep_the_menu_open() {
     );
 }
 
+#[test]
+fn library_examples_open_from_file_menu_without_cluttering_command_palette() {
+    let (_fixture, mut app, ctx) = desktop();
+    let files = std::collections::BTreeMap::from([
+        ("library.properties".to_owned(), "name=Servo\nversion=1.2.2\n".to_owned()),
+        ("src/Servo.h".to_owned(), "#pragma once\n".to_owned()),
+        ("examples/Sweep/Sweep.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
+        ("examples/Knob/Knob.ino".to_owned(), "void setup() {}\nvoid loop() {}\n".to_owned()),
+    ]);
+    let library = crate::libraries::imported("Servo", files, 0).unwrap().library;
+    app.project.add_library(library).unwrap();
+    frame(&mut app, &ctx, vec![]);
+
+    // Library examples stay out of Ctrl+Shift+P (Ctrl+P already finds library files).
+    let commands = open(&mut app, &ctx, true, "Sweep");
+    assert!(commands.contains("No such command"), "{commands}");
+    press(&mut app, &ctx, Key::Escape);
+
+    let click_text = |app: &mut App, ctx: &Context, label: &str| {
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing {label}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+    };
+
+    click_text(&mut app, &ctx, "File");
+    click_text(&mut app, &ctx, "Examples");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("From libraries") && shown.contains("Servo"), "{shown}");
+    click_text(&mut app, &ctx, "Servo");
+    click_text(&mut app, &ctx, "Sweep");
+    assert!(!app.wiring);
+    assert_eq!(app.active, crate::libraries::key("Servo", "examples/Sweep/Sweep.ino"));
+    assert!(!Popup::is_any_open(&ctx));
+}
+
 fn reply(app: &mut App, files: &[(&str, &str)]) {
     let files: Vec<_> = files.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
     let mut reply = answer();

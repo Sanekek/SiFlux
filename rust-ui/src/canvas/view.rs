@@ -398,7 +398,7 @@ impl Canvas {
         {
             self.live.auto_fit = false;
         }
-        let min_zoom = 0.25_f32.min(self.zoom);
+        let min_zoom = 0.12_f32.min(self.zoom);
         self.camera.advance(ui, bounds, fit, min_zoom..=(2.5 / fit), &mut self.zoom, &mut self.pan);
         let mut z = (self.zoom * fit).min(2.5);
         if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {

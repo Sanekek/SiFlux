@@ -425,7 +425,7 @@ fn canvas_smooth_camera_handles_touchpad_pan_pinch_and_wheel_zoom() {
 
     // 5. Zooming out stops at a usable minimum instead of shrinking to a speck.
     step(&mut canvas, vec![Event::Zoom(0.01)]);
-    assert!((canvas.zoom - 0.25).abs() < 1e-5, "min zoom clamp: {}", canvas.zoom);
+    assert!((canvas.zoom - 0.12).abs() < 1e-5, "min zoom clamp: {}", canvas.zoom);
 }
 
 #[cfg(target_os = "linux")]

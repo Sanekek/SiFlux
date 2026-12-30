@@ -76,10 +76,9 @@ impl Canvas {
         }
 
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding = vec2(7., 2.);
-            ui.spacing_mut().item_spacing.x = 3.;
+            ui.spacing_mut().item_spacing.x = 8.;
             for (i, label) in ["All", "Inputs", "Outputs"].into_iter().enumerate() {
-                if choice_value(ui, &mut self.inspector.filter, i, label).changed() {
+                if underline_tab_value(ui, &mut self.inspector.filter, i, label).changed() {
                     self.inspector.clear();
                     self.live.selected = None;
                 }

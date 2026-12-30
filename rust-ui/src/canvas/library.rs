@@ -104,14 +104,12 @@ impl Shelf {
 
         let top = line.bottom() + 7.;
         let mut names = pane(ui, Rect::from_min_max(pos2(line.left(), top), r.max), "categories");
-        names.spacing_mut().button_padding = vec2(7., 2.);
-        names.spacing_mut().item_spacing = vec2(3., 2.);
-        names.spacing_mut().interact_size.y = 24.;
+        names.spacing_mut().item_spacing = vec2(8., 2.);
         names.horizontal_wrapped(|ui| {
             let groups = search::GROUPS.iter().enumerate().map(|(i, (name, _))| (Some(i), *name));
             for (group, name) in std::iter::once((None, "All")).chain(groups) {
                 let on = self.group == group;
-                if ui.add(choice(on, RichText::new(name).size(12.))).clicked() {
+                if underline_tab(ui, on, name).clicked() {
                     // A second click shows all of them again.
                     self.group = group.filter(|_| !on);
                     changed = true;

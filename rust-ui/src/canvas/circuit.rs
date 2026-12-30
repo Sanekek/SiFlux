@@ -316,12 +316,12 @@ impl Canvas {
         let circuit = &mut self.circuit;
         // From the right edge inwards.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().item_spacing.x = 8.;
             for (over_time, name, tip) in [
                 (true, "Over time", "Voltages and currents after power-on or during a pulse"),
                 (false, "Values", table::ABOUT),
             ] {
-                if ui.add(choice(circuit.over_time == over_time, name)).on_hover_text(tip).clicked() {
+                if underline_tab(ui, circuit.over_time == over_time, name).on_hover_text(tip).clicked() {
                     circuit.over_time = over_time;
                     circuit.hovered.clear();
                 }

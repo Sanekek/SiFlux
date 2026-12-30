@@ -138,7 +138,7 @@ if (v != previousReading) {
 digitalWrite(13, v > 3000);
 delay(1);
 }"#;
-    let (sketch, _) = prepared(&serde_json::to_vec(
+    let sketch = prepared(&serde_json::to_vec(
         &json!({"board":"esp32s3","source":source,"tabs":{},"simulate":true,"circuit":graph}),
     )?)?;
     let op = Operation::default();
@@ -261,7 +261,7 @@ fn firmware_adc_examples() -> Result<()> {
         let mut graph: Value =
             serde_json::from_str(&bytes.replace("uno.5V", if board == "fio" { "uno.3V3" } else { "uno.5V" }))?;
         graph["parts"]["uno"] = json!(wiring_kind(board));
-        let (sketch, _) = prepared(&serde_json::to_vec(
+        let sketch = prepared(&serde_json::to_vec(
             &json!({"board":board,"source":source,"tabs":{},"simulate":true,"circuit":graph}),
         )?)?;
         let op = Operation::default();

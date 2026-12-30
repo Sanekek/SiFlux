@@ -5,7 +5,7 @@ use super::{
     devices::Devices,
 };
 use crate::{
-    Event, MAX_EVENTS, Result, Trace, circuit,
+    Event, MAX_EVENTS, Result, Trace,
     design::{
         adc_pins,
         analog::adc::{Feed, Plan},
@@ -128,30 +128,6 @@ pub(super) fn observe(control: &Control, target: Target, flash: &[u8], deadline:
         .collect();
     let trace = Trace { events, end_exclusive: watch.full.unwrap_or(end), truncated: watch.full.is_some() };
     Ok(Observed { trace, uart: watch.serial, sent: watch.sent, unmodeled: gaps(&avr) })
-}
-
-/// The button kit: D2 follows the schedule while D2 and D13 are recorded.
-pub(super) fn button(
-    control: &Control,
-    target: Target,
-    flash: &[u8],
-    schedule: &[(u64, bool)],
-    deadline: Instant,
-) -> Result<(circuit::Capture, Vec<String>)> {
-    let input = Pin::new('D', 2);
-    let mut avr = start(target, flash)?;
-    let mut watch = Watch::new([input, target.d13()], target, crate::END);
-    for &(at, high) in schedule {
-        watch.run(&mut avr, at, control, deadline)?;
-        avr.drive(input, Some(high));
-    }
-    watch.run(&mut avr, crate::END, control, deadline)?;
-    let samples = watch
-        .changes
-        .iter()
-        .map(|&(cycle, [d2, d13])| (cycle, d2.0.into(), d2.1.into(), d13.0.into(), d13.1.into()))
-        .collect();
-    Ok((circuit::Capture { samples, end_exclusive: watch.full.unwrap_or(crate::END) }, gaps(&avr)))
 }
 
 /// Everything wired to the board. Bit n of a mask is Arduino pin n.

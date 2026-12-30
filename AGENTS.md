@@ -9,7 +9,7 @@ everything. Windows and macOS lack a few features, see
 
 | Path | Package | Contents and guide |
 | --- | --- | --- |
-| `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `scoring`, `circuit`, `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `language`, `library`, `process`, `platform`, `cli` ([cli](docs/cli.md)) |
+| `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `scoring`, `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `language`, `library`, `process`, `platform`, `cli` ([cli](docs/cli.md)) |
 | `avr/` | `siflux-avr` | Dependency-free AVR simulator ([avr](docs/avr.md)) |
 | `wires/` | `siflux-wires` | Dependency-free schematic wire router ([design](docs/design.md#wires)) |
 | `rust-ui/src/` | `siflux` | `app`, `shell`, `editor`, `canvas` ([design](docs/design.md)), `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant` ([assistant](docs/assistant.md)), `markdown`, `device` ([hardware](docs/hardware.md)), `setup` ([setup](docs/setup.md)), `licenses`, `tests` |

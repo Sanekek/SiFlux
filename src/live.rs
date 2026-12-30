@@ -302,7 +302,6 @@ fn write_json(dir: &Path, name: &str, value: &Value) -> Result<()> {
 pub struct Observation {
     pub summary: Value,
     pub trace: Trace,
-    pub digests: Value,
 }
 
 /// What Arduino CLI made of a sketch.
@@ -553,7 +552,7 @@ fn observe(
     }
     write_json(dir, "manifest.json", &manifest)?;
     control.check(deadline)?;
-    Ok(Observation { summary, trace, digests: manifest["sha256"].take() })
+    Ok(Observation { summary, trace })
 }
 
 pub fn execute(id: &str, source: &[u8]) -> Result<Value> {
@@ -620,57 +619,6 @@ impl Tools {
             fs::write(dir.join("project-name"), name)?;
         }
         Ok(dir)
-    }
-
-    pub fn button(
-        &self,
-        control: &process::Control,
-        run: &str,
-        graph: &crate::circuit::Graph,
-        source: &[u8],
-        tabs: &std::collections::BTreeMap<String, String>,
-        libraries: &[crate::library::Source],
-    ) -> Result<Observation> {
-        let schedule = graph.schedule()?;
-        let target = Target::for_profile(UNO.id).ok_or("Unsupported button profile")?;
-        let dir = self.begin(run, "button", source)?;
-        let hashes = save_tabs(&dir, source, tabs, libraries)?;
-        write_json(&dir, "circuit.json", &json!(graph))?;
-        let build = compile(control, &self.root, &dir, source, tabs, libraries, UNO, false)?;
-        fs::remove_dir_all(dir.join("work"))?;
-        let start = Instant::now();
-        let deadline = start + Duration::from_secs(30);
-        let (capture, unmodeled) = avr::button(control, target, &build.flash, &schedule, deadline)?;
-        let simulation_ms = start.elapsed().as_millis();
-        let raw = serde_json::to_vec(&capture)?;
-        let (trace, mut summary) = capture.evaluate(&schedule)?;
-        summary["run"] = json!(run);
-        summary["backend"] = json!(target.backend());
-        if !unmodeled.is_empty() {
-            summary["not_simulated"] = json!(unmodeled);
-        }
-        summary["flash_bytes"] = json!(build.flash.len());
-        summary["compile_ms"] = json!(build.build_ms);
-        summary["connectivity_sha256"] = graph.describe()["connectivity_sha256"].clone();
-        fs::write(dir.join("button.json"), &raw)?;
-        write_json(&dir, "trace.json", &json!(trace))?;
-        let digests = json!({"source":hashes,"check":sha(include_bytes!("circuit.rs")),
-             "circuit":sha(&read(&dir.join("circuit.json"),65536)?),
-             "arduino_cli":CLI_SHA256,"flash":sha(&build.flash),"hex":sha(&build.hex),
-             "samples":sha(&raw),"trace":sha(&read(&dir.join("trace.json"),16_000_000)?)});
-        write_json(
-            &dir,
-            "manifest.json",
-            &json!({"schema":1,"summary":summary,"sha256":digests,
-            "board":"arduino:avr:uno","core":"arduino:avr@1.8.8","build_args":UNO.args(&[]),
-            "cli":"1.6.0","avr_gcc":"7.3.0-atmel3.6.1-arduino7","compile_logs":build.logs,
-            "origin":"application reset, byte 0, no bootloader","flash_bytes_half_open":[0,build.flash.len()],
-            "sample_columns":["cycle","PIND2","DDRD2","PINB5","DDRB5"],"drive_cycles":schedule,
-            "simulation_ms":simulation_ms}),
-        )?;
-        control.check(deadline)?;
-        fs::remove_file(dir.join("incomplete"))?;
-        Ok(Observation { trace, summary, digests })
     }
 
     pub(crate) fn desktop(&self, control: &process::Control, sketch: &crate::desktop::Sketch) -> Result<Value> {

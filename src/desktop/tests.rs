@@ -360,9 +360,6 @@ fn the_debugger_needs_a_live_simulation_of_an_avr_board() {
     assert_eq!(check("mega2560", true), "");
     assert!(check("uno", false).contains("needs a live simulation"));
     assert!(check("esp32", true).contains("AVR boards"));
-    let mut kit = json!({"source":"","tabs":{},"simulate":true,"live":true,"debug":true});
-    kit["circuit"] = serde_json::from_slice(include_bytes!("../../fixtures/button.json")).unwrap();
-    assert!(validate(kit.to_string().as_bytes()).unwrap_err().to_string().contains("button kit"));
 }
 
 #[test]

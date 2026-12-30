@@ -273,17 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn fixed_kit_requires_a_complete_graph_before_showing_modes() {
-        let mut g: Value = serde_json::from_str(include_str!("../../../../fixtures/button.json")).unwrap();
-        let complete = Canvas::load(&g).unwrap();
-        assert_eq!(complete.inspector.rows[0].detail, "INPUT · external pull-up, active-low");
-        assert_eq!(complete.inspector.rows[1].devices, ["led"]);
-        g["wires"] = json!([]);
-        let incomplete = Canvas::load(&g).unwrap();
-        assert!(incomplete.inspector.rows.iter().all(|r| r.mode.is_empty()));
-    }
-
-    #[test]
     fn invalid_wiring_never_displays_a_sampled_level() {
         let g = json!({"version":2,"parts":{"uno":"Uno Rev3","led":"LED"},"layout":{"uno":[0,0],"led":[210,0]},"wires":[["led.A","uno.D4"]]});
         let canvas = Canvas::load(&g).unwrap();

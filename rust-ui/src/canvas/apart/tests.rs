@@ -198,44 +198,6 @@ fn drops_match_the_preview_anywhere() {
     }
 }
 
-fn first_example() -> (Canvas, Value) {
-    let g: Value = serde_json::from_str(include_str!("../../../../fixtures/button.json")).unwrap();
-    assert_eq!(g["version"], 1);
-    (Canvas::load(&g).unwrap(), g)
-}
-
-#[test]
-fn the_first_circuits_change_only_with_an_edit_that_needs_it() {
-    let (mut c, _) = first_example();
-    let mut g = c.info["graph"].clone();
-    let before = g.clone();
-    let start = hold(&mut c, "led");
-    c.drag(&mut g, start + vec2(30., 0.), false);
-    c.drag(&mut g, start, true);
-    assert_eq!((&g, c.undo.len()), (&before, 0));
-    // Their board gets another size with the first bigger edit, but it stays where it is.
-    g["layout"]["sw"] = json!([240, 154]);
-    c = Canvas::load(&g).unwrap();
-    let corner = g["layout"]["uno"].clone();
-    let mut held = Placement {
-        kind: "LED".into(),
-        value: None,
-        angle: 0,
-        drag: false,
-        slot: None,
-        last: None,
-        part: None,
-        aim: None,
-    };
-    let over = c.diagram.parts["uno"].mid.to_vec2();
-    c.aim(&g, &mut held, Some(over));
-    let landing = held.aim.unwrap().1;
-    c.place(&mut g, &mut held, over);
-    assert_eq!((c.error.as_str(), &g["version"], &g["layout"]["uno"]), ("", &json!(2), &corner));
-    assert_eq!(Some(c.diagram.parts["D1"].mid.to_vec2()), landing);
-    assert!(stacked(&c).is_empty(), "{:?}", stacked(&c));
-}
-
 #[test]
 fn parts_that_grow_together_come_apart() {
     let (mut c, mut g) = canvas(&[("SENSORR1", "Resistor", [400, 40]), ("SENSORR2", "Resistor", [540, 40])]);

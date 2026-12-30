@@ -105,10 +105,6 @@ fn unusual_circuits_are_tidied_too_or_say_why_not() {
     let before = g.clone();
     assert!(tidy(&mut g).error.contains("no room"));
     assert_eq!(g, before);
-    // The first examples had no places for more parts.
-    let mut g: Value = serde_json::from_str(include_str!("../../../../fixtures/button.json")).unwrap();
-    let g = g.get_mut("graph").map(Value::take).unwrap_or(g);
-    assert!(!tidy(&mut g.clone()).error.contains("failed"));
 }
 
 #[test]

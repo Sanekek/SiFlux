@@ -154,9 +154,6 @@ impl App {
         if !can_debug(self.board().id) {
             return Err("Breakpoints and steps work with AVR boards for now");
         }
-        if self.project.graph.as_ref().is_some_and(|g| g["version"] == 1) {
-            return Err("The fixed button kit cannot stop at lines");
-        }
         Ok(())
     }
 

@@ -12,7 +12,6 @@ target/release/embedded-lab replay < tests/recorded/1hz.json
 | Command | Runs |
 | --- | --- |
 | `2hz`, `1hz`, `stuck-high`, `pullup` | One fixture. Only `2hz` passes |
-| `button` | The button and LED kit |
 | `replay` | Scores a saved trace from stdin, up to 16 MB. Needs no tools |
 
 Each run prints one JSON line. Exit codes: 0 pass, 1 fail, 2 inconclusive, 3

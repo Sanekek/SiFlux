@@ -217,14 +217,6 @@ fn all_library_parts_have_slots_and_pin_targets() {
         }
     }
     assert_eq!(c.diagram.parts.len(), kinds.len() + 1);
-    let mut fixture: Value = serde_json::from_str(include_str!("../../../fixtures/button.json")).unwrap();
-    let mut c = Canvas::load(&fixture).unwrap();
-    assert_eq!(c.diagram.parts["uno"].bounds.height(), 214.);
-    c.select(Selection::from(["uno".into()]));
-    c.execute(&mut fixture, Command::Rotate);
-    assert_eq!(fixture["version"], 2);
-    c.execute(&mut fixture, Command::Undo);
-    assert_eq!(fixture["version"], 1);
 }
 
 #[test]

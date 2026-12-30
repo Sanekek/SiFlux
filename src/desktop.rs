@@ -196,11 +196,7 @@ impl Sketch {
     pub(crate) fn parse(input: &[u8]) -> Result<Self> {
         let mut sketch: Sketch = serde_json::from_slice(input)?;
         if let Some(graph) = &sketch.circuit {
-            let profile = if graph["version"] == 1 {
-                Some("uno")
-            } else {
-                graph["parts"]["uno"].as_str().and_then(wiring_board)
-            };
+            let profile = graph["parts"]["uno"].as_str().and_then(wiring_board);
             if profile != Some(sketch.board.id) {
                 return Err("Wiring must match the selected board.".into());
             }
@@ -218,9 +214,6 @@ impl Sketch {
             return Err(
                 "The debugger works with AVR boards for now. Remove the breakpoints to run this sketch.".into()
             );
-        }
-        if sketch.debug && sketch.circuit.as_ref().is_some_and(|c| c["version"] == 1) {
-            return Err("The fixed button kit cannot stop at lines. Remove the breakpoints to run it.".into());
         }
         // Some file systems do not tell these apart: `K`, `k` and the Kelvin sign, or `s` and the long one.
         let same = |name: &str| name.to_uppercase().to_lowercase();
@@ -432,31 +425,12 @@ fn request_with_tools(
     if let Some(bytes) = input.strip_prefix(b"proposal:") {
         return crate::design::propose(bytes);
     }
-    let (sketch, kit) = prepared(input)?;
+    let sketch = prepared(input)?;
     if sketch.simulate {
         check_simulate(sketch.board.id)?;
     }
     live::check_host(sketch.board.family())?;
     crate::platform::check_tool_support()?;
-    if let Some(graph) = kit {
-        let obs = lock()?.button(
-            control,
-            &live::new_id("button")?,
-            &graph,
-            sketch.source.as_bytes(),
-            &sketch.tabs,
-            &sketch.libraries,
-        )?;
-        let mut result = obs.summary.clone();
-        result["flash_sha256"] = obs.digests["flash"].clone();
-        let mut data = obs.summary;
-        data["end_exclusive"] = json!(obs.trace.end_exclusive);
-        data["truncated"] = json!(obs.trace.truncated);
-        data["events"] = json!(obs.trace.events.iter().take(256).collect::<Vec<_>>());
-        data["omitted"] = json!(obs.trace.events.len().saturating_sub(256));
-        result["measurement"] = data;
-        return Ok(result);
-    }
     lock()?.desktop(control, &sketch)
 }
 
@@ -514,7 +488,7 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
         )
         .into());
     }
-    let sketch = prepared(input)?.0;
+    let sketch = prepared(input)?;
     Ok(match (sketch.panel, sketch.board.family()) {
         // Boards without a simulator never have a panel.
         (None, _) | (_, Family::Esp8266 | Family::Added) => Requirement::None,
@@ -523,16 +497,11 @@ pub fn simulator_requirement(input: &[u8]) -> Result<Requirement> {
     })
 }
 
-fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
+fn prepared(input: &[u8]) -> Result<Sketch> {
     let mut sketch = Sketch::parse(input)?;
     if sketch.simulate {
         match &sketch.circuit {
-            Some(data) if data["version"] == 2 => sketch.panel = Some(validated_panel(data)?),
-            Some(data) => {
-                let mut graph = crate::circuit::Graph::deserialize(data)?;
-                graph.normalize()?;
-                return Ok((sketch, Some(graph)));
-            }
+            Some(data) => sketch.panel = Some(validated_panel(data)?),
             None if sketch.live => sketch.panel = Some(Panel::default()),
             None if !can_check(sketch.board.id, false) => {
                 return Err("The check of a sketch without wiring watches GPIO13, which is not pin 13 of this board. Add wiring, or use Run.".into());
@@ -540,7 +509,7 @@ fn prepared(input: &[u8]) -> Result<(Sketch, Option<crate::circuit::Graph>)> {
             None => (),
         }
     }
-    Ok((sketch, None))
+    Ok(sketch)
 }
 
 pub const UART_MESSAGE_LIMIT: usize = u8::MAX as usize;

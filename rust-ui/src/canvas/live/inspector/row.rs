@@ -149,26 +149,6 @@ impl Row {
                 _ => {}
             }
         }
-        // Version 1 has a fixed, independently validated kit and no interactive plan.
-        if info["graph"]["version"] == 1 && info["ready"] == true {
-            match label {
-                "D2" => {
-                    group = INPUT;
-                    number = 2;
-                    devices.push("sw".into());
-                    mode = "Pull-up".into();
-                    detail = "INPUT · external pull-up, active-low".into();
-                }
-                "D13" => {
-                    group = OUTPUT;
-                    number = 13;
-                    devices.push("led".into());
-                    mode = "Output".into();
-                    detail = "OUTPUT · active-high".into();
-                }
-                _ => {}
-            }
-        }
         let adjacent: Vec<_> =
             ends.iter().filter(|p| p.as_str() != pin).map(|p| part(p)).filter(|&id| id != "uno").collect();
         let title = if !devices.is_empty() {

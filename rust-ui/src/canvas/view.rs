@@ -39,9 +39,6 @@ impl Canvas {
         if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
             return "Right-click the board to add pins · Click two terminals to wire them".into();
         }
-        if self.standalone_only && self.panel().is_object() {
-            return crate::project::ESP_ADC_SIMULATION_LIMIT.into();
-        }
         self.info["issue"].as_str().unwrap_or_default().into()
     }
     pub(super) fn model_notes(&self) -> Vec<&'static str> {

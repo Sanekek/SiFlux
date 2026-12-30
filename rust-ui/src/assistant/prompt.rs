@@ -13,7 +13,6 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
     let mut data = json!({});
     let mut wiring = "This project has no wiring. Change only its files.";
     let design = project.check()?;
-    let standalone = project.standalone_only();
     let mut visible = project.clone();
     visible.files = project.shared_files().map(|(name, text)| (name.clone(), text.clone())).collect();
     // Library sources stay local. Assistants see names, versions and whether a copy is edited.
@@ -27,11 +26,8 @@ pub(crate) fn context(project: &Project, board: Board) -> Result<(serde_json::Va
         data["libraries"] = json!(libraries);
     }
     data["board"] = json!(board);
-    let can_check = embedded_lab::desktop::check_simulate(board.id).is_ok() && !standalone;
+    let can_check = embedded_lab::desktop::check_simulate(board.id).is_ok();
     data["can_run_check"] = json!(can_check);
-    if standalone {
-        data["simulation_limit"] = json!(crate::project::ESP_ADC_SIMULATION_LIMIT);
-    }
     if can_check
         && design.is_none()
         && let Some(pin) = embedded_lab::desktop::check_pin(board.id)
@@ -222,7 +218,7 @@ impl Agent {
                 data["last_run"] = run.shared(&mut cover);
             }
             let runs = if self.auto.on && trusted { runs::GUIDANCE } else { runs::WAITING };
-            let possible = uploads::possible(project, board).is_ok();
+            let possible = uploads::possible(board).is_ok();
             data["can_upload"] = json!(possible);
             let uploads = if possible { uploads::GUIDANCE } else { "" };
             wiring = format!("{runs} {uploads} {guidance}");
@@ -232,12 +228,7 @@ impl Agent {
                     wiring = format!("{wiring} {CALCULATE}");
                 }
             }
-            let standalone = project.standalone_only();
-            if standalone {
-                "For small or localized changes to existing files, prefer targeted search-and-replace entries in edits ({name, old, new}), where old matches one exact snippet in the file uniquely (applied in order). Use files ({name, text}) to create new supported project files (such as .h, .cpp, .md, .json or under src/) or for major full-file rewrites. Never put the same file in both files and edits. You may edit AGENTS.md when asked. Request build for firmware changes. This saved example is standalone only. Do not request check."
-            } else {
-                "For small or localized changes to existing files, prefer targeted search-and-replace entries in edits ({name, old, new}), where old matches one exact snippet in the file uniquely (applied in order). Use files ({name, text}) to create new supported project files (such as .h, .cpp, .md, .json or under src/) or for major full-file rewrites. Never put the same file in both files and edits. You may edit AGENTS.md when asked. Request build for firmware changes or check for simulation when can_run_check is true."
-            }
+            "For small or localized changes to existing files, prefer targeted search-and-replace entries in edits ({name, old, new}), where old matches one exact snippet in the file uniquely (applied in order). Use files ({name, text}) to create new supported project files (such as .h, .cpp, .md, .json or under src/) or for major full-file rewrites. Never put the same file in both files and edits. You may edit AGENTS.md when asked. Request build for firmware changes or check for simulation when can_run_check is true."
         };
         let covered_files = data["project"]["files"]
             .as_object()

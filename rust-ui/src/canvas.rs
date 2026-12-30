@@ -182,7 +182,6 @@ pub struct Canvas {
     pasted: bool,
     /// Puts the keys in the search of the library, which opens for that.
     pub find_part: bool,
-    pub standalone_only: bool,
     #[cfg(test)]
     pub(crate) test_pins: BTreeMap<String, Pos2>,
 }
@@ -216,7 +215,7 @@ fn called(info: &Value, pin: &str) -> String {
     name.map_or_else(|| pin.to_owned(), |(label, name)| format!("uno.{name} ({label})"))
 }
 
-fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<String>> {
+fn gpio_details(info: &Value, pin: &str, live: bool) -> Option<Vec<String>> {
     let board = embedded_lab::desktop::wiring_board(info["graph"]["parts"]["uno"].as_str()?)?;
     let label = pin.strip_prefix("uno.")?;
     let note = info["pin_notes"][label].as_str().map(str::to_owned);
@@ -237,7 +236,7 @@ fn gpio_details(info: &Value, pin: &str, standalone_only: bool) -> Option<Vec<St
         lines.push(format!("ADC{} · Channel {}", cap.adc.unit, cap.adc.channel));
         if let Some(warning) = cap.warning() {
             lines.push(warning.into());
-        } else if !standalone_only {
+        } else if !live {
             lines.push("Click the pin to choose ADC or digital mode".into());
         }
         lines.push("Its voltage is in the Circuit tab".into());

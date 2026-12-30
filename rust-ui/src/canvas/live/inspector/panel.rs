@@ -160,9 +160,6 @@ impl Canvas {
             if live && contacts.paused {
                 ui.label(RichText::new("Paused · input changes apply on resume.").size(11.).color(MUTED));
             }
-            if self.standalone_only {
-                ui.colored_label(GOLD, crate::project::ESP_ADC_SIMULATION_LIMIT);
-            }
             if let Some(target) = diagnostics::show(ui, &self.inspector, sample, stale) {
                 let idx =
                     self.inspector.rows.iter().position(|row| row.pin == target || row.ends.contains(&target));
@@ -345,7 +342,7 @@ impl Canvas {
                 ui.label(RichText::new("No matching pins").size(11.5).color(DIM));
             }
 
-            if live || !notes.is_empty() || (self.info["interactive"].is_object() && !self.standalone_only) {
+            if live || !notes.is_empty() || self.info["interactive"].is_object() {
                 ui.add_space(8.);
                 let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.), Sense::hover());
                 ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1_f32, SOFT_BORDER));
@@ -364,7 +361,7 @@ impl Canvas {
                             .color(DIM),
                         );
                     }
-                } else if self.info["interactive"].is_object() && !self.standalone_only {
+                } else if self.info["interactive"].is_object() {
                     ui.label(RichText::new("Press Run to simulate").size(11.).color(DIM));
                 }
             }

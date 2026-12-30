@@ -566,7 +566,7 @@ impl crate::App {
         }
         let (mut data, wiring) = crate::assistant::context(&self.project, self.board())?;
         data["revision"] = json!(revision(&self.project, self.board()));
-        data["can_upload"] = json!(crate::assistant::uploads::possible(&self.project, self.board()).is_ok());
+        data["can_upload"] = json!(crate::assistant::uploads::possible(self.board()).is_ok());
         let run = self.last_run();
         let mut cover = self.agent.hidden.cover(self.agent.keys.in_use().collect(), !self.agent.hides_secrets());
         cover.project(&mut data);

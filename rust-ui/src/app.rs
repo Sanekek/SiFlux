@@ -371,9 +371,7 @@ impl App {
     }
     pub fn install(&mut self, mut p: Project) -> Result<()> {
         p.board = p.board.or_else(|| p.target()).or(Some(self.sketch_board));
-        let standalone = p.standalone_only();
         self.canvas.replace(p.check()?.map(Canvas::from_description).unwrap_or_default());
-        self.canvas.standalone_only = standalone;
         self.file_clipboard = None;
         self.active = p.main();
         self.wiring = p.graph.is_some();

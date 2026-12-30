@@ -416,9 +416,7 @@ impl Canvas {
                 if !row.detail.is_empty() {
                     ui.label(RichText::new(&row.detail).size(11.).color(INK));
                 }
-                for line in
-                    gpio_details(&self.info, &row.pin, self.standalone_only || live).into_iter().flatten().skip(1)
-                {
+                for line in gpio_details(&self.info, &row.pin, live).into_iter().flatten().skip(1) {
                     ui.label(RichText::new(line).size(11.).color(MUTED));
                 }
                 let board = self.info["graph"]["parts"]["uno"].as_str().unwrap_or_default();

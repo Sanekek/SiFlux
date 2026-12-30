@@ -362,15 +362,3 @@ fn steer_task_keeps_active_chain_only_and_hides_secrets() {
     agent.set_chat_only(true);
     assert_eq!(agent.steer_task("Just explain"), "Just explain");
 }
-
-#[test]
-fn prompt_hides_standalone_marker_and_disables_esp_adc_check() {
-    let project = Project::legacy_divider("esp32c3");
-    let prompt = Agent::default().prompt(&project, named("esp32c3"), "review", None, false).unwrap();
-    let data: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
-    assert_eq!(data["can_run_check"], false);
-    assert_eq!(data["simulation_limit"], crate::project::ESP_ADC_SIMULATION_LIMIT);
-    assert!(data["project"]["files"].get(crate::project::STANDALONE_ANALOG).is_none());
-    assert!(prompt.contains("This saved example is standalone only. Do not request check."));
-    assert!(!prompt.contains(crate::project::STANDALONE_ANALOG));
-}

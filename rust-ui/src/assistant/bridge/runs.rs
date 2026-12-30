@@ -450,7 +450,7 @@ impl App {
         let board = self.board().id;
         desktop::check_build(board)?;
         if upload {
-            uploads::possible(&self.project, self.board())?;
+            uploads::possible(self.board())?;
         }
         let simulate = action == Action::Simulate;
         if simulate && !desktop::can_simulate(board) {
@@ -458,9 +458,6 @@ impl App {
         }
         if simulate {
             desktop::check_simulate(board)?;
-        }
-        if simulate && self.project.standalone_only() {
-            return Err(crate::project::ESP_ADC_SIMULATION_LIMIT.into());
         }
         let revision = revision(&self.project, self.board());
         Ok(Wish { connection: call.connection, client: call.client.clone(), revision, action, seconds })

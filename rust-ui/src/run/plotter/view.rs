@@ -604,7 +604,7 @@ impl Plotter {
                 ui.input_mut(|i| (std::mem::take(&mut i.smooth_scroll_delta), f64::from(i.zoom_delta())));
             let anchor = f64::from(((at.x - plot.left()) / plot.width()).clamp(0., 1.));
             if scroll.y != 0. || pinch != 1. {
-                self.zoom((-f64::from(scroll.y) / 200.).exp() / pinch, anchor);
+                self.zoom((-f64::from(scroll.y) / 260.).exp() / pinch, anchor);
             }
             if scroll.x != 0. {
                 let end = self.view.end.unwrap_or(self.now);

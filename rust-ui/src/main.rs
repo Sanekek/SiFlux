@@ -66,6 +66,7 @@ fn desktop() -> eframe::Result {
         opts,
         Box::new(move |cc| {
             theme::setup(&cc.egui_ctx);
+            app.pinch = app::pinch::Pinch::start(cc);
             if let Ok(root) = setup::tools() {
                 app.check_upload_recovery(root, cc.egui_ctx.clone());
             }

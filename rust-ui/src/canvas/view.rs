@@ -1,6 +1,190 @@
 //! Canvas viewport camera, hints, pin-plan formatting and signal-highlight queries.
 use super::*;
 
+/// Camera motion: immediate 1:1 tracking for continuous touchpad/pinch input,
+/// and a short, crisp glide for discrete mouse-wheel notches.
+#[derive(Default)]
+pub(super) struct SmoothCamera {
+    pan: Vec2,
+    zoom: f32,
+    anchor: Pos2,
+    direct_pan: Vec2,
+    direct_zoom: f32,
+    direct_anchor: Pos2,
+}
+
+impl SmoothCamera {
+    pub(super) fn clear(&mut self) {
+        self.pan = Vec2::ZERO;
+        self.zoom = 0.;
+        self.direct_pan = Vec2::ZERO;
+        self.direct_zoom = 0.;
+    }
+
+    fn apply_zoom_at(
+        log_delta: f32,
+        anchor: Pos2,
+        bounds: Rect,
+        fit: f32,
+        zoom_range: &std::ops::RangeInclusive<f32>,
+        zoom: &mut f32,
+        pan: &mut Vec2,
+    ) -> bool {
+        let prev_z = (*zoom * fit).min(2.5);
+        let next_zoom = (*zoom * log_delta.exp()).clamp(*zoom_range.start(), *zoom_range.end());
+        let next_z = (next_zoom * fit).min(2.5);
+        if prev_z > 0. {
+            *pan += (anchor - bounds.center() - *pan) * (1. - next_z / prev_z);
+        }
+        let changed = (next_zoom - *zoom).abs() >= f32::EPSILON;
+        *zoom = next_zoom;
+        changed
+    }
+
+    fn queue_wheel_zoom(&mut self, dz: f32, pos: Pos2) {
+        if self.zoom != 0. && self.zoom.signum() != dz.signum() {
+            // Cancel leftover momentum immediately when reversing direction.
+            self.zoom = 0.;
+        } else if self.zoom != 0. && (pos - self.anchor).length_sq() > 24. * 24. {
+            // Finish the prior small glide at its own anchor so re-anchoring never slides sideways.
+            self.direct_zoom += std::mem::take(&mut self.zoom);
+            self.direct_anchor = self.anchor;
+        }
+        self.zoom += dz;
+        self.anchor = pos;
+    }
+
+    /// Reads wheel, touchpad and pinch events while hovering `pos`.
+    /// Returns true if any camera input arrived this frame.
+    pub(super) fn take_input(&mut self, ui: &Ui, pos: Pos2) -> bool {
+        let mut moved = false;
+        let zoom_mod = ui.ctx().options(|o| o.input_options.zoom_modifier);
+        let horiz_mod = ui.ctx().options(|o| o.input_options.horizontal_scroll_modifier);
+        ui.input(|i| {
+            for event in &i.events {
+                match *event {
+                    Event::MouseWheel { unit, delta, modifiers } => {
+                        if delta == Vec2::ZERO {
+                            continue;
+                        }
+                        moved = true;
+                        let is_zoom = modifiers.matches_any(zoom_mod)
+                            || modifiers.ctrl
+                            || i.modifiers.matches_any(zoom_mod)
+                            || i.modifiers.ctrl;
+                        let is_horiz = modifiers.matches_any(horiz_mod) || i.modifiers.matches_any(horiz_mod);
+                        match unit {
+                            MouseWheelUnit::Point => {
+                                if is_zoom {
+                                    // Ctrl/Cmd + two-finger scroll zooms 1:1 immediately.
+                                    let amount = if delta.y != 0. { delta.y } else { delta.x };
+                                    self.zoom = 0.;
+                                    self.direct_zoom += amount / 180.;
+                                    self.direct_anchor = pos;
+                                } else {
+                                    // Two-finger touchpad scroll pans 1:1 immediately in 2D.
+                                    self.zoom = 0.;
+                                    self.pan = Vec2::ZERO;
+                                    self.direct_pan += delta;
+                                }
+                            }
+                            MouseWheelUnit::Line => {
+                                if is_horiz && !is_zoom {
+                                    let dx = (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED;
+                                    if self.pan.x * dx < 0. {
+                                        self.pan.x = 0.;
+                                    }
+                                    self.pan.x += dx;
+                                } else {
+                                    if delta.y != 0. {
+                                        self.queue_wheel_zoom(delta.y * 0.16, pos);
+                                    }
+                                    if delta.x != 0. {
+                                        let dx = delta.x * crate::theme::LINE_SCROLL_SPEED;
+                                        if self.pan.x * dx < 0. {
+                                            self.pan.x = 0.;
+                                        }
+                                        self.pan.x += dx;
+                                    }
+                                }
+                            }
+                            MouseWheelUnit::Page => {
+                                if is_horiz && !is_zoom {
+                                    let dx = (delta.x + delta.y) * crate::theme::LINE_SCROLL_SPEED * 3.;
+                                    if self.pan.x * dx < 0. {
+                                        self.pan.x = 0.;
+                                    }
+                                    self.pan.x += dx;
+                                } else if delta.y != 0. {
+                                    self.queue_wheel_zoom(delta.y * 0.5, pos);
+                                }
+                            }
+                        }
+                    }
+                    Event::Zoom(factor) if factor > 0. && (factor - 1.).abs() > f32::EPSILON => {
+                        moved = true;
+                        // Native touchpad pinch zooms 1:1 immediately around the pointer.
+                        self.zoom = 0.;
+                        self.direct_zoom += factor.ln();
+                        self.direct_anchor = pos;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        moved
+    }
+
+    /// Applies direct touchpad/pinch motion and advances smooth wheel glide.
+    pub(super) fn advance(
+        &mut self,
+        ui: &Ui,
+        bounds: Rect,
+        fit: f32,
+        zoom_range: std::ops::RangeInclusive<f32>,
+        zoom: &mut f32,
+        pan: &mut Vec2,
+    ) {
+        if self.direct_pan != Vec2::ZERO {
+            *pan += std::mem::take(&mut self.direct_pan);
+        }
+        if self.direct_zoom != 0. {
+            let dz = std::mem::take(&mut self.direct_zoom);
+            Self::apply_zoom_at(dz, self.direct_anchor, bounds, fit, &zoom_range, zoom, pan);
+        }
+        if self.pan == Vec2::ZERO && self.zoom == 0. {
+            return;
+        }
+        let dt = ui.input(|i| i.stable_dt).clamp(0., 0.05);
+        let t = eframe::egui::emath::exponential_smooth_factor(0.90, 0.055, dt);
+        if self.pan != Vec2::ZERO {
+            let step = if self.pan.length_sq() < 0.25 * 0.25 {
+                std::mem::take(&mut self.pan)
+            } else {
+                let s = self.pan * t;
+                self.pan -= s;
+                s
+            };
+            *pan += step;
+        }
+        if self.zoom != 0. {
+            let step = if self.zoom.abs() < 0.001 {
+                std::mem::take(&mut self.zoom)
+            } else {
+                let s = self.zoom * t;
+                self.zoom -= s;
+                s
+            };
+            if !Self::apply_zoom_at(step, self.anchor, bounds, fit, &zoom_range, zoom, pan) {
+                self.zoom = 0.;
+            }
+        }
+        if self.pan != Vec2::ZERO || self.zoom != 0. {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 impl Canvas {
     pub(super) fn hint(&self, ctx: &Context) -> String {
         if !self.error.is_empty() {
@@ -188,6 +372,7 @@ impl Canvas {
                 .min(limit);
             self.zoom = z / view_fit(bounds);
             self.pan = (pos2(400., 205.) - scene.center()) * z;
+            self.camera.clear();
         }
     }
     /// Whether all parts and wires are in sight.
@@ -204,22 +389,18 @@ impl Canvas {
         if self.zoom == 0. {
             self.fit_scene(bounds, 1.1);
         }
-        let mut z = (self.zoom * fit).min(2.5);
         let center = pos2(400., 205.);
         if self.gesture.is_none()
             && self.live.drag.is_none()
             && (!res.ctx.is_using_pointer() || self.live.editor.is_none())
             && let Some(pos) = res.hover_pos()
+            && self.camera.take_input(ui, pos)
         {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll != 0. {
-                self.live.auto_fit = false;
-                self.zoom = (self.zoom * 1.12_f32.powf(scroll.signum())).clamp(0.02, 2.5 / fit);
-                let next = self.zoom * fit;
-                self.pan += (pos - bounds.center() - self.pan) * (1. - next / z);
-                z = next;
-            }
+            self.live.auto_fit = false;
         }
+        let min_zoom = 0.12_f32.min(self.zoom);
+        self.camera.advance(ui, bounds, fit, min_zoom..=(2.5 / fit), &mut self.zoom, &mut self.pan);
+        let mut z = (self.zoom * fit).min(2.5);
         if self.live.editor.is_none() && std::mem::take(&mut self.reveal) {
             let area = self
                 .selected
@@ -233,6 +414,7 @@ impl Canvas {
                 ))
             {
                 self.pan = (center - area.center()) * z;
+                self.camera.clear();
             }
         }
         if self.pin_accent.as_ref().is_some_and(|(_, until)| ui.input(|i| i.time >= *until)) {
@@ -267,6 +449,7 @@ impl Canvas {
         if let Some(at) = self.inspector.locate.take() {
             self.live.auto_fit = false;
             self.pan = (center - at) * z;
+            self.camera.clear();
         }
         self.whole = self.shows_whole(bounds);
         paint::View { bounds, z, zero: bounds.center() + self.pan - center.to_vec2() * z }

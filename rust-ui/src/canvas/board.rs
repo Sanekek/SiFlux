@@ -271,7 +271,7 @@ pub(super) fn draw(p: &Painter, view: paint::View, part: &geometry::Part, kind: 
     let angle = if vertical { -std::f32::consts::FRAC_PI_2 } else { 0. };
     let width = if vertical { header.height() } else { header.width() };
     let label = title(kind);
-    let font = (14. * z).max(10.).min(width / (label.len() as f32 * 0.65 + 0.5));
+    let font = super::zoom_font((14. * z).max(10.).min(width / (label.len() as f32 * 0.65 + 0.5)));
     let name = p.layout_no_wrap(label.into(), FontId::monospace(font), ink);
     let origin = header.center() - emath::Rot2::from_angle(angle) * name.size() * 0.5;
     p.add(epaint::TextShape::new(origin, name, ink).with_angle(angle));

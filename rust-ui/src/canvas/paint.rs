@@ -20,11 +20,11 @@ struct GridTile {
 }
 
 /// Builds and caches a tiny repeating dot-grid texture for `(grid, scale)`.
-/// Choosing a cell multiple whose physical pixel size minimizes relative rounding error, then using
-/// `period = size / scale`, guarantees a strict 1:1 texel-to-physical-pixel ratio (never dropping
-/// or doubling 1 px dots) while keeping grid alignment tight across the viewport using one quad.
+/// Quantizing `step` and capping tile size at 128 px keeps GPU uploads tiny and
+/// reuses existing texture handles so smooth zooming never stalls.
 fn grid_tile(ctx: &Context, grid: f32, scale: f32) -> (TextureId, f32) {
-    let key = (grid.to_bits(), scale.to_bits());
+    let step = (grid * scale).max(1.);
+    let key = ((step * 4.).round() as u32, scale.to_bits());
     let id = Id::new("canvas-grid-tiles");
     let cached = ctx.data_mut(|d| {
         let tiles = d.get_temp_mut_or_default::<Vec<GridTile>>(id);
@@ -37,21 +37,21 @@ fn grid_tile(ctx: &Context, grid: f32, scale: f32) -> (TextureId, f32) {
     if let Some(hit) = cached {
         return hit;
     }
-    let step = grid * scale;
-    let max_cells = (512. / step).floor().clamp(1., 64.) as usize;
+    let q_step = (key.0 as f32 / 4.).max(1.);
+    let max_cells = (128. / q_step).floor().clamp(1., 16.) as usize;
     let mut best = (1usize, f32::INFINITY);
     for cells in 1..=max_cells {
-        let exact = cells as f32 * step;
+        let exact = cells as f32 * q_step;
         let rel = (exact - exact.round()).abs() / exact;
         if rel < best.1 {
             best = (cells, rel);
-            if rel < 0.0005 {
+            if rel < 0.002 {
                 break;
             }
         }
     }
     let cells = best.0;
-    let size = (cells as f32 * step).round().max(1.) as usize;
+    let size = (cells as f32 * q_step).round().max(1.) as usize;
     let mut pixels = vec![Color32::TRANSPARENT; size * size];
     let dot = rgb(0x43464b);
     for cy in 0..cells {
@@ -69,14 +69,21 @@ fn grid_tile(ctx: &Context, grid: f32, scale: f32) -> (TextureId, f32) {
         wrap_mode: TextureWrapMode::Repeat,
         mipmap_mode: None,
     };
-    let texture = ctx.load_texture(format!("canvas-grid-{}-{}", key.0, key.1), image, options);
     let period = size as f32 / scale;
+    let recycled = ctx.data_mut(|d| {
+        let tiles = d.get_temp_mut_or_default::<Vec<GridTile>>(id);
+        (tiles.len() >= 8).then(|| tiles.remove(0).texture)
+    });
+    let texture = match recycled {
+        Some(mut texture) => {
+            texture.set(image, options);
+            texture
+        }
+        None => ctx.load_texture(format!("canvas-grid-{}-{}", key.0, key.1), image, options),
+    };
     let tid = texture.id();
     ctx.data_mut(|d| {
         let tiles = d.get_temp_mut_or_default::<Vec<GridTile>>(id);
-        if tiles.len() >= 4 {
-            tiles.remove(0);
-        }
         tiles.push(GridTile { key, texture, period });
     });
     (tid, period)
@@ -822,7 +829,7 @@ impl Canvas {
                 }
             }
             if !uno && (readable || live.is_some() && z >= 0.43) {
-                let font = FontId::monospace((14. * z).max(if live.is_some() { 10. } else { 0. }));
+                let font = FontId::monospace(zoom_font((14. * z).max(if live.is_some() { 10. } else { 0. })));
                 let value = part.caption.strip_prefix(id.as_str()).filter(|_| readable).unwrap_or_default();
                 let write = |middle: Pos2, words: &[(&str, Color32)]| {
                     let mut line = text::LayoutJob::default();
@@ -915,7 +922,7 @@ impl Canvas {
                         && compact
                     {
                         let angle = if part.angle % 180 == 0 { 0. } else { -std::f32::consts::FRAC_PI_2 };
-                        let size = (12. * z).max(9.).min(24. * z);
+                        let size = zoom_font((12. * z).max(9.).min(24. * z));
                         let name = diagram.pin_names.get(label).map(String::as_str).unwrap_or(label);
                         let mut words = text::LayoutJob::default();
                         words.append(name, 0., TextFormat::simple(FontId::monospace(size), ink));
@@ -937,7 +944,7 @@ impl Canvas {
                         p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
                         continue;
                     }
-                    let size = (size * z).max(if live.is_some() && uno { 9. } else { 0. });
+                    let size = zoom_font((size * z).max(if live.is_some() && uno { 9. } else { 0. }));
                     let ink = ink.gamma_multiply(named);
                     if matches!(kind, symbol::MATRIX | symbol::LCD) && out.x == 0. {
                         // Side by side, these names have no room.

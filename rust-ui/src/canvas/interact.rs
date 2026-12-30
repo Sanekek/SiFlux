@@ -360,6 +360,7 @@ impl Canvas {
             && (space || response.dragged_by(PointerButton::Middle));
         if panning {
             self.live.auto_fit = false;
+            self.camera.clear();
             self.pan += response.drag_delta();
             ui.ctx().request_repaint();
         }
@@ -426,6 +427,7 @@ impl Canvas {
             }
             let over = pointer.filter(|_| response.contains_pointer()).map(Pos2::to_vec2);
             if matches!(self.gesture, Some(Gesture::Pan)) {
+                self.camera.clear();
                 self.pan += response.drag_delta();
                 if response.drag_stopped() {
                     self.gesture = None;

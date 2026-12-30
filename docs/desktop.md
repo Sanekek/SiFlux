@@ -252,8 +252,9 @@ you can set the value of the selected ones, how a switch, sensor or potentiomete
 [starts](simulation.md#start-states) and how far its slider goes.
 Right-click a part to duplicate it or remove its wires, an empty place to add a part or
 see the whole circuit, and the board for **Add pin…**. Boards show only the pins you use;
-optional `board_slots` in the file record them. Middle-drag or hold Space to
-pan and scroll to zoom. See [simulation](simulation.md) for what runs.
+optional `board_slots` in the file record them. Middle-drag, hold Space, or
+two-finger scroll on a touchpad to pan; scroll, Ctrl+scroll, or pinch to zoom.
+See [simulation](simulation.md) for what runs.
 
 What an [assistant](assistant.md#edits) changes is marked in the wiring until you
 keep or undo it.

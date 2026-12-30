@@ -89,6 +89,10 @@ pub fn setup(ctx: &Context) {
     }
     fonts.families.insert(bold_family(), family);
     ctx.set_fonts(fonts);
+    ctx.options_mut(|o| {
+        o.input_options.line_scroll_speed = LINE_SCROLL_SPEED;
+        o.input_options.scroll_zoom_speed = SCROLL_ZOOM_SPEED;
+    });
     // SiFlux has one dark theme, whatever the system prefers.
     ctx.set_theme(Theme::Dark);
     ctx.set_visuals(Visuals::dark());
@@ -427,6 +431,11 @@ pub fn dialog_footer<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), content).inner
 }
 
+/// Logical pixels per mouse-wheel line notch across scrollable panes.
+pub const LINE_SCROLL_SPEED: f32 = 72.;
+/// Zoom speed for Ctrl/Cmd+scroll, keeping one wheel notch at one step.
+pub const SCROLL_ZOOM_SPEED: f32 = 0.2 / LINE_SCROLL_SPEED;
+
 // Keep egui's wheel, track and thumb handling. Reserve space at each end for
 // the step buttons and draw a thin outline around the movable thumb.
 pub fn scroll_style(ui: &mut Ui) {
@@ -466,7 +475,7 @@ pub fn scroll_ends<R>(ui: &mut Ui, mut scroll: scroll_area::ScrollAreaOutput<R>,
         ));
         if res.clicked() {
             scroll.state.offset[axis] =
-                (scroll.state.offset[axis] + sign as f32 * 24.).clamp(0., content - visible);
+                (scroll.state.offset[axis] + sign as f32 * 54.).clamp(0., content - visible);
             scroll.state.store(ui.ctx(), scroll.id);
             ui.ctx().request_repaint();
         }

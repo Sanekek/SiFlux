@@ -2,6 +2,7 @@
 pub mod code;
 pub mod dialogs;
 pub mod language;
+pub mod pinch;
 pub mod pins;
 pub mod preferences;
 pub mod preview;
@@ -115,6 +116,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     shortcuts_read: bool,
     keys_down: Vec<crate::shortcuts::Down>,
+    pub(crate) pinch: Option<pinch::Pinch>,
     /// AI was turned off in Preferences, which are still open.
     chat_ends: bool,
     pub recovery: Option<upload::Recovery>,
@@ -176,6 +178,7 @@ impl App {
             dialog: None,
             shortcuts_read: false,
             keys_down: Vec::new(),
+            pinch: None,
             chat_ends: false,
             recovery: None,
             selected_port: None,
@@ -728,6 +731,17 @@ fn along(ctx: &Context) -> Option<bool> {
     pressed(Key::ArrowLeft).then_some(true).or_else(|| pressed(Key::ArrowRight).then_some(false))
 }
 
+/// Wayland touchpads report raw unaccelerated surface deltas that feel much
+/// slower than native apps. Scale point scroll on Linux to match desktop pace.
+#[cfg(target_os = "linux")]
+pub(crate) fn scale_linux_touchpad_scroll(events: &mut [Event]) {
+    for event in events {
+        if let Event::MouseWheel { unit: MouseWheelUnit::Point, delta, .. } = event {
+            *delta *= 4.0;
+        }
+    }
+}
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut RawInput) {
         // Another program can only have changed the file while its window was in front.
@@ -735,10 +749,18 @@ impl eframe::App for App {
         {
             self.read_shortcuts(ctx);
         }
+        #[cfg(target_os = "linux")]
+        scale_linux_touchpad_scroll(&mut input.events);
+        if let Some(factor) = self.pinch.as_ref().and_then(pinch::Pinch::take_zoom) {
+            input.events.push(Event::Zoom(factor));
+        }
         crate::shortcuts::current(ctx).translate(&mut input.events, &mut self.keys_down);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(mut pinch) = self.pinch.take() {
+            pinch.stop();
+        }
         self.language.stop();
         self.monitor.disconnect_physical();
         if let Some(job) = self.export.take() {

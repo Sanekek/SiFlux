@@ -388,7 +388,7 @@ pub fn labeled(p: &Painter, center: Pos2, kind: &str, value: Option<&Value>) {
 }
 /// A text around `center`, turned clockwise.
 pub fn turned_text(p: &Painter, center: Pos2, text: &str, size: f32, ink: Color32, angle: f32) {
-    let galley = p.layout_no_wrap(text.to_owned(), FontId::monospace(size), ink);
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::monospace(super::zoom_font(size)), ink);
     let start = center - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
     p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
 }
@@ -425,12 +425,13 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             let title = Rect::from_two_pos(point(-60., -106.), point(60., -73.));
             p.rect_filled(title, 0., rgb(0x2d3034));
             if z * p.ctx().pixels_per_point() >= 0.58 {
-                let galley = p.layout_no_wrap("Uno Rev3".into(), FontId::monospace(14. * z), INK);
+                let font = FontId::monospace(super::zoom_font(14. * z));
+                let galley = p.layout_no_wrap("Uno Rev3".into(), font.clone(), INK);
                 let angle = if deg.is_multiple_of(180) { 0. } else { -std::f32::consts::FRAC_PI_2 };
                 let start = title.center() - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                 p.add(epaint::TextShape::new(start, galley, INK).with_angle(angle));
                 let ink = rgb(0xa0a5ab);
-                let galley = p.layout_no_wrap("ATmega328P".into(), FontId::monospace(14. * z), ink);
+                let galley = p.layout_no_wrap("ATmega328P".into(), font, ink);
                 let angle = (deg as f32 - 90.).to_radians();
                 let start = point(-37., 15.) - emath::Rot2::from_angle(angle) * galley.size() * 0.5;
                 p.add(epaint::TextShape::new(start, galley, ink).with_angle(angle));
@@ -641,7 +642,7 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
         "DC motor" => {
             leads(17.);
             p.circle_stroke(mid, 17. * z, ink);
-            p.text(mid, Align2::CENTER_CENTER, "M", FontId::monospace(18. * z), ink.color);
+            p.text(mid, Align2::CENTER_CENTER, "M", FontId::monospace(super::zoom_font(18. * z)), ink.color);
         }
         "Slide switch" => {
             leads(20.);

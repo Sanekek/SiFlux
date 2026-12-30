@@ -2142,6 +2142,8 @@ dependencies = [
  "serde_json",
  "siflux-wires",
  "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols",
  "windows-sys 0.61.2",
  "zeroize",
 ]

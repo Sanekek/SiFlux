@@ -117,12 +117,6 @@ pub fn taken(name: &str) -> Box<dyn std::error::Error> {
 
 /// Instructions for assistants.
 pub const AGENTS: &str = "AGENTS.md";
-/// Preserve the simulation restriction on previously saved standalone examples.
-pub const STANDALONE_ANALOG: &str = ".siflux-standalone-analog";
-const STANDALONE_ANALOG_MARKER: &str =
-    "Standalone-only ESP ADC example. ESP ADC firmware simulation is unavailable.\n";
-/// Shared explanation for rejecting live ESP ADC firmware simulation.
-pub const ESP_ADC_SIMULATION_LIMIT: &str = "This saved example is standalone only. Use the Circuit tab or open a new ESP divider from Tools for live ADC.";
 
 impl Project {
     pub fn new(example: &str) -> Self {
@@ -136,16 +130,6 @@ impl Project {
             files.insert("timing.h".into(), examples::BLINK_TIMING.into());
         }
         Self { name: "Untitled".into(), files, graph, libraries: vec![], board: None }
-    }
-    #[cfg(test)]
-    pub fn legacy_divider(board: &str) -> Self {
-        let mut p = Self::new_for("ESP32 Potentiometer", Some(board));
-        p.graph.as_mut().unwrap().as_object_mut().unwrap().remove("esp_adc");
-        p.files.insert(STANDALONE_ANALOG.into(), STANDALONE_ANALOG_MARKER.into());
-        p
-    }
-    pub fn standalone_only(&self) -> bool {
-        self.files.contains_key(STANDALONE_ANALOG)
     }
     pub fn main(&self) -> String {
         format!("{}.ino", self.name)
@@ -176,7 +160,7 @@ impl Project {
     }
     /// Files that the user can rename and delete. A sketch cannot do without its main file.
     pub fn is_free(&self, name: &str) -> bool {
-        self.files.contains_key(name) && name != self.main() && !matches!(name, AGENTS | STANDALONE_ANALOG)
+        self.files.contains_key(name) && name != self.main() && name != AGENTS
     }
     pub fn with_file_name(&self, original: Option<&str>, name: &str) -> Result<Self> {
         let mut next = self.clone();
@@ -224,29 +208,12 @@ impl Project {
 
     pub fn check(&self) -> Result<Option<Value>> {
         check_name(&self.name)?;
-        let marker = self.files.get(STANDALONE_ANALOG);
-        if let Some(text) = marker {
-            if text != STANDALONE_ANALOG_MARKER {
-                return Err("Invalid standalone Analog marker".into());
-            }
-            let esp = self
-                .graph
-                .as_ref()
-                .and_then(|g| g["parts"]["uno"].as_str())
-                .is_some_and(|kind| desktop::wiring_family(kind) == Some(desktop::Family::Esp32));
-            if !esp {
-                return Err("Standalone Analog marker requires an ESP circuit".into());
-            }
-        }
         let mut seen = BTreeSet::new();
         let main = self.main();
         if !self.files.contains_key(&main) {
             return Err(format!("The sketch needs {main}").into());
         }
         for (name, text) in &self.files {
-            if name == STANDALONE_ANALOG {
-                continue;
-            }
             if name != &main && name != AGENTS {
                 desktop::check_project_file(name)?;
             }
@@ -254,9 +221,7 @@ impl Project {
                 return Err("Use unique filenames and files without NUL".into());
             }
         }
-        desktop::check_file_paths(
-            self.files.keys().filter(|name| name.as_str() != STANDALONE_ANALOG).map(String::as_str),
-        )?;
+        desktop::check_file_paths(self.files.keys().map(String::as_str))?;
         let mut dirs = BTreeSet::new();
         for library in &self.libraries {
             library.check()?;
@@ -328,9 +293,9 @@ impl Project {
         Ok(())
     }
 
-    /// Files shown in the workspace, excluding the hidden standalone marker.
+    /// Files shown in the workspace.
     pub fn listed_files(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.files.iter().filter(|(name, _)| *name != STANDALONE_ANALOG)
+        self.files.iter()
     }
     /// Files that a build uses.
     pub fn firmware(&self) -> impl Iterator<Item = (&String, &String)> {
@@ -355,9 +320,6 @@ impl Project {
     }
     fn snapshot_with(&self, board: Board, simulate: bool, live: bool, debug: Option<Launch>) -> Result<Snapshot> {
         self.check()?;
-        if simulate && self.standalone_only() {
-            return Err(ESP_ADC_SIMULATION_LIMIT.into());
-        }
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
         let libraries = self.libraries.iter().map(Library::source).collect::<Result<Vec<_>>>()?;
@@ -411,15 +373,7 @@ impl Project {
         } else {
             BTreeMap::new()
         };
-        let actions = if allow_actions {
-            if self.standalone_only() {
-                json!(["none", "build"])
-            } else {
-                json!(["none", "build", "check", "upload"])
-            }
-        } else {
-            json!(["none"])
-        };
+        let actions = if allow_actions { json!(["none", "build", "check", "upload"]) } else { json!(["none"]) };
         let scope = json!({
             "free": free,
             "graph": self.graph,

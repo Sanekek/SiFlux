@@ -183,15 +183,10 @@ impl Uploads {
 }
 
 /// Fails if the assistant cannot upload this project.
-pub fn possible(project: &Project, board: Board) -> Result<()> {
+pub fn possible(board: Board) -> Result<()> {
     embedded_lab::desktop::ports::upload::check_available(board)?;
     if !board.uploads() {
         return Err("SiFlux cannot upload to this board. Build the sketch and save its program.".into());
-    }
-    if project.standalone_only() {
-        return Err(
-            "SiFlux cannot check this sketch in the simulator. Upload it yourself with the Upload button.".into(),
-        );
     }
     Ok(())
 }
@@ -357,7 +352,7 @@ impl App {
             }
             return Err("The project changed. Ask the assistant again.".into());
         }
-        possible(&self.project, self.board())?;
+        possible(self.board())?;
         let firmware = self.monitor.firmware.clone().filter(|_| self.ready_to_upload() && self.trusts());
         let firmware = firmware.ok_or("Build the project again before the upload.")?;
         let chat = asker == Asker::Chat;

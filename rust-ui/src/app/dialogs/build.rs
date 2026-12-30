@@ -105,9 +105,7 @@ impl App {
             self.notice = "Snapshot changed. Review the new request.".into();
             return false;
         }
-        let operation = if snapshot.project.standalone_only() {
-            "Build only · standalone project"
-        } else if snapshot.live && snapshot.project.graph.is_none() {
+        let operation = if snapshot.live && snapshot.project.graph.is_none() {
             match embedded_lab::desktop::esp_uart_mode(snapshot.board.id) {
                 Some(embedded_lab::desktop::EspUartMode::TxOnly) => {
                     "Run live in QEMU · S2 prototype (UART TX only)"
@@ -232,11 +230,6 @@ impl App {
                             }
                         });
                 });
-            }
-
-            if snapshot.project.standalone_only() {
-                ui.add_space(10.);
-                ui.add(Label::new(RichText::new(crate::project::ESP_ADC_SIMULATION_LIMIT).size(11.5).color(MUTED)).wrap());
             }
 
             let (reach, unlimited) = crate::assistant::runs::reach();

@@ -4,7 +4,7 @@ use crate::{
     Result,
     app::{preferences::Preferences, session::Session},
     libraries::{self, Files, Library},
-    project::{AGENTS, CIRCUIT, LOCK, Project, SETTINGS, STANDALONE_ANALOG, check_name, is_document},
+    project::{AGENTS, CIRCUIT, LOCK, Project, SETTINGS, check_name, is_document},
     shortcuts,
 };
 use embedded_lab::{
@@ -340,7 +340,7 @@ fn load(dir: &Dir, name: &str) -> Result<Project> {
                 return Err(format!("{SETTINGS}: unsupported schema {}. {help}", file.schema).into());
             }
             p.board = Some(file.board);
-        } else if embedded_lab::desktop::is_source(&key) || matches!(key.as_str(), AGENTS | STANDALONE_ANALOG) {
+        } else if embedded_lab::desktop::is_source(&key) || key == AGENTS {
             p.files.insert(key.clone(), read(&path, MAX_FILE as u64).map_err(|e| format!("{key}: {e}"))?);
         } else if is_document(&key)
             && embedded_lab::library::check_path(&key).is_ok()

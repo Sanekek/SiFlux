@@ -444,7 +444,7 @@ impl App {
                 return;
             }
             if action == "upload" {
-                match uploads::possible(&self.project, self.board()) {
+                match uploads::possible(self.board()) {
                     Ok(()) => self.agent.build = Some((self.project.clone(), self.board(), runs::Action::Upload)),
                     Err(e) => {
                         self.agent.status = e.to_string();
@@ -455,11 +455,6 @@ impl App {
             }
             // Without a simulator, a build is what remains of a check.
             let simulate = action == "check" && embedded_lab::desktop::check_simulate(self.board().id).is_ok();
-            if simulate && self.project.standalone_only() {
-                self.agent.status = crate::project::ESP_ADC_SIMULATION_LIMIT.into();
-                self.agent.pause_queue();
-                return;
-            }
             let wish = if simulate { runs::Action::Simulate } else { runs::Action::Build };
             self.agent.build = Some((self.project.clone(), self.board(), wish));
         }

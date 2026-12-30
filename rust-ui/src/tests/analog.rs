@@ -141,7 +141,6 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
                 book.save(&project, None).unwrap();
                 let reopened = book.open("EspExample0").unwrap();
                 assert_eq!(reopened, project);
-                assert!(!reopened.standalone_only());
             }
         }
     }
@@ -195,122 +194,6 @@ fn the_circuit_tab_reads_analog_inputs_on_every_board() {
         let text = circuit_shows(&mut app, &ctx, "6 V\n");
         assert!(text.contains(&format!("{pin} gets 6 V. The limit is 3.6 V.")), "{text}");
     }
-}
-
-#[test]
-fn standalone_marker_is_validated_hidden_and_cannot_run_check() {
-    let (_fixture, mut app, ctx) = desktop();
-    let project = Project::legacy_divider("esp32");
-    assert!(project.standalone_only());
-    let listed: Vec<_> = project.listed_files().map(|(name, _)| name.as_str()).collect();
-    assert!(!listed.contains(&crate::project::STANDALONE_ANALOG));
-    assert!(listed.contains(&"Untitled.ino") && listed.contains(&"AGENTS.md"));
-    assert!(!project.firmware().any(|(name, _)| name == "AGENTS.md" || name == crate::project::STANDALONE_ANALOG));
-    assert_eq!(project.firmware().count(), 1);
-    let mut malformed = project.clone();
-    malformed.files.insert(crate::project::STANDALONE_ANALOG.into(), "wrong".into());
-    assert!(malformed.check().unwrap_err().to_string().contains("Invalid standalone Analog marker"));
-    let mut avr = Project::new("Circuit");
-    avr.files.insert(
-        crate::project::STANDALONE_ANALOG.into(),
-        project.files[crate::project::STANDALONE_ANALOG].clone(),
-    );
-    assert!(avr.check().unwrap_err().to_string().contains("requires an ESP circuit"));
-    let mut no_graph = project.clone();
-    no_graph.graph = None;
-    assert!(no_graph.check().unwrap_err().to_string().contains("requires an ESP circuit"));
-
-    for action in ["build", "none"] {
-        let mut reply = answer();
-        reply["action"] = json!(action);
-        assert_eq!(project.response(&reply.to_string(), false, true).unwrap().action, action);
-    }
-    for action in ["check", "upload"] {
-        let mut reply = answer();
-        reply["action"] = json!(action);
-        assert!(project.response(&reply.to_string(), false, true).is_err());
-    }
-    assert!(crate::assistant::uploads::possible(&project, named("esp32")).is_err());
-    let mut edit_marker = answer();
-    edit_marker["files"] = json!([{"name": crate::project::STANDALONE_ANALOG, "text": "x"}]);
-    assert!(project.response(&edit_marker.to_string(), false, true).is_err());
-
-    app.replace(project, false).unwrap();
-    assert!(app.agent.build.is_none());
-    let mut check = answer();
-    check["action"] = json!("check");
-    assert!(app.receive_agent(&check.to_string()).is_err());
-    assert!(app.agent.build.is_none() && !app.monitor.busy());
-    let mut build = answer();
-    build["action"] = json!("build");
-    app.receive_agent(&build.to_string()).unwrap();
-    assert!(matches!(app.agent.build, Some((_, ref board, Action::Build)) if board.id == "esp32"));
-    app.agent.build = Some((app.project.clone(), app.board(), Action::Simulate));
-    let error = app.start_agent_build(&ctx).unwrap_err().to_string();
-    assert_eq!(error, crate::project::ESP_ADC_SIMULATION_LIMIT);
-    assert!(!app.monitor.busy());
-
-    app.agent.reset();
-    app.agent.scripted = Some(answer().to_string());
-    app.send_agent("review", ctx.clone()).unwrap();
-    assert_eq!(app.agent.activity().unwrap().scope, "esp32 · 2 files · wiring");
-    finish_reply(&mut app, &ctx);
-}
-
-#[test]
-fn standalone_esp_analog_rejects_every_live_ui_path_and_keeps_build_analog() {
-    let (fixture, mut app, ctx) = desktop();
-    fixture.install_tools();
-    app.replace(Project::legacy_divider("esp32c3"), false).unwrap();
-    let limit = crate::project::ESP_ADC_SIMULATION_LIMIT;
-    let output = frame(&mut app, &ctx, vec![]);
-    assert!(labels(output).contains(limit), "canvas hint should explain limit");
-    let input = RawInput { events: vec![key(Key::F5, Modifiers::NONE)], ..Default::default() };
-    let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
-    assert_eq!(app.notice, limit);
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    app.notice.clear();
-    frame(&mut app, &ctx, vec![]);
-    let run = text_shapes(frame(&mut app, &ctx, vec![]))
-        .find_map(|(text, rect, clip)| (text == "Run" && clip.contains_rect(rect)).then(|| rect.center()))
-        .expect("Run toolbar button");
-    click(&mut app, &ctx, run);
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.notice, limit);
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    let menu_click = |app: &mut App, ctx: &Context, menu: &str, item: &str| {
-        frame(app, ctx, vec![]);
-        let pos = text_shapes(frame(app, ctx, vec![]))
-            .find_map(|(text, rect, clip)| (text == menu && clip.contains_rect(rect)).then(|| rect.center()))
-            .unwrap_or_else(|| panic!("missing menu {menu}"));
-        click(app, ctx, pos);
-        frame(app, ctx, vec![]);
-        let pos = text_shapes(frame(app, ctx, vec![]))
-            .find_map(|(text, rect, _)| (text == item).then(|| rect.center()))
-            .unwrap_or_else(|| panic!("missing menu item {item}"));
-        click(app, ctx, pos);
-        frame(app, ctx, vec![]);
-    };
-
-    app.notice.clear();
-    menu_click(&mut app, &ctx, "Project", "Run & Check");
-    frame(&mut app, &ctx, vec![]);
-    assert_eq!(app.notice, limit);
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    menu_click(&mut app, &ctx, "Project", "Build");
-    assert!(matches!(app.dialog, Some(Dialog::Build(ref b, _)) if !b.simulate));
-    let build = dialog_labels(&mut app, &ctx);
-    assert!(build.contains("Build only · standalone project"), "{build}");
-    assert!(build.contains(limit), "{build}");
-    dialog_click(&mut app, &ctx, "Cancel");
-    assert!(app.dialog.is_none() && !app.monitor.busy());
-
-    frame(&mut app, &ctx, vec![]);
-    dialog_click(&mut app, &ctx, "Circuit");
-    circuit_shows(&mut app, &ctx, "1.65 V\n2048");
 }
 
 #[test]

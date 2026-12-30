@@ -53,11 +53,7 @@ impl App {
 
     /// Put the new text of a tab into the project.
     pub(crate) fn typed(&mut self, tab: &str, typed: Typed) {
-        if typed.removed
-            && split_key(tab).is_none()
-            && tab != self.project.main()
-            && tab != crate::project::STANDALONE_ANALOG
-        {
+        if typed.removed && split_key(tab).is_none() && tab != self.project.main() {
             self.project.files.remove(tab);
             self.editor.remove(tab);
             self.clear_cut(tab);
@@ -118,7 +114,7 @@ impl App {
         for (name, text) in &self.project.files {
             match old.files.get(name) {
                 Some(before) if before != text => self.editor.review(name, before, text, foreign),
-                None if name != crate::project::STANDALONE_ANALOG => {
+                None => {
                     self.editor.review_created(name, text, foreign);
                 }
                 _ => {}

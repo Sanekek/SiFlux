@@ -422,14 +422,10 @@ impl App {
         if res.clicked() && enabled {
             self.ask_build_live(ui.ctx())
         }
-        let tip = if self.project.standalone_only() {
-            crate::project::ESP_ADC_SIMULATION_LIMIT.into()
-        } else {
-            match simulates.then(|| self.board().family()) {
-                Some(Family::Esp32) => Shortcut::Run.hint(ui.ctx(), "Run in QEMU simulator"),
-                Some(Family::Avr) => Shortcut::Run.hint(ui.ctx(), "Run in the simulator"),
-                Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only".into(),
-            }
+        let tip = match simulates.then(|| self.board().family()) {
+            Some(Family::Esp32) => Shortcut::Run.hint(ui.ctx(), "Run in QEMU simulator"),
+            Some(Family::Avr) => Shortcut::Run.hint(ui.ctx(), "Run in the simulator"),
+            Some(Family::Esp8266 | Family::Added) | None => "No simulator for this board · Build only".into(),
         };
         res.on_hover_text(tip);
     }

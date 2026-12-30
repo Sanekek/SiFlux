@@ -516,7 +516,7 @@ impl Canvas {
                 && self.placement.is_none()
                 && self.pending.is_none()
                 && self.inline.is_none()
-        }) && let Some(lines) = gpio_details(&self.info, &pin, self.standalone_only).or_else(|| {
+        }) && let Some(lines) = gpio_details(&self.info, &pin, false).or_else(|| {
             let name = pin.strip_prefix("uno.")?;
             let alias = self.info["pin_aliases"][name].as_str();
             if let Some(alias) = alias {

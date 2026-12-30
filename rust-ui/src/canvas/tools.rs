@@ -241,9 +241,8 @@ impl Canvas {
 
     /// Offers the other mode of the ESP32 pin that was clicked last, if it can read a voltage.
     fn adc_choice(&mut self, ui: &mut Ui, g: &mut Value) {
-        if !self.standalone_only
-            && let Some(pin) =
-                self.pending.as_deref().and_then(|p| p.strip_prefix("uno.GPIO")).and_then(|n| n.parse::<u8>().ok())
+        if let Some(pin) =
+            self.pending.as_deref().and_then(|p| p.strip_prefix("uno.GPIO")).and_then(|n| n.parse::<u8>().ok())
             && let Some(board) = g["parts"]["uno"].as_str().and_then(embedded_lab::desktop::wiring_board)
             && let Some(cap) = embedded_lab::desktop::esp_adc_capability(board, pin)
             && cap.warning().is_none()

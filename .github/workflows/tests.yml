@@ -116,17 +116,14 @@ jobs:
         run: |
           cargo fetch --locked --offline --target "$(rustc --print host-tuple)" || \
             cargo fetch --locked --target "$(rustc --print host-tuple)"
-      - name: Protocol, installer and documentation tests
+      - name: Installer and documentation tests
         run: |
-          cargo build --release -p embedded-lab --locked --offline
           python3 tools/check_docs.py
           python3 .github/scripts/ci_changes_test.py
           python3 .github/scripts/package_release_test.py
           python3 .github/scripts/build_qemu_test.py
           cargo fetch --locked --offline || cargo fetch --locked
           python3 tools/licenses.py --check
-          python3 tests/repair.py
-          python3 tests/wiring.py
           python3 tests/esp32_installer.py
 
   checks:

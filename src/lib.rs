@@ -1,10 +1,9 @@
 //! Shared SiFlux engine: scoring, simulation, wiring checks and board access.
-// Sandboxing and repair sessions only work on Linux so far, which leaves their helpers unused elsewhere.
+// Some sandboxing and platform helpers are only used on specific targets.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod boards;
 mod circuit;
 mod cli;
-mod exercise;
 pub mod language;
 pub mod library;
 mod live;

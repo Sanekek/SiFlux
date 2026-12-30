@@ -28,7 +28,6 @@
 | ESP32 simulation | Yes | Yes | Yes |
 | USB port list, serial monitor | Yes | Yes | Yes |
 | Uploads | Yes | Yes | Yes (ESP8266 with Rosetta) |
-| Repair sessions | Yes | | |
 | MCP bridge (external apps) | Yes | Yes | Yes |
 | Command-line assistants | Yes | Codex, Claude Code | Codex, Claude Code |
 

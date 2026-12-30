@@ -513,6 +513,8 @@ impl Monitor {
                 if run.asked.is_some() {
                     ctx.request_repaint_after(Duration::from_millis(10));
                 }
+            } else if w.interactive && self.sample.ready && !self.contacts.paused {
+                ctx.request_repaint_after(Duration::from_millis(16));
             } else {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }

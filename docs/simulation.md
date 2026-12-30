@@ -198,10 +198,11 @@ with `shiftOut()`. For the SPI library, CLK goes to SCK and DIN to MOSI: D13 and
 on an Uno, D52 and D51 on a Mega. Several displays can share CLK and DIN, each with
 its own CS. A series resistor or a pull-up on these lines is fine.
 
-- The canvas shows every LED with its brightness, and the pin inspector what the
-  chips do: shut down, display test, fewer than 8 rows, decoded digits. It also names
-  common mistakes, such as SPI on other pins, a CS that never rises and commands for
-  too few modules.
+- The canvas shows every LED with its brightness, averaging fast per-LED flickering
+  over a short persistence window (about 24 ms) so software PWM dimming looks like real
+  hardware. The pin inspector shows what the chips do: shut down, display test, fewer
+  than 8 rows, decoded digits. It also names common mistakes, such as SPI on other pins,
+  a CS that never rises and commands for too few modules.
 - The current is an estimate of 40 mA for each LED while it is on, with the usual
   resistor of 10 kΩ. A module with all LEDs at full brightness needs about 0.3 A.
   Above 0.5 A for the whole display it warns that USB gives less.

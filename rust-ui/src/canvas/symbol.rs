@@ -576,11 +576,13 @@ fn paint(p: &Painter, mid: Pos2, kind: &str, z: f32, deg: u64, span: f32, state:
             {
                 let module = modules.get(n).copied().unwrap_or_default().turned(turns);
                 let (right, middle) = (at.right(), at.center().y);
-                for (y, row) in module.rows.iter().enumerate() {
-                    for x in 0..8 {
-                        let on = row >> x & 1 != 0;
-                        // An LED looks half as bright with far less than half of the time.
-                        let share = if on { 0.4 + 0.6 * module.brightness.powf(0.5) } else { 0. };
+                // An LED looks half as bright with far less than half of the time.
+                let chip_share = 0.4 + 0.6 * module.brightness.powf(0.5);
+                for (y, row) in module.levels.iter().enumerate() {
+                    for (col, &level) in row.iter().enumerate() {
+                        let duty = f32::from(level) / 255.;
+                        let share = if duty > 0. { chip_share * duty.powf(0.65) } else { 0. };
+                        let x = 7 - col;
                         let at = point(right - 6. - x as f32 * 12., middle + y as f32 * 12. - 42.);
                         let color = rgb(0x3a2a2c).lerp_to_gamma(rgb(0xff5548), share);
                         if let Some(mesh) = &mut small_dots {

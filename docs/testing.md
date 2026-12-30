@@ -47,7 +47,6 @@ Run the matching extra check when you touch one of these areas:
 | `wires/` | `cargo test -q -p siflux routing_report -- --ignored --nocapture` before and after (10 s). It scores the wires of 36 circuits and draws them if you [give it a folder](design.md#wires) |
 | Tidying up (`canvas/neat.rs`) | `cargo test -q --release -p siflux tidy_report -- --ignored --nocapture` before and after (10 s). It compares 36 circuits, see [design](design.md#places-of-parts) |
 | Guidance for assistants | [`placement_circuits`](assistant.md#placing-parts) before and after. It uses an account, so ask first |
-| Repair sessions or the CLI | `cargo build -q --release --workspace`, then `python3 tests/repair.py` and `tests/wiring.py` |
 | Compiler setup | `SIFLUX_TOOLS=/new/folder cargo test -q -p siflux installs_from_arduino -- --ignored` (downloads 75 MB), then the same with `installs_the_code_helper` (118 MB), `installs_for_esp8266` (114 MB) and `installs_for_esp32` (1.3–1.5 GB). `SIFLUX_ARCHIVES=/folder` takes the files from there |
 | Added boards | `SIFLUX_TOOLS=/folder/with/compiler cargo test -q -p siflux adds_boards_from_the_web -- --ignored` (2 min, downloads 110 MB). `SIFLUX_LINK` and `SIFLUX_BOARD` try others |
 | API keys (`assistant/keys/`) | `python3 tests/key_store.py` (Linux, needs GNOME Keyring). It uses a private keyring, never yours |

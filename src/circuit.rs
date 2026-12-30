@@ -73,12 +73,14 @@ impl Graph {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn empty() -> Self {
         let mut graph = example();
         graph.wires.clear();
         graph
     }
 
+    #[cfg(test)]
     pub fn toggle(&self, mut wire: Wire) -> Result<Self, Error> {
         wire.sort();
         let mut next = self.clone();

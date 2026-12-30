@@ -303,7 +303,7 @@ impl Physical {
     }
 
     /// A session on a port that received this. `ended` says that the board was unplugged.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn received(bytes: &[u8], ended: bool) -> Self {
         let mut shared = Shared::new(Status::Connected, 115200);
         shared.push(bytes);

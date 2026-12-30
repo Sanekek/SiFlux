@@ -160,7 +160,6 @@ pub fn trusted(binary: impl AsRef<Path>) -> bool {
 pub struct Confinement {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
-    pub connect: Vec<PathBuf>,
     pub tmp: PathBuf,
 }
 
@@ -171,7 +170,7 @@ impl Confinement {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
             _ => {}
         }
-        Ok(Self { read: Vec::new(), write: vec![work.to_path_buf()], connect: Vec::new(), tmp })
+        Ok(Self { read: Vec::new(), write: vec![work.to_path_buf()], tmp })
     }
 
     pub fn home(mut self, write: &[&str]) -> Result<Self> {

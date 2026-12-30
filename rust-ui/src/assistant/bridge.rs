@@ -641,6 +641,7 @@ impl crate::App {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn enabled(dir: &Path) -> Bridge {
         let mut bridge = Bridge::default();
         (bridge.enabled, bridge.runtime) = (true, Some(dir.to_owned()));

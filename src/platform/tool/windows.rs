@@ -2,6 +2,7 @@
 //! AppContainer isolation is implemented and tested here, but not yet enabled for `arduino-cli`
 //! builds because Go's `filepath.EvalSymlinks` opens `C:\Users`, which AppContainer denies for
 //! default `%LOCALAPPDATA%\SiFlux\Uno` tool folders without modifying OS-protected ACLs.
+#![cfg_attr(not(test), allow(dead_code))]
 use super::{Pipes, Tool};
 use std::{
     ffi::{OsStr, OsString, c_void},

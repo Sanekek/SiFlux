@@ -22,7 +22,6 @@ pub fn trusted(_: impl AsRef<Path>) -> bool {
 pub struct Confinement {
     pub read: Vec<PathBuf>,
     pub write: Vec<PathBuf>,
-    pub connect: Vec<PathBuf>,
     pub tmp: PathBuf,
 }
 

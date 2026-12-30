@@ -332,6 +332,7 @@ pub(super) fn open(
     Ok(Stream { handle, _lock: lock, allow_tx: write })
 }
 
+#[cfg(test)]
 pub(super) fn apply_raw_dcb(dcb: &mut DCB, baud: u32) {
     apply_raw_dcb_bits(dcb, baud, DCB_RAW_BITS);
 }

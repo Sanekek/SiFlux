@@ -350,7 +350,7 @@ impl App {
     }
 
     /// The device was checked, and an upload to the selected port runs until the sender says so.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn pretend_upload(&mut self, outcome: Outcome, place: Option<&str>) -> mpsc::SyncSender<()> {
         let (finish, wait) = mpsc::sync_channel(1);
         let port = self.selected_port.clone().unwrap();

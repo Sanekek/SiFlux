@@ -157,7 +157,7 @@ impl Uploads {
         self.allowed.clear();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn forget_checks(&mut self) {
         (self.proven, self.ran) = (None, None);
     }
@@ -314,7 +314,7 @@ impl App {
     }
 
     /// The circuit has too many states to check them all.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn pretend_incomplete(&mut self) {
         self.prove(false);
     }

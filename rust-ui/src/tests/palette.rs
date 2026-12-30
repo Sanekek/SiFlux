@@ -103,6 +103,117 @@ fn every_menu_entry_is_a_command() {
     }
 }
 
+#[test]
+fn submenu_commands_are_visible_and_run_from_the_palette() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    let run = |app: &mut App, ctx: &Context, typed: &str, label: &str, place: &str| {
+        let shown = open(app, ctx, true, typed);
+        assert!(shown.contains(label) && shown.contains(place), "{typed}: {shown}");
+        press(app, ctx, Key::Enter);
+        frame(app, ctx, vec![]);
+    };
+
+    // Two levels down: File -> Examples -> Basics / ESP32 Analog.
+    run(&mut app, &ctx, "Blink example", "Blink example", "File");
+    assert!(app.project.files.contains_key("timing.h"), "Blink example runs");
+    run(&mut app, &ctx, "ESP32 potentiometer divider", "ESP32 potentiometer divider", "File");
+    assert_eq!(app.project.graph.as_ref().unwrap()["parts"]["RV1"], "Potentiometer");
+
+    // One level down: View -> Panels and Edit -> Code.
+    app.panes.layout.left = false;
+    app.panes.section = 0;
+    run(&mut app, &ctx, "Pin inspector", "Pin inspector", "View");
+    assert!(app.panes.layout.left && app.panes.section == 1);
+
+    app.wiring = false;
+    let main = app.active.clone();
+    app.project.files.insert(main.clone(), "void setup() {}\n".into());
+    frame(&mut app, &ctx, vec![]);
+    let before = app.project.text(&main).unwrap().clone();
+    run(&mut app, &ctx, "Toggle comment", "Toggle comment", "Edit");
+    let after = app.project.text(&main).unwrap().clone();
+    assert_ne!(after, before, "Toggle comment runs in the editor");
+    assert!(after.contains("//"), "{after}");
+}
+
+#[test]
+fn clicking_nested_submenus_runs_the_command_and_closes_the_chain() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    let click_text = |app: &mut App, ctx: &Context, label: &str| {
+        frame(app, ctx, vec![]);
+        let pos = text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing {label}"));
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+    };
+
+    click_text(&mut app, &ctx, "File");
+    click_text(&mut app, &ctx, "Examples");
+    click_text(&mut app, &ctx, "Basics");
+    click_text(&mut app, &ctx, "Blink example");
+    assert!(app.project.files.contains_key("timing.h"));
+    assert!(!Popup::is_any_open(&ctx), "the whole menu chain closes");
+
+    app.new_project("Sketch");
+    app.panes.layout.left = false;
+    app.panes.section = 0;
+    click_text(&mut app, &ctx, "View");
+    click_text(&mut app, &ctx, "Panels");
+    click_text(&mut app, &ctx, "Pin inspector");
+    assert!(app.panes.layout.left && app.panes.section == 1);
+    assert!(!Popup::is_any_open(&ctx), "the menu closes after a one-level submenu item");
+}
+
+#[test]
+fn hover_switches_sibling_submenus_and_disabled_clicks_keep_the_menu_open() {
+    let (_fixture, mut app, ctx) = desktop();
+    frame(&mut app, &ctx, vec![]);
+    let text_pos = |app: &mut App, ctx: &Context, label: &str| {
+        frame(app, ctx, vec![]);
+        text_shapes(frame(app, ctx, vec![]))
+            .find_map(|(text, rect, _)| (text == label).then(|| rect.center()))
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let click_text = |app: &mut App, ctx: &Context, label: &str| {
+        let pos = text_pos(app, ctx, label);
+        click(app, ctx, pos);
+        frame(app, ctx, vec![]);
+    };
+    let hover_text = |app: &mut App, ctx: &Context, label: &str| {
+        let pos = text_pos(app, ctx, label);
+        frame(app, ctx, vec![Event::PointerMoved(pos)]);
+        frame(app, ctx, vec![]);
+        labels(frame(app, ctx, vec![]))
+    };
+
+    click_text(&mut app, &ctx, "File");
+    click_text(&mut app, &ctx, "Examples");
+    click_text(&mut app, &ctx, "Basics");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Blink example"), "{shown}");
+    let shown = hover_text(&mut app, &ctx, "Displays");
+    assert!(shown.contains("LED matrix example"), "the hovered sibling opens: {shown}");
+    assert!(!shown.contains("Blink example"), "the previous sibling closes: {shown}");
+
+    // Click outside to close the chain, then open Project -> Debug.
+    click(&mut app, &ctx, pos2(1300., 780.));
+    frame(&mut app, &ctx, vec![]);
+    assert!(!Popup::is_any_open(&ctx), "clicking outside closes the menu");
+    click_text(&mut app, &ctx, "Project");
+    click_text(&mut app, &ctx, "Debug");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(shown.contains("Step out"), "{shown}");
+    click_text(&mut app, &ctx, "Step out");
+    let shown = labels(frame(&mut app, &ctx, vec![]));
+    assert!(
+        Popup::is_any_open(&ctx) && shown.contains("Step out"),
+        "a disabled click keeps the submenu open: {shown}"
+    );
+}
+
 fn reply(app: &mut App, files: &[(&str, &str)]) {
     let files: Vec<_> = files.iter().map(|(name, text)| json!({"name": name, "text": text})).collect();
     let mut reply = answer();

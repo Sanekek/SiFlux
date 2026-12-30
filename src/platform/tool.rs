@@ -185,7 +185,7 @@ pub(super) fn unix_environment(cmd: &mut Command, home: &Path) -> io::Result<()>
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod macos;
 
 /// Tools run in their own process namespace, which ends with them, and without a network.

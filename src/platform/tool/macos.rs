@@ -39,7 +39,7 @@ fn escape_scheme_path(path: &Path) -> io::Result<String> {
     let text = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Non-UTF-8 path in macOS sandbox"))?;
-    if text.is_empty() || !path.is_absolute() {
+    if text.is_empty() || !text.starts_with('/') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "macOS sandbox path must be absolute"));
     }
     // Apple libsandbox rejects `(subpath "/foo/")` with a trailing slash.

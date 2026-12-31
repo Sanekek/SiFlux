@@ -731,7 +731,8 @@ impl Monitor {
         } else {
             320.
         };
-        let has_controls = (self.tab == 0 && self.build.report.is_some()) || matches!(self.tab, 2 | CIRCUIT)
+        let has_controls = (self.tab == 0 && self.build.report.is_some())
+            || matches!(self.tab, 2 | CIRCUIT)
             || self.tab == PLOTTER && !self.plotter.is_empty()
             || self.tab == ANALYZER && analyzer;
         let second_line = has_controls && area.width() - left < controls_need;

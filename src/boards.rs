@@ -102,7 +102,13 @@ impl Board {
         match self.pins {
             Pins::Avr(Layout::Mega) => 8192,
             Pins::Avr(Layout::Leonardo | Layout::Micro) => 2560,
-            Pins::Avr(_) => if self.id.contains("168") { 1024 } else { 2048 },
+            Pins::Avr(_) => {
+                if self.id.contains("168") {
+                    1024
+                } else {
+                    2048
+                }
+            }
             Pins::Esp8266(_) => 81920,
             Pins::Esp32(..) => 327680,
             Pins::Added(_) => 0,

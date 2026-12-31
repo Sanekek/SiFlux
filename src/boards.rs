@@ -94,6 +94,25 @@ pub struct Board {
 }
 
 impl Board {
+    pub fn base_fqbn(self) -> &'static str {
+        self.arduino
+    }
+
+    pub fn base_flash_limit(self) -> u64 {
+        self.flash
+    }
+
+    pub fn base_ram_limit(self) -> u64 {
+        match self.pins {
+            Pins::Avr(Layout::Mega) => 8192,
+            Pins::Avr(Layout::Leonardo | Layout::Micro) => 2560,
+            Pins::Avr(_) => if self.id.contains("168") { 1024 } else { 2048 },
+            Pins::Esp8266(_) => 81920,
+            Pins::Esp32(..) => 327680,
+            Pins::Added(_) => 0,
+        }
+    }
+
     pub fn family(self) -> Family {
         match self.pins {
             Pins::Avr(_) => Family::Avr,

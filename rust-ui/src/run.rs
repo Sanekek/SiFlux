@@ -197,6 +197,7 @@ pub enum Destination {
 #[derive(Default)]
 pub struct Monitor {
     pub destination: Destination,
+    pub board: Board,
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     /// The files of a build for an added board, the best one first.
     pub program: Arc<Vec<embedded_lab::desktop::ProgramFile>>,
@@ -799,6 +800,15 @@ impl Monitor {
                 let preview = self.preview;
                 let sketch_name = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
                 let mut cancel = false;
+                let dest = match &self.destination {
+                    Destination::Simulator => "Simulator",
+                    Destination::Board(Some(port)) => port.as_str(),
+                    Destination::Board(None) => "Board",
+                };
+                let target = format!("{} · {dest}", self.board.base_fqbn());
+                let flash_max =
+                    (self.board.base_flash_limit() > 0).then_some(self.board.base_flash_limit());
+                let ram_max = (self.board.base_ram_limit() > 0).then_some(self.board.base_ram_limit());
                 self.build.show(
                     ui,
                     busy,
@@ -808,6 +818,9 @@ impl Monitor {
                     wiring,
                     preview,
                     &sketch_name,
+                    &target,
+                    flash_max,
+                    ram_max,
                     top_banner,
                     &mut self.jump,
                     &mut cancel,

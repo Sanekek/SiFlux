@@ -98,10 +98,6 @@ impl Board {
         self.arduino
     }
 
-    pub fn base_flash_limit(self) -> u64 {
-        self.flash
-    }
-
     pub fn base_ram_limit(self) -> u64 {
         match self.pins {
             Pins::Avr(Layout::Mega) => 8192,

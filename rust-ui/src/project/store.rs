@@ -23,8 +23,47 @@ use std::{
 
 pub mod chats;
 
-/// One window at a time holds a sketchbook.
-pub struct Book(Dir, #[allow(dead_code, reason = "held for its drop")] platform::Lock);
+/// A sketchbook folder pinned by open directory handle.
+pub struct Book(Dir);
+
+/// Exclusive lock on a single open sketch folder so multiple windows can share a sketchbook.
+pub struct SketchLock(
+    #[allow(dead_code, reason = "pins directory")] Dir,
+    #[allow(dead_code, reason = "held for its drop")] platform::Lock,
+);
+
+/// Whether a chosen path points directly at a single sketch or at a sketchbook folder.
+pub enum FolderKind {
+    Sketch { book: Book, name: String },
+    Book(Book),
+}
+
+fn has_ino(dir: &Path) -> bool {
+    fs::read_dir(dir).ok().into_iter().flatten().flatten().any(|entry| {
+        entry.file_type().is_ok_and(|t| t.is_file())
+            && entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ino"))
+    })
+}
+
+/// Detect whether `path` is a `.ino` file, a single sketch folder (containing a `.ino` file), or a sketchbook.
+pub fn detect_folder(path: &Path) -> Result<FolderKind> {
+    let resolved = fs::canonicalize(path)?;
+    let target = if resolved.is_file()
+        && resolved.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ino"))
+    {
+        resolved.parent().ok_or("Sketch file has no parent folder")?.to_path_buf()
+    } else {
+        resolved
+    };
+    if target.is_dir() && has_ino(&target) {
+        let name = target.file_name().and_then(|n| n.to_str()).ok_or("Invalid sketch folder name")?;
+        check_name(name)?;
+        let parent = target.parent().ok_or("Sketch folder has no parent directory")?;
+        let book = Book::existing(parent)?;
+        return Ok(FolderKind::Sketch { book, name: name.to_owned() });
+    }
+    Ok(FolderKind::Book(Book::existing(&target)?))
+}
 
 /// A sketch as a list shows it. None of its files are read for this.
 pub struct Listed {
@@ -390,9 +429,12 @@ fn load(dir: &Dir, name: &str) -> Result<Project> {
 
 impl Book {
     pub fn from_env() -> Result<Self> {
-        let path = match env::var_os("SIFLUX_HOME") {
+        let path = match env::var_os("SIFLUX_HOME").filter(|p| !p.is_empty()) {
             Some(p) => PathBuf::from(p),
-            None => env::home_dir().ok_or("Set SIFLUX_HOME")?.join("SiFlux"),
+            None => match crate::app::config::load().sketchbook {
+                Some(p) => p,
+                None => env::home_dir().ok_or("Set SIFLUX_HOME")?.join("SiFlux"),
+            },
         };
         Self::new(&path)
     }
@@ -404,6 +446,15 @@ impl Book {
     }
     pub fn location(&self) -> Result<PathBuf> {
         Ok(self.0.location()?)
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        self.0.same(&other.0).unwrap_or(false)
+    }
+    pub fn lock_sketch(&self, name: &str) -> Result<SketchLock> {
+        check_name(name)?;
+        let dir = open(&self.0.join(name))?;
+        let lock = dir.try_lock().map_err(|_| format!("{name} is already open in another window"))?;
+        Ok(SketchLock(dir, lock))
     }
     fn access(path: &Path, create: bool) -> Result<Self> {
         if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
@@ -419,8 +470,7 @@ impl Book {
         // symlinks inside a sketch still cannot escape it.
         let resolved = fs::canonicalize(path)?;
         let dir = open(&resolved)?;
-        let lock = dir.try_lock().map_err(|_| "Sketchbook is already in use")?;
-        Ok(Self(dir, lock))
+        Ok(Self(dir))
     }
     /// Reserve a fresh file under the pinned book. A failed export never replaces an earlier capture.
     pub fn export_trace(
@@ -449,16 +499,6 @@ impl Book {
             };
             run().unwrap_or_else(|e| format!("Export failed · {e}"))
         })?)
-    }
-    /// Lets another process open the sketchbook, before this one exits.
-    #[cfg(windows)]
-    pub fn unlock(&mut self) {
-        self.1 = platform::Lock::default();
-    }
-    #[cfg(windows)]
-    pub fn lock(&mut self) -> Result<()> {
-        self.1 = self.0.try_lock()?;
-        Ok(())
     }
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names = vec![];
@@ -554,11 +594,16 @@ impl Book {
     }
     /// Save a project. `base` is what the folder held before, and must still hold: only the files that
     /// differ from it are written, so that everything else in the folder stays.
+    #[cfg(test)]
     pub fn save(&self, p: &Project, base: Option<&Project>) -> Result<()> {
+        self.save_with_store(p, base, self)
+    }
+    /// Save a project while keeping library originals in `library_store` (the user's main sketchbook).
+    pub fn save_with_store(&self, p: &Project, base: Option<&Project>, library_store: &Book) -> Result<()> {
         p.check()?;
-        // Keep originals here too, for example after opening a copy from another sketchbook.
+        // Keep originals in the main sketchbook so external folders are never polluted with `.siflux-libraries`.
         for library in p.libraries.iter().filter(|l| l.original.is_some()) {
-            self.store_library(library)?;
+            library_store.store_library(library)?;
         }
         if let Some(old) = base
             && (old.name != p.name || &self.load(&p.name)? != old)

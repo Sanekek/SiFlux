@@ -13,11 +13,14 @@ const MAC: bool = cfg!(target_os = "macos");
 const INTRO: &str = "\
 # Keyboard shortcuts of SiFlux
 #
-# Change the keys after a = and save this file. SiFlux reads it when you return to its window.
-# With nothing after the =, the command has no keys. Without its line, it has the standard ones.
+# Only commands you change need to be listed here. Save this file and return to SiFlux to reload.
+# With nothing after the =, the command has no keys. Commented or omitted lines use the standard keys.
 #
 # Example: Save = Ctrl+Alt+S
 ";
+
+/// Legacy command names kept working after UI renames.
+const ALIASES: &[(&str, Shortcut)] = &[("Run & Check", Shortcut::Run)];
 
 struct Command {
     group: &'static str,
@@ -41,6 +44,7 @@ macro_rules! commands {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[allow(dead_code, reason = "some are only in the file")]
         pub enum Shortcut { $($($id,)*)* }
+        const ALL: &[Shortcut] = &[$($(Shortcut::$id,)*)*];
         const COMMANDS: &[Command] =
             &[$($(Command { group: $group, name: $name, keys: pick($keys, &[$($mac)?]) },)*)*];
     };
@@ -70,6 +74,7 @@ commands! {
     "Run" {
         Build "Build" "Ctrl+B" "Cmd+B",
         Upload "Upload" "Ctrl+U" "Cmd+U",
+        SerialMonitor "Serial monitor" "Ctrl+Shift+M" "Cmd+Shift+M",
         Run "Run or resume" "F5",
         Pause "Pause" "F6",
         Breakpoint "Breakpoint" "F9",
@@ -113,6 +118,14 @@ static STANDARD: LazyLock<Vec<Keys>> = LazyLock::new(|| {
 });
 
 impl Shortcut {
+    /// Display name of this command.
+    pub fn name(self) -> &'static str {
+        COMMANDS[self as usize].name
+    }
+    /// Whether this command belongs to the Wiring group (allowing bare letter keys).
+    pub fn is_wiring(self) -> bool {
+        COMMANDS[self as usize].group == "Wiring"
+    }
     /// The keys that the rest of SiFlux waits for.
     pub fn standard(self) -> Keys {
         STANDARD[self as usize]
@@ -169,6 +182,36 @@ impl Keys {
             .or_else(|| Key::ALL.iter().copied().find(|key| key.name().eq_ignore_ascii_case(name)))
             .ok_or_else(|| format!("there is no key {}", quoted(name)))?;
         Ok(Self { key, modifiers })
+    }
+
+    /// Constructs normalized keys from a live egui key event.
+    pub fn from_event(key: Key, raw: Modifiers) -> Self {
+        let mut modifiers = Modifiers::NONE;
+        if raw.alt {
+            modifiers |= Modifiers::ALT;
+        }
+        if raw.shift {
+            modifiers |= Modifiers::SHIFT;
+        }
+        if MAC {
+            if raw.ctrl {
+                modifiers |= Modifiers::CTRL;
+            }
+            if raw.mac_cmd || raw.command {
+                modifiers |= Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
+            }
+        } else if raw.ctrl || raw.command {
+            modifiers |= Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        }
+        Self { key, modifiers }
+    }
+
+    /// Validates whether `shortcut` may be bound to these keys.
+    pub fn validate_for(self, shortcut: Shortcut) -> Result<(), String> {
+        if self == shortcut.standard() {
+            return Ok(());
+        }
+        self.check(shortcut.is_wiring())
     }
 
     /// Whether a command that is no part of the wiring, or one that is, can have these keys.
@@ -270,6 +313,9 @@ impl Shortcuts {
         let at = COMMANDS
             .iter()
             .position(|command| command.name.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                ALIASES.iter().find(|(alias, _)| alias.eq_ignore_ascii_case(name)).map(|(_, s)| *s as usize)
+            })
             .ok_or_else(|| format!("there is no command {}", quoted(name)))?;
         if std::mem::replace(&mut seen[at], true) {
             return Err(format!("{} is there twice. Remove one", quoted(name)));
@@ -312,6 +358,67 @@ impl Shortcuts {
 
     pub fn is_standard(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn is_custom(&self, shortcut: Shortcut) -> bool {
+        self.keys[shortcut as usize] != Some(STANDARD[shortcut as usize])
+    }
+
+    /// Returns another command currently bound to `keys`, if any.
+    pub fn conflict(&self, shortcut: Shortcut, keys: Keys) -> Option<Shortcut> {
+        let target = shortcut as usize;
+        self.keys
+            .iter()
+            .enumerate()
+            .find(|&(idx, bound)| idx != target && *bound == Some(keys))
+            .map(|(idx, _)| ALL[idx])
+    }
+
+    /// Returns a copy with `shortcut` rebound to `keys`, unbinding any conflicting command.
+    pub fn with_binding(&self, shortcut: Shortcut, keys: Option<Keys>) -> Self {
+        let mut next = self.keys.clone();
+        let target = shortcut as usize;
+        if let Some(k) = keys {
+            for (idx, bound) in next.iter_mut().enumerate() {
+                if idx != target && *bound == Some(k) {
+                    *bound = None;
+                }
+            }
+        }
+        next[target] = keys;
+        Self { keys: next, problems: Vec::new() }
+    }
+
+    /// Serializes only customized overrides as active lines, followed by commented defaults for reference.
+    pub fn overrides_file(&self) -> String {
+        let mut text = INTRO.to_owned();
+        let mut wrote_custom = false;
+        for (idx, command) in COMMANDS.iter().enumerate() {
+            if self.keys[idx] != Some(STANDARD[idx]) {
+                if !wrote_custom {
+                    text.push_str("\n# Custom shortcuts\n");
+                    wrote_custom = true;
+                }
+                match self.keys[idx] {
+                    Some(keys) => {
+                        let _ = writeln!(text, "{} = {keys}", command.name);
+                    }
+                    None => {
+                        let _ = writeln!(text, "{} =", command.name);
+                    }
+                }
+            }
+        }
+        text.push_str("\n# Defaults (uncomment a line to change it)");
+        let mut group = "";
+        for command in COMMANDS {
+            if group != command.group {
+                group = command.group;
+                let _ = write!(text, "\n# {group}\n");
+            }
+            let _ = writeln!(text, "# {} = {}", command.name, command.keys);
+        }
+        text
     }
 
     /// Turns the user's keys into the standard ones, and takes out standard ones that do nothing now.
@@ -399,6 +506,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// What the file says before the user changes it.
+#[cfg(test)]
 pub fn standard_file() -> String {
     let mut text = INTRO.to_owned();
     let mut group = "";

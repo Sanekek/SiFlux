@@ -880,10 +880,10 @@ impl Book {
         self.0.sync()?;
         Ok(())
     }
-    /// Where the file is, for a text editor. The first time it lists every command with its standard keys.
+    /// Where the file is, for a text editor. Creates an overrides template if missing.
     pub fn shortcuts_to_edit(&self) -> Result<PathBuf> {
         if !self.has_shortcuts()? {
-            self.save_shortcuts(&shortcuts::standard_file())?;
+            self.save_shortcuts(&shortcuts::Shortcuts::default().overrides_file())?;
         }
         Ok(self.location()?.join(shortcuts::FILE))
     }

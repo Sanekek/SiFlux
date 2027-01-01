@@ -374,14 +374,14 @@ fn shortcuts_follow_their_file() {
     assert!(palette(&mut app, Key::P) && !palette(&mut app, Key::J));
     app.dialog = Some(Dialog::Shortcuts(Default::default()));
     let shown = dialog_labels(&mut app, &ctx);
-    for text in ["General", "Go to a file", go.as_str(), "Wiring", "Space+drag", "Change keys…", "Reset"] {
+    for text in ["General", "Go to a file", go.as_str(), "Wiring", "Space+drag", "Open file…", "Reset"] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
     // Nothing differs yet.
     dialog_click(&mut app, &ctx, "Reset");
     assert!(!file.exists());
 
-    // The first time it gets a file that lists everything.
+    // The first time it gets an overrides template with commented defaults.
     assert_eq!(app.book.shortcuts_to_edit().unwrap(), app.book.location().unwrap().join("shortcuts.txt"));
     assert_private(&file);
     let mine = format!("Go to a file = {custom}\nSave = {primary}+Hello");
@@ -395,7 +395,7 @@ fn shortcuts_follow_their_file() {
 
     app.dialog = Some(Dialog::Shortcuts(Default::default()));
     dialog_click(&mut app, &ctx, "Reset");
-    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());
+    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::Shortcuts::default().overrides_file());
     let shown = dialog_labels(&mut app, &ctx);
     assert!(shown.contains(&go) && !shown.contains("Hello") && !shown.contains(&custom), "{shown}");
     dialog_click(&mut app, &ctx, "Undo reset");
@@ -407,6 +407,43 @@ fn shortcuts_follow_their_file() {
     fs::write(&file, "Save = Ctrl+K").unwrap();
     let shown = whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
     assert!(shown.contains("Ctrl+K") && !shown.contains("Undo reset"), "{shown}");
+}
+
+#[test]
+fn click_to_rebind_saves_only_overrides_and_handles_conflicts() {
+    let (fixture, mut app, ctx) = desktop();
+    let file = fixture.root().join("shortcuts.txt");
+    let ctrl = Shortcut::GoToFile.standard().modifiers;
+    let primary = crate::shortcuts::mac_or("Ctrl", "Cmd");
+    app.dialog = Some(Dialog::Shortcuts(Default::default()));
+    let _ = dialog_labels(&mut app, &ctx);
+
+    // Click "Go to a file" row to start capturing, then press Ctrl+J (Cmd+J on macOS).
+    dialog_click(&mut app, &ctx, "Go to a file");
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("Press keys…"), "{shown}");
+    frame(&mut app, &ctx, vec![key(Key::J, ctrl)]);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains(&format!("{primary}+J")), "{shown}");
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(&format!("\nGo to a file = {primary}+J\n")), "{saved}");
+    assert!(saved.contains("# Save = "), "{saved}");
+    assert!(!saved.contains("\nSave = "), "{saved}");
+
+    // Press Esc while capturing cancels capture without closing the dialog.
+    dialog_click(&mut app, &ctx, "Upload to a board");
+    frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(matches!(app.dialog, Some(Dialog::Shortcuts(_))));
+
+    // Binding Upload to Save's key asks to replace, then unbinds Save on Replace.
+    dialog_click(&mut app, &ctx, "Upload to a board");
+    frame(&mut app, &ctx, vec![key(Key::S, ctrl)]);
+    let shown = dialog_labels(&mut app, &ctx);
+    assert!(shown.contains("already used by “Save”"), "{shown}");
+    dialog_click(&mut app, &ctx, "Replace");
+    let current = crate::shortcuts::current(&ctx);
+    assert_eq!(current.keys(Shortcut::Upload), Some(Shortcut::Save.standard()));
+    assert_eq!(current.keys(Shortcut::Save), None);
 }
 
 #[test]
@@ -429,7 +466,7 @@ fn a_shortcut_file_that_cannot_be_read_leaves_the_standard_keys() {
     assert!(shown.contains("SiFlux can't read shortcuts.txt") && shown.contains(&go), "{shown}");
     // A reset replaces it. Nothing readable was there to bring back.
     dialog_click(&mut app, &ctx, "Reset");
-    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());
+    assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::Shortcuts::default().overrides_file());
     let shown = dialog_labels(&mut app, &ctx);
     assert!(!shown.contains("can't read") && !shown.contains("Undo reset"), "{shown}");
 }

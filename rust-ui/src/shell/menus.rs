@@ -459,7 +459,7 @@ impl App {
                 self.selected_port.clone(),
             ))));
         }
-        if item(ui, "Serial monitor", "", true) {
+        if item(ui, "Serial monitor", &Shortcut::SerialMonitor.label(ui.ctx()), true) {
             self.monitor.tab = 2;
             self.monitor.show = true;
         }

@@ -762,6 +762,13 @@ impl App {
             self.panes.files()
         } else if shift(Key::I) {
             self.open_libraries(None);
+        } else if shift(Key::M) {
+            if self.monitor.show && self.monitor.tab == 2 {
+                self.monitor.show = false;
+            } else {
+                self.monitor.tab = 2;
+                self.monitor.show = true;
+            }
         } else if idle && cmd(Key::N, Modifiers::ALT) {
             self.new_project("Circuit")
         } else if idle && shift(Key::N) {
@@ -844,7 +851,10 @@ impl eframe::App for App {
         if let Some(factor) = self.pinch.as_ref().and_then(pinch::Pinch::take_zoom) {
             input.events.push(Event::Zoom(factor));
         }
-        crate::shortcuts::current(ctx).translate(&mut input.events, &mut self.keys_down);
+        let capturing = matches!(&self.dialog, Some(dialogs::Dialog::Shortcuts(w)) if w.capturing());
+        if !capturing {
+            crate::shortcuts::current(ctx).translate(&mut input.events, &mut self.keys_down);
+        }
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {

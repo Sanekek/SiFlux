@@ -821,6 +821,7 @@ impl App {
                     let problems = self.canvas.problems();
                     let has_circuit = self.canvas.has_circuit();
                     let ask = !self.ai_disabled;
+                    let board = self.board();
                     let graph = self.project.graph.as_mut().filter(|_| has_circuit);
                     let mut draw = graph.map(|graph| {
                         let canvas = &mut self.canvas;
@@ -832,6 +833,7 @@ impl App {
                         }
                     });
                     let circuit = draw.as_mut().map(|draw| CircuitTab { problems, draw });
+                    self.monitor.board = board;
                     self.monitor.output_with(ui, stale, wiring, suppress_busy, circuit, |ui| {
                         inline_action = crate::device::upload::show_inline_banner(
                             ui,

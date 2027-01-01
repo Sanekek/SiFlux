@@ -335,6 +335,7 @@ impl Board {
             Family::Avr | Family::Esp8266 | Family::Added => None,
             Family::Esp32 => {
                 let id = self.value(Setting::AppSpace).unwrap_or(match self.id {
+                    "esp32cam" => "huge_app",
                     "xiao-s3" => "default_8MB",
                     "nano-esp32" => "app3M_fat9M_fact512k_16MB",
                     _ => "default",
@@ -345,7 +346,7 @@ impl Board {
     }
 
     /// Room for the program in bytes.
-    pub(crate) fn flash_limit(self) -> u64 {
+    pub fn flash_limit(self) -> u64 {
         self.space().map_or(self.flash, |space| space.app)
     }
 

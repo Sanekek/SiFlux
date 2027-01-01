@@ -92,7 +92,22 @@ fn a_running_simulation_stands_above_the_memory_of_its_build() {
                 let ui = &mut pane(ui, room, "output-body");
                 let progress = (percent, stage.to_owned());
                 let (jump, cancel) = (&mut None, &mut false);
-                view.show(ui, true, progress, false, false, false, false, "Lamp.ino", |_| {}, jump, cancel);
+                view.show(
+                    ui,
+                    true,
+                    progress,
+                    false,
+                    false,
+                    false,
+                    false,
+                    "Lamp.ino",
+                    "Simulator",
+                    None,
+                    None,
+                    |_| {},
+                    jump,
+                    cancel,
+                );
             });
         });
         let texts = crate::tests::text_shapes(out).filter(|(_, at, clip)| clip.contains_rect(*at));

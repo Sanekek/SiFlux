@@ -197,6 +197,7 @@ pub enum Destination {
 #[derive(Default)]
 pub struct Monitor {
     pub destination: Destination,
+    pub board: Board,
     pub firmware: Option<Arc<embedded_lab::desktop::ports::upload::Firmware>>,
     /// The files of a build for an added board, the best one first.
     pub program: Arc<Vec<embedded_lab::desktop::ProgramFile>>,
@@ -730,7 +731,8 @@ impl Monitor {
         } else {
             320.
         };
-        let has_controls = matches!(self.tab, 0 | 2 | CIRCUIT)
+        let has_controls = (self.tab == 0 && self.build.report.is_some())
+            || matches!(self.tab, 2 | CIRCUIT)
             || self.tab == PLOTTER && !self.plotter.is_empty()
             || self.tab == ANALYZER && analyzer;
         let second_line = has_controls && area.width() - left < controls_need;
@@ -799,6 +801,19 @@ impl Monitor {
                 let preview = self.preview;
                 let sketch_name = self.source.as_ref().map(|(p, _)| p.main()).unwrap_or_default();
                 let mut cancel = false;
+                let dest = match &self.destination {
+                    Destination::Simulator => "Simulator",
+                    Destination::Board(Some(port)) => port.as_str(),
+                    Destination::Board(None) => "No port",
+                };
+                let effective = if matches!(self.destination, Destination::Simulator) {
+                    self.board.simulated()
+                } else {
+                    self.board
+                };
+                let target = format!("{} · {dest}", effective.base_fqbn());
+                let flash_max = (effective.flash_limit() > 0).then_some(effective.flash_limit());
+                let ram_max = (effective.base_ram_limit() > 0).then_some(effective.base_ram_limit());
                 self.build.show(
                     ui,
                     busy,
@@ -808,6 +823,9 @@ impl Monitor {
                     wiring,
                     preview,
                     &sketch_name,
+                    &target,
+                    flash_max,
+                    ram_max,
                     top_banner,
                     &mut self.jump,
                     &mut cancel,

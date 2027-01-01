@@ -3,7 +3,6 @@ use super::{
     controls::{copy_icon, quiet},
     *,
 };
-use crate::shortcuts::Shortcut;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -170,6 +169,9 @@ impl BuildView {
         wiring: bool,
         preview: bool,
         sketch_name: &str,
+        target: &str,
+        flash_max: Option<u64>,
+        ram_max: Option<u64>,
         top_banner: impl FnOnce(&mut Ui),
         jump: &mut Option<(String, usize)>,
         cancel: &mut bool,
@@ -197,7 +199,7 @@ impl BuildView {
             if stale {
                 ui.colored_label(AMBER, "Previous snapshot");
             }
-            show_idle(ui, wiring);
+            show_idle(ui, wiring, target, flash_max, ram_max);
             return;
         };
         match self.tab {
@@ -271,36 +273,42 @@ pub(crate) fn progress_banner(
     cancelled
 }
 
-fn show_idle(ui: &mut Ui, wiring: bool) {
+fn show_idle(ui: &mut Ui, wiring: bool, target: &str, flash_max: Option<u64>, ram_max: Option<u64>) {
     if wiring {
         ui.weak("Drag a part from the library, click two pins to wire. Run starts supported digital circuits.");
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.;
-        for (key, desc) in [
-            (Shortcut::Build, "Build sketch"),
-            (Shortcut::Run, "Run live"),
-            (Shortcut::Upload, "Program for the board"),
-        ] {
-            let key = key.label(ui.ctx());
-            if key.is_empty() {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                Frame::NONE
-                    .fill(rgb(0x222429))
-                    .stroke(Stroke::new(1_f32, rgb(0x35373d)))
-                    .corner_radius(3)
-                    .inner_margin(Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(key).size(11.).color(rgb(0xd2d5dc)));
-                    });
-                ui.label(RichText::new(desc).size(12.).color(MUTED));
-            });
+    ui.spacing_mut().item_spacing.y = 8.;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.;
+        let (dot, _) = ui.allocate_exact_size(vec2(8., 16.), Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.5, rgb(0x63676f));
+        ui.label(RichText::new("Ready").color(MUTED));
+        if !target.is_empty() {
+            ui.label(RichText::new(target).color(DETAIL));
         }
     });
+    ui.add_space(2.);
+    empty_memory_row(ui, "Flash", flash_max);
+    empty_memory_row(ui, "RAM", ram_max);
+}
+
+fn empty_memory_row(ui: &mut Ui, label: &str, max: Option<u64>) {
+    let row_h = 20.;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
+    let p = ui.painter();
+    let y = rect.center().y;
+    text(p, pos2(rect.left(), y), Align2::LEFT_CENTER, label, 12., DETAIL);
+    let bar_x = rect.left() + 52.;
+    let bar_w = (rect.width() - 250.).clamp(80., 180.);
+    let track = Rect::from_min_size(pos2(bar_x, y - 2.5), vec2(bar_w, 5.));
+    p.rect_filled(track, 1., rgb(0x24262b));
+    let val_x = bar_x + bar_w + 12.;
+    let label_val = match max {
+        Some(limit) => format!("— / {}", fmt_bytes(limit)),
+        None => "—".to_owned(),
+    };
+    text(p, pos2(val_x, y), Align2::LEFT_CENTER, &label_val, 12., rgb(0x63676f));
 }
 
 fn show_summary(

@@ -65,9 +65,9 @@ impl Canvas {
                     ("Remove wires", "", Command::Unwire),
                 ],
                 &[
-                    ("Cut", "Ctrl+X", Command::Cut),
-                    ("Copy", "Ctrl+C", Command::Copy),
-                    ("Paste", "Ctrl+V", Command::Paste),
+                    ("Cut", crate::shortcuts::mac_or("Ctrl+X", "Cmd+X"), Command::Cut),
+                    ("Copy", crate::shortcuts::mac_or("Ctrl+C", "Cmd+C"), Command::Copy),
+                    ("Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), Command::Paste),
                 ],
                 &[("Delete", "Delete", Command::Delete)],
             ],
@@ -83,9 +83,15 @@ impl Canvas {
             g,
             at,
             &[
-                &[("Paste", "Ctrl+V", Command::Paste)],
-                &[("Undo", "Ctrl+Z", Command::Undo), ("Redo", "Ctrl+Shift+Z", Command::Redo)],
-                &[("Select all", "Ctrl+A", Command::SelectAll), ("Tidy up circuit", "", Command::Tidy)],
+                &[("Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), Command::Paste)],
+                &[
+                    ("Undo", crate::shortcuts::mac_or("Ctrl+Z", "Cmd+Z"), Command::Undo),
+                    ("Redo", crate::shortcuts::mac_or("Ctrl+Shift+Z", "Cmd+Shift+Z"), Command::Redo),
+                ],
+                &[
+                    ("Select all", crate::shortcuts::mac_or("Ctrl+A", "Cmd+A"), Command::SelectAll),
+                    ("Tidy up circuit", "", Command::Tidy),
+                ],
             ],
         );
         if item(ui, "Show whole circuit", "", true) {
@@ -283,15 +289,15 @@ impl Canvas {
             // is empty. Its release still arrives for the internal clipboard.
             let command = ui.input_mut(|i| {
                 // Undo also matches with Shift, so Redo comes first.
-                if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z)
-                    || i.consume_key(Modifiers::CTRL, Key::Y)
+                if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
                 {
                     Some(Command::Redo)
-                } else if i.consume_key(Modifiers::CTRL, Key::Z) {
+                } else if i.consume_key(Modifiers::COMMAND, Key::Z) {
                     Some(Command::Undo)
                 } else if held {
                     None
-                } else if i.consume_key(Modifiers::CTRL, Key::A) {
+                } else if i.consume_key(Modifiers::COMMAND, Key::A) {
                     Some(Command::SelectAll)
                 } else if i.consume_key(Modifiers::NONE, Key::Delete) {
                     Some(Command::Delete)
@@ -304,7 +310,7 @@ impl Canvas {
                                 command = Some(Command::Paste);
                             }
                             Event::Key { key: Key::V, pressed: false, modifiers, .. } => {
-                                if !std::mem::take(&mut self.pasted) && modifiers.ctrl {
+                                if !std::mem::take(&mut self.pasted) && modifiers.command {
                                     command = Some(Command::Paste);
                                 }
                             }
@@ -348,7 +354,7 @@ impl Canvas {
         let pos = ui.input(|i| i.pointer.interact_pos());
         let pointer = pos.map(|pt| view.local(pt));
         let mods = ui.input(|i| i.modifiers);
-        let toggle = mods.ctrl || mods.shift;
+        let toggle = mods.command || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
         let editing = self.inline.is_some() || self.asks();
         if running {

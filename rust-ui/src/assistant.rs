@@ -438,10 +438,15 @@ impl Agent {
             }
         }
         if let Some(path) = self.provider.client().filter(|_| self.missing.contains(&self.provider)) {
-            return Some(format!(
-                "{} was not found at {path}. Install it from your distribution's package, then choose it again.",
-                self.provider.label()
-            ));
+            let label = self.provider.label();
+            let message = if cfg!(target_os = "linux") {
+                format!(
+                    "{label} was not found at {path}. Install it from your distribution's package, then choose it again."
+                )
+            } else {
+                format!("{label} was not found. Install the official {label} CLI, then choose it again.")
+            };
+            return Some(message);
         }
         if !self.choices().is_empty() || !self.catalog.checked() {
             return None;

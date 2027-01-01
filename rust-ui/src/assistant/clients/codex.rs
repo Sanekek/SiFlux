@@ -154,7 +154,7 @@ fn read_turn(output: impl Read, report: Report<'_>) -> io::Result<Vec<u8>> {
     let mut saw_reasoning = false;
     let invalid = || {
         io::Error::other(
-            "Incomplete or invalid Codex event stream. Check /usr/bin/codex login status and CLI compatibility.",
+            "Incomplete or invalid Codex event stream. Check `codex` login status and CLI compatibility.",
         )
     };
     loop {
@@ -237,14 +237,17 @@ fn supervise(
     // Only expose a known category. Diagnostics may contain private data.
     let signed_out = String::from_utf8_lossy(&done.diagnostics).contains("Error: Not logged in");
     if !done.success && signed_out {
-        return Err("Codex is signed out. Run /usr/bin/codex login in a terminal, then retry.".into());
+        return Err("Codex is signed out. Run `codex login` in a terminal, then retry.".into());
     }
     let bytes = done.output?;
     if bytes.len() > 262144 {
         return Err("Codex reply exceeded 256 KiB. Ask for a smaller change.".into());
     }
     if !done.success {
-        return Err("Codex failed. Check /usr/bin/codex login status, CLI compatibility, connectivity and model access. Try the defaults.".into());
+        return Err(
+            "Codex failed. Check `codex` login status, CLI compatibility, connectivity and model access. Try the defaults."
+                .into(),
+        );
     }
     done.input?;
     Ok(String::from_utf8(bytes)?)
@@ -321,7 +324,7 @@ pub fn models(stop: &AtomicBool) -> Result<Vec<Model>> {
             let request = r#"{"id":2,"method":"model/list","params":{"limit":100}}"#;
             serde_json::to_vec(&ask(input, output, request)?["data"]).map_err(Into::into)
         })?;
-        let bytes = done.output.map_err(|_| "Codex could not list models. Check /usr/bin/codex login status.")?;
+        let bytes = done.output.map_err(|_| "Codex could not list models. Check `codex` login status.")?;
         Ok(String::from_utf8(bytes)?)
     })?;
     parse_models(&serde_json::from_str(&list)?)

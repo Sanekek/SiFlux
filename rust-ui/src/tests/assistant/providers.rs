@@ -336,7 +336,11 @@ fn command_line_agents_are_offered_only_when_installed() {
     assert_eq!(app.agent.provider, Provider::Codex);
     app.agent.select(Provider::ClaudeCode);
     let shown = labels(frame(&mut app, &ctx, vec![]));
-    assert!(shown.contains("Claude Code was not found at /usr/lib/claude-code/claude"), "{shown}");
+    if cfg!(target_os = "linux") {
+        assert!(shown.contains("Claude Code was not found at /usr/lib/claude-code/claude"), "{shown}");
+    } else {
+        assert!(shown.contains("Claude Code was not found. Install the official Claude Code CLI"), "{shown}");
+    }
     // Fixed models and effort levels, the same review and remembered choices.
     app.agent.missing.clear();
     assert_eq!(

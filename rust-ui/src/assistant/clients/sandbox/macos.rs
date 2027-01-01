@@ -125,13 +125,27 @@ fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn push_rule(out: &mut String, action: &str, path: &Path, literal: bool) -> io::Result<()> {
-    let filter = if literal { "literal" } else { "subpath" };
+#[derive(Clone, Copy)]
+enum PathFilter {
+    Literal,
+    Subpath,
+    SiblingPrefix,
+}
+
+fn format_path_rule(action: &str, filter: PathFilter, escaped: &str) -> String {
+    match filter {
+        PathFilter::Literal => format!("(allow {action} (literal \"{escaped}\"))\n"),
+        PathFilter::Subpath => format!("(allow {action} (subpath \"{escaped}\"))\n"),
+        PathFilter::SiblingPrefix => format!("(allow {action} (prefix \"{escaped}.\"))\n"),
+    }
+}
+
+fn push_rule(out: &mut String, action: &str, path: &Path, filter: PathFilter) -> io::Result<()> {
     let raw = escape_scheme_path(path)?;
     if raw == "/" && action.contains("file-write*") {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Refusing writable root in macOS sandbox"));
     }
-    out.push_str(&format!("(allow {action} ({filter} \"{raw}\"))\n"));
+    out.push_str(&format_path_rule(action, filter, &raw));
     if let Some(canon) = canonicalize_best_effort(path) {
         let resolved = escape_scheme_path(&canon)?;
         if resolved != raw {
@@ -141,7 +155,7 @@ fn push_rule(out: &mut String, action: &str, path: &Path, literal: bool) -> io::
                     "Refusing writable root in macOS sandbox",
                 ));
             }
-            out.push_str(&format!("(allow {action} ({filter} \"{resolved}\"))\n"));
+            out.push_str(&format_path_rule(action, filter, &resolved));
         }
     }
     Ok(())
@@ -182,6 +196,8 @@ fn build_profile(binary: &Path, files: &Confinement) -> io::Result<String> {
            (subpath \"/private/var/db/dyld\")\n\
            (subpath \"/private/var/db/oah\"))\n\
          (allow file-read*\n\
+           (subpath \"/Library/Keychains\")\n\
+           (subpath \"/private/var/db/mds\")\n\
            (subpath \"/private/var/db/timezone\")\n\
            (subpath \"/private/etc/ssl\")\n\
            (literal \"/private/etc/resolv.conf\")\n\
@@ -203,23 +219,37 @@ fn build_profile(binary: &Path, files: &Confinement) -> io::Result<String> {
          (allow file-ioctl (literal \"/dev/dtracehelper\"))\n",
     );
 
-    push_rule(&mut profile, "file-read* file-map-executable process-exec*", binary, true)?;
+    if let Some(home) = std::env::var_os("HOME") {
+        let keychains = PathBuf::from(home).join("Library/Keychains");
+        push_rule(&mut profile, "file-read*", &keychains, PathFilter::Subpath)?;
+    }
+
+    push_rule(&mut profile, "file-read* file-map-executable process-exec*", binary, PathFilter::Literal)?;
     if let Some(parent) = binary.parent() {
         let s = parent.to_string_lossy();
         if s.starts_with("/opt/homebrew/")
             || s.starts_with("/usr/local/Cellar/")
             || s.contains("/.local/share/claude")
         {
-            push_rule(&mut profile, "file-read* file-map-executable process-exec*", parent, false)?;
+            push_rule(&mut profile, "file-read* file-map-executable process-exec*", parent, PathFilter::Subpath)?;
         }
     }
     for path in &files.read {
-        let is_file = fs::metadata(path).is_ok_and(|m| !m.is_dir());
-        push_rule(&mut profile, "file-read* file-map-executable process-exec*", path, is_file)?;
+        let filter =
+            if fs::metadata(path).is_ok_and(|m| !m.is_dir()) { PathFilter::Literal } else { PathFilter::Subpath };
+        push_rule(&mut profile, "file-read* file-map-executable process-exec*", path, filter)?;
     }
     for path in &files.write {
-        let is_file = fs::metadata(path).is_ok_and(|m| !m.is_dir());
-        push_rule(&mut profile, "file-read* file-write* file-map-executable", path, is_file)?;
+        let is_file = match fs::metadata(path) {
+            Ok(meta) => !meta.is_dir(),
+            Err(_) => path.extension().is_some(),
+        };
+        if is_file {
+            push_rule(&mut profile, "file-read* file-write* file-map-executable", path, PathFilter::Literal)?;
+            push_rule(&mut profile, "file-read* file-write*", path, PathFilter::SiblingPrefix)?;
+        } else {
+            push_rule(&mut profile, "file-read* file-write* file-map-executable", path, PathFilter::Subpath)?;
+        }
     }
     Ok(profile)
 }
@@ -393,6 +423,35 @@ mod tests {
             assert!(!profile.contains("network-inbound"));
             assert!(!profile.contains("network-bind"));
             assert!(!profile.contains("(subpath \"/dev\")"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn macos_profile_allows_keychain_reads_and_atomic_file_writes() {
+        workspace(|work| {
+            let files = Confinement::new(work)?.home(&[".claude", ".claude.json"])?;
+            let profile = build_profile(Path::new("/usr/bin/true"), &files)?;
+            assert!(profile.contains("(subpath \"/Library/Keychains\")"));
+            assert!(profile.contains("(subpath \"/private/var/db/mds\")"));
+            assert!(profile.contains("Library/Keychains\")"));
+            assert!(!profile.lines().any(|line| line.contains("file-write*") && line.contains("Keychains")));
+            assert!(profile.lines().any(|line| {
+                line.contains("file-write*") && line.contains("(literal \"") && line.contains(".claude.json\")")
+            }));
+            assert!(profile.lines().any(|line| {
+                line.contains("file-write*") && line.contains("(prefix \"") && line.contains(".claude.json.\")")
+            }));
+            if sandbox_available() {
+                let status = Command::new(SANDBOX_EXEC)
+                    .args(["-p", &profile, "/usr/bin/true"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()?;
+                assert!(status.success(), "sandbox-exec rejected generated profile");
+            }
             Ok(())
         })
         .unwrap();

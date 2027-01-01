@@ -207,6 +207,33 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual(root.findtext("project_license"), "GPL-3.0-or-later")
         self.assertEqual(root.findtext("launchable"), "org.siflux.SiFlux.desktop")
 
+        nfpm = (repo_root / "packaging/linux/nfpm.yaml").read_text(encoding="utf-8")
+        self.assertIn("name: siflux\n", nfpm)
+        self.assertIn("dst: /usr/bin/siflux\n", nfpm)
+        self.assertIn("dst: /usr/share/applications/org.siflux.SiFlux.desktop\n", nfpm)
+        self.assertIn("dst: /usr/share/metainfo/org.siflux.SiFlux.metainfo.xml\n", nfpm)
+        self.assertIn("postinstall: packaging/linux/postinstall.sh\n", nfpm)
+
+        postinstall = (repo_root / "packaging/linux/postinstall.sh").read_text(encoding="utf-8")
+        self.assertTrue(postinstall.startswith("#!/bin/sh\n"))
+        self.assertIn("dialout", postinstall)
+        self.assertIn("uucp", postinstall)
+
+    def test_linux_package_version_and_icon_cli(self) -> None:
+        self.assertEqual(package_release.linux_package_version("v0.1.0"), "0.1.0")
+        self.assertEqual(
+            package_release.linux_package_version("v0.1.0-alpha.1"), "0.1.0-alpha.1"
+        )
+        self.assertEqual(
+            package_release.linux_package_version("dev-abcdef1"), "0.0.0-dev.abcdef1"
+        )
+
+        icon_out = self.root / "icon" / "siflux.png"
+        self.assertEqual(
+            package_release.main(["linux-icon", "--output", str(icon_out)]), 0
+        )
+        self.assertTrue(icon_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

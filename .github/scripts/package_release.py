@@ -38,6 +38,16 @@ def bundle_short_version(version: str) -> str:
     return match.group(1) if match else "0.1.0"
 
 
+def linux_package_version(version: str) -> str:
+    """Normalize a release/dev version for deb, rpm, and Arch Linux packages."""
+    validate_version(version)
+    stripped = version.lstrip("vV")
+    if stripped and stripped[0].isdigit():
+        return stripped
+    sanitized = re.sub(r"[^A-Za-z0-9.]+", ".", stripped).strip(".")
+    return f"0.0.0-{sanitized}" if sanitized else "0.0.0"
+
+
 def version_text(version: str, commit: str, target: str, crlf: bool) -> bytes:
     newline = "\r\n" if crlf else "\n"
     lines = [
@@ -267,6 +277,12 @@ def main(argv: list[str] | None = None) -> int:
     notes.add_argument("--repository", required=True)
     notes.add_argument("--output", required=True, type=Path)
 
+    icon = sub.add_parser("linux-icon", help="Write the 256x256 Linux PNG icon")
+    icon.add_argument("--output", required=True, type=Path)
+
+    pkg_ver = sub.add_parser("package-version", help="Print normalized Linux package version")
+    pkg_ver.add_argument("--version", required=True)
+
     args = parser.parse_args(argv)
     if args.command == "package":
         archive = package_release(
@@ -290,6 +306,14 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         print(args.output)
+        return 0
+    if args.command == "linux-icon":
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_bytes(app_icon.linux_icon_png())
+        print(args.output)
+        return 0
+    if args.command == "package-version":
+        print(linux_package_version(args.version))
         return 0
     return 1
 

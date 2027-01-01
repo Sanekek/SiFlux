@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
+name: siflux
+arch: amd64
+platform: linux
+version: ${SIFLUX_VERSION}
+section: devel
+priority: optional
+maintainer: SiFlux contributors <https://github.com/Sanekek/SiFlux>
+description: |
+  Offline native IDE and circuit simulator for Arduino, ESP32, and ESP8266.
+  Write sketches, draw circuits, simulate firmware and electronics together,
+  and upload to real boards without an account.
+homepage: https://github.com/Sanekek/SiFlux
+license: GPL-3.0-or-later
+
+contents:
+  - src: target/release/siflux
+    dst: /usr/bin/siflux
+    file_info:
+      mode: 0755
+  - src: ${SIFLUX_ICON_PNG}
+    dst: /usr/share/icons/hicolor/256x256/apps/org.siflux.SiFlux.png
+    file_info:
+      mode: 0644
+  - src: packaging/linux/org.siflux.SiFlux.desktop
+    dst: /usr/share/applications/org.siflux.SiFlux.desktop
+    file_info:
+      mode: 0644
+  - src: packaging/linux/org.siflux.SiFlux.metainfo.xml
+    dst: /usr/share/metainfo/org.siflux.SiFlux.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/siflux/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+  - src: THIRD-PARTY-LICENSES.txt
+    dst: /usr/share/licenses/siflux/THIRD-PARTY-LICENSES.txt
+    type: license
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+
+overrides:
+  deb:
+    recommends:
+      - libgl1
+      - libxkbcommon0
+      - libwayland-client0
+  rpm:
+    group: Development/Tools
+  archlinux:
+    packager: SiFlux contributors <https://github.com/Sanekek/SiFlux>

@@ -50,7 +50,8 @@ pub fn check_path_length(folder: &Path, longest: usize) -> Result<(), String> {
     ))
 }
 
-fn has_room(folder: &Path, longest: usize) -> bool {
+/// Whether a file `longest` UTF-16 code units inside `folder` fits in Windows' 259-character path limit.
+pub fn has_room(folder: &Path, longest: usize) -> bool {
     folder.to_string_lossy().encode_utf16().count() + 1 + longest <= 259
 }
 

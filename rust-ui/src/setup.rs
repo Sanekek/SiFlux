@@ -39,9 +39,30 @@ fn data_dir(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Opt
     }
 }
 
+/// Windows compilers hit the 259-char path limit once the tool folder exceeds 50 chars
+/// (which happens in `%LOCALAPPDATA%\SiFlux\Uno` for usernames of 17+ chars). Fall back to
+/// a shorter per-user folder under `home` when no installation exists at `default`.
+fn shorten_windows_path(default: PathBuf, home: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    if !exists(&default)
+        && !embedded_lab::platform::has_room(&default, packages::LONGEST_PATH)
+        && let Some(short) = home.map(|p| p.join(".siflux").join("Uno"))
+        && embedded_lab::platform::has_room(&short, packages::LONGEST_PATH)
+    {
+        return short;
+    }
+    default
+}
+
 fn resolve(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Result<PathBuf> {
     let path = var("SIFLUX_TOOLS")
-        .or_else(|| data_dir(&var, home).map(|p| p.join("SiFlux").join("Uno")))
+        .or_else(|| {
+            let default = data_dir(&var, home.clone()).map(|p| p.join("SiFlux").join("Uno"))?;
+            Some(if cfg!(windows) {
+                shorten_windows_path(default, home, |path| path.symlink_metadata().is_ok())
+            } else {
+                default
+            })
+        })
         .ok_or("SiFlux found no folder for its data. Set SIFLUX_TOOLS to a new folder.")?;
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("Use a full path without .. for the tool folder. Check SIFLUX_TOOLS.".into());
@@ -952,5 +973,29 @@ mod tests {
         for invalid in ["relative".into(), base.join("..").join("tools")] {
             assert!(resolve(|_| Some(invalid.clone()), None).is_err());
         }
+    }
+
+    #[test]
+    fn long_windows_appdata_falls_back_to_short_home_folder() {
+        let user = |len: usize| {
+            let home = PathBuf::from(format!(r"C:\Users\{}", "a".repeat(len)));
+            let default = home.join("AppData").join("Local").join("SiFlux").join("Uno");
+            let short = home.join(".siflux").join("Uno");
+            (home, default, short)
+        };
+        // 16-char username: default is 50 chars and fits all compilers.
+        let (home, default, _) = user(16);
+        assert_eq!(shorten_windows_path(default.clone(), Some(home), |_| false), default);
+        // 17-char username: default is 51 chars (exceeds ESP32 limit), falls back to home\.siflux\Uno.
+        let (home, default, short) = user(17);
+        assert_eq!(shorten_windows_path(default.clone(), Some(home.clone()), |_| false), short);
+        // Existing installations at the default path are preserved.
+        assert_eq!(shorten_windows_path(default.clone(), Some(home), |_| true), default);
+        // 29-char username: fallback is 50 chars and still fits.
+        let (home, default, short) = user(29);
+        assert_eq!(shorten_windows_path(default, Some(home), |_| false), short);
+        // 30-char username: fallback is 51 chars (also too long), keep default so check_path_length explains.
+        let (home, default, _) = user(30);
+        assert_eq!(shorten_windows_path(default.clone(), Some(home), |_| false), default);
     }
 }

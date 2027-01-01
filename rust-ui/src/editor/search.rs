@@ -310,14 +310,19 @@ impl Search {
     ) -> (Rect, Option<Action>) {
         let id = Id::new(FIELD_ID);
         let press = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        if press(Modifiers::COMMAND, Key::G) {
+        if press(Modifiers::CTRL, Key::G) {
             self.start(true);
+        }
+        let replace = if ui.ctx().os().is_mac() {
+            press(Modifiers::COMMAND | Modifiers::ALT, Key::F)
+        } else {
+            press(Modifiers::COMMAND, Key::H)
+        };
+        if replace {
+            self.start_replacing();
         }
         if press(Modifiers::COMMAND, Key::F) {
             self.start(false);
-        }
-        if press(Modifiers::COMMAND, Key::H) {
-            self.start_replacing();
         }
         let mut action = None;
         let text = project.text(active).map_or("", |text| text);

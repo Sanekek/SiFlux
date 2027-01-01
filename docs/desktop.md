@@ -60,7 +60,7 @@ Keys that belong to typing or the clipboard, such as Enter or Ctrl+C, stay as th
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+N, Ctrl+Alt+N, Ctrl+Shift+N | New sketch, circuit, RGB example |
+| Ctrl+N, Ctrl+Alt+N | New sketch, circuit |
 | Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save a copy |
 | Ctrl+B, F5 | Build, run live |
 | Ctrl+U | Upload review. For an added board without uploads: build and save the program |
@@ -81,10 +81,10 @@ In the code, macOS uses Cmd for Ctrl and Option to move by words.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+F, Ctrl+H | Find or replace in every file of the sketch, starting with the selected text |
+| Ctrl+F, Ctrl+H (Cmd+Alt+F on macOS) | Find or replace in every file of the sketch, starting with the selected text |
 | Enter, Shift+Enter; F3, Shift+F3 | Next and previous match, in the search; in the code |
-| Ctrl+G, F8, Shift+F8 | Go to a line, to the next error, to the one before |
-| Alt+Left, Alt+Right (Ctrl on macOS) | Back to where you jumped from, forward again |
+| Ctrl+G, F8, Shift+F8 | Go to a line (Ctrl+G on macOS too), to the next error, to the one before |
+| Alt+Left, Alt+Right (Ctrl+- and Ctrl+Shift+- on macOS) | Back to where you jumped from, forward again |
 | Ctrl+Space, Ctrl+Shift+Space | Names that fit, parameters of a call |
 | F12 or Ctrl+click, Shift+F12 | Definition, all uses |
 | F2, Ctrl+., Shift+Alt+F | Rename, fix a problem, format |

@@ -27,7 +27,6 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
     };
     let shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let new = |kind| Project { board: Some(named("uno")), ..Project::new(kind) };
-    assert_eq!(press(shift, Key::N), new("RGB"));
     assert_eq!(press(Modifiers::COMMAND | Modifiers::ALT, Key::N), new("Circuit"));
     assert_eq!(press(Modifiers::COMMAND, Key::N), new("Sketch"));
     press(shift, Key::S);

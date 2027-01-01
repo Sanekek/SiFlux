@@ -85,8 +85,7 @@ jobs:
             awk -v f="$NFPM_TAR" '$2 == f { found=1; print } END { exit !found }' checksums.txt | sha256sum -c -
             tar -xzf "$NFPM_TAR" nfpm
           )
-          export SIFLUX_ICON_PNG="$RUNNER_TEMP/siflux.png"
-          python3 .github/scripts/package_release.py linux-icon --output "$SIFLUX_ICON_PNG"
+          python3 .github/scripts/package_release.py linux-icon --output target/release/siflux.png
           export SIFLUX_VERSION="$(python3 .github/scripts/package_release.py package-version --version "$RELEASE_VERSION")"
           "$RUNNER_TEMP/nfpm/nfpm" package \
             --config packaging/linux/nfpm.yaml \
@@ -114,8 +113,8 @@ jobs:
             "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
             "$APPDIR/usr/share/licenses/siflux"
           install -m 0755 target/release/siflux "$APPDIR/usr/bin/siflux"
-          install -m 0644 "$RUNNER_TEMP/siflux.png" "$APPDIR/org.siflux.SiFlux.png"
-          install -m 0644 "$RUNNER_TEMP/siflux.png" \
+          install -m 0644 target/release/siflux.png "$APPDIR/org.siflux.SiFlux.png"
+          install -m 0644 target/release/siflux.png \
             "$APPDIR/usr/share/icons/hicolor/256x256/apps/org.siflux.SiFlux.png"
           ln -sf org.siflux.SiFlux.png "$APPDIR/.DirIcon"
           install -m 0644 packaging/linux/org.siflux.SiFlux.desktop \

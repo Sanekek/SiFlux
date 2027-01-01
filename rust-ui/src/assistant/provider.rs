@@ -64,13 +64,14 @@ pub enum Provider {
     OpenRouter,
 }
 
-/// Command-line agents need a confinement, which only exists for Linux so far. Tests script their
-/// replies, so they cover the shared panel with every backend on every system.
+/// All five command-line agents are confined on Linux; macOS and Windows currently offer Codex and
+/// Claude Code. Tests script their replies, so they cover the shared panel with every backend on
+/// every system.
 const CLIENTS: bool = cfg!(any(target_os = "linux", test));
 
 impl Default for Provider {
     fn default() -> Self {
-        Self::first(CLIENTS)
+        Self::first(Self::Codex.offered())
     }
 }
 
@@ -646,6 +647,7 @@ mod tests {
         }
         assert_eq!(Provider::from_id("unknown"), None);
         assert_eq!(Provider::default(), Provider::Codex);
+        assert!(Provider::default().offered());
         // Without a confinement only backends reached over HTTP are left.
         assert!(Provider::first(false).offered_with(false));
         assert!(Provider::ALL.iter().all(|p| p.offered_with(false) == p.client().is_none()));

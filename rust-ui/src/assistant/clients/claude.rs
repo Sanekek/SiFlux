@@ -367,7 +367,7 @@ pub fn request(
     report: Report<'_>,
 ) -> Result<String> {
     if !installed() {
-        return Err(format!("{NAME} was not found at {LOCATION}. Install the distribution package.").into());
+        return Err(format!("{NAME} was not found. Install the official {NAME} CLI.").into());
     }
     sandbox::workspace(|work| {
         check_version(&mut command(work)?, NAME, MINIMUM, stop)?;

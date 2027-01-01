@@ -150,9 +150,21 @@ impl App {
                             );
                             res = match choice.client() {
                                 Some(path) if !found => {
-                                    res.on_disabled_hover_text(format!("Not installed at {path}"))
+                                    let text = if cfg!(target_os = "linux") {
+                                        format!("Not installed at {path}")
+                                    } else {
+                                        "Official CLI not found".to_owned()
+                                    };
+                                    res.on_disabled_hover_text(text)
                                 }
-                                Some(path) => res.on_hover_text(format!("Installed at {path}")),
+                                Some(path) => {
+                                    let text = if cfg!(target_os = "linux") {
+                                        format!("Installed at {path}")
+                                    } else {
+                                        "Official CLI installed".to_owned()
+                                    };
+                                    res.on_hover_text(text)
+                                }
                                 None => res,
                             };
                             if res.clicked() {
@@ -238,7 +250,7 @@ impl App {
         if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
             self.panes.close_changes();
         }
-        self.panes.thoughts_open.retain(|index| self.agent.thoughts.contains_key(index));
+        self.panes.thoughts_open.retain(|index| self.agent.thoughts.contains_key(&index));
         let stream_h = history.available_height();
         let mut focus_prompt = false;
         ScrollArea::vertical()

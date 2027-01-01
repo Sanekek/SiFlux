@@ -107,7 +107,7 @@ fn pty_exclusive_raw_tx_and_baud_change() -> Result<()> {
     raw_at(&physical, 115200)?;
     raw_at(&physical, 9600)?;
 
-    let mut ro = Stream { file: physical, _lock: UsbLock { usb_entry_id: 999_001 }, allow_tx: false };
+    let mut ro = Stream { file: physical, _lock: acquire_lock(999_001)?, allow_tx: false };
     assert!(matches!(ro.write(b"hi", Instant::now() + Duration::from_secs(1)), Err(WriteError::Rejected(_))));
     let mut buf = [0u8; 32];
     assert_eq!(ro.read(&mut buf), ReadStatus::Empty);
@@ -118,7 +118,7 @@ fn pty_exclusive_raw_tx_and_baud_change() -> Result<()> {
 
     let (mut board2, physical2, _) = pseudo()?;
     raw_at(&physical2, 115200)?;
-    let mut rw = Stream { file: physical2, _lock: UsbLock { usb_entry_id: 999_002 }, allow_tx: true };
+    let mut rw = Stream { file: physical2, _lock: acquire_lock(999_002)?, allow_tx: true };
     let payload = b"ping \xc2\xb5\r\n";
     assert_eq!(rw.write(payload, Instant::now() + Duration::from_secs(1)), Ok(payload.len()));
     let mut got = [0u8; 32];
@@ -158,6 +158,53 @@ fn drop_old_input_respects_cdc_driver() -> Result<()> {
         }
         assert_eq!(seen, kept, "{driver}");
     }
+    Ok(())
+}
+
+#[test]
+fn usb_lock_is_send_and_prevents_reuse_until_owner_exits() -> Result<()> {
+    fn assert_send<T: Send>() {}
+    assert_send::<UsbLock>();
+    const USB_ENTRY_ID: u64 = 0x51f1_0c40_0000_0001;
+    if std::env::var_os("SIFLUX_MAC_LOCK_CHILD").is_some() {
+        let _lock = acquire_lock(USB_ENTRY_ID)?;
+        std::fs::write("ready", b"1")?;
+        thread::sleep(Duration::from_secs(10));
+        return Err("Child was never killed".into());
+    }
+    let lock = acquire_lock(USB_ENTRY_ID)?;
+    assert!(acquire_lock(USB_ENTRY_ID).is_err(), "same-process re-entry must fail");
+    drop(lock);
+
+    let dir = std::env::temp_dir().join(crate::live::new_id("mac-lock")?);
+    std::fs::create_dir_all(&dir)?;
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .current_dir(&dir)
+        .env("SIFLUX_MAC_LOCK_CHILD", "1")
+        .args(["--exact", thread::current().name().unwrap()])
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !dir.join("ready").exists() {
+        if let Some(status) = child.try_wait()? {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("Lock child exited early: {status}").into());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err("Timed out waiting for lock child".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let conflict = acquire_lock(USB_ENTRY_ID);
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(conflict.err().unwrap().to_string().contains("USB device busy"));
+
+    let recovered = acquire_lock(USB_ENTRY_ID)?;
+    drop(recovered);
     Ok(())
 }
 

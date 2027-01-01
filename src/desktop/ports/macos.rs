@@ -5,11 +5,10 @@ use super::{
     monitor::{OLD_INPUT, ReadStatus, WriteError, is_supported_baud},
     port_path,
 };
-use crate::Result;
+use crate::{Result, platform};
 use std::{
-    collections::HashSet,
     ffi::{CStr, CString, c_char, c_void},
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
@@ -17,7 +16,6 @@ use std::{
     },
     path::Path,
     ptr::null,
-    sync::{LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -87,8 +85,6 @@ unsafe extern "C" {
     fn CFNumberGetValue(number: CFTypeRef, the_type: isize, value_ptr: *mut c_void) -> u8;
 }
 
-static ACTIVE_LOCKS: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
-
 struct OwnedIo(IoObject);
 impl Drop for OwnedIo {
     fn drop(&mut self) {
@@ -113,17 +109,9 @@ impl Drop for OwnedCf {
     }
 }
 
-pub(super) struct UsbLock {
-    usb_entry_id: u64,
-}
-
-impl Drop for UsbLock {
-    fn drop(&mut self) {
-        if let Ok(mut locks) = ACTIVE_LOCKS.lock() {
-            locks.remove(&self.usb_entry_id);
-        }
-    }
-}
+/// Exclusive per-USB-device lock backed by a private lock file under the user's temporary folder.
+/// Coordinates across both threads and separate SiFlux instances; dropping releases the lock.
+pub(super) struct UsbLock(#[allow(dead_code, reason = "held for its drop")] File);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -189,11 +177,7 @@ impl Device {
     }
 
     pub(super) fn lock_usb(&self) -> Result<UsbLock> {
-        let mut locks = ACTIVE_LOCKS.lock().map_err(|_| "USB lock state unavailable")?;
-        if !locks.insert(self.usb_entry_id) {
-            return Err("USB device busy or exclusive locking unavailable".into());
-        }
-        Ok(UsbLock { usb_entry_id: self.usb_entry_id })
+        acquire_lock(self.usb_entry_id)
     }
 
     pub(super) fn same_lock(&self, other: &Self) -> bool {
@@ -204,6 +188,40 @@ impl Device {
     pub(super) fn successor(&self, expected: impl Fn(&Port) -> bool) -> Result<Option<Self>> {
         successor_in(&snapshot()?, self, expected)
     }
+}
+
+fn acquire_lock(usb_entry_id: u64) -> Result<UsbLock> {
+    // Canonicalize temp_dir first because `/var` is a symlink to `/private/var` on macOS.
+    let base =
+        std::env::temp_dir().canonicalize().map_err(|_| "USB device busy or exclusive locking unavailable")?;
+    let dir_path = base.join("siflux-usb-locks");
+    if let Err(err) = platform::create_dir(&dir_path)
+        && err.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err("USB device busy or exclusive locking unavailable".into());
+    }
+    let dir =
+        platform::Dir::open_unlinked(&dir_path).map_err(|_| "USB device busy or exclusive locking unavailable")?;
+    if !dir.is_private().unwrap_or(false) {
+        return Err("USB lock directory is not private. Check your temporary folder permissions.".into());
+    }
+    let path = dir.join(format!("usb-{usb_entry_id:016x}.lock"));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| "USB device busy or exclusive locking unavailable")?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err("USB device busy or exclusive locking unavailable".into());
+    }
+    // SAFETY: `file` is a live file descriptor owned by this function.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("USB device busy or exclusive locking unavailable".into());
+    }
+    Ok(UsbLock(file))
 }
 
 pub(super) fn successor_in(
@@ -573,11 +591,11 @@ fn snapshot() -> Result<Snapshot> {
             break;
         }
         let service = OwnedIo(service);
+        let Some((usb_entry, driver)) = find_usb_ancestor(service.0) else { continue };
         let Some(callout) = read_cf_string(service.0, "IOCalloutDevice") else {
             skipped += 1;
             continue;
         };
-        let Some((usb_entry, driver)) = find_usb_ancestor(service.0) else { continue };
         let (Some(vendor), Some(product), Some(usb_entry_id), Some(tty_entry_id)) = (
             read_cf_i64(usb_entry.0, "idVendor"),
             read_cf_i64(usb_entry.0, "idProduct"),

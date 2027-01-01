@@ -26,7 +26,8 @@ fn entries(tools: &Tools) -> Result<Vec<HistoryEntry>> {
     if !tools.runs.try_exists()? {
         return Ok(rows);
     }
-    validate_root(tools.runs.clone())?;
+    check_unlinked(&tools.runs)?;
+    let _runs = Dir::open(&tools.runs)?;
     for entry in fs::read_dir(&tools.runs)?.take(LIMIT + 1) {
         let entry = entry?;
         let id = entry.file_name().into_string().map_err(|_| "Invalid history name")?;
@@ -36,7 +37,9 @@ fn entries(tools: &Tools) -> Result<Vec<HistoryEntry>> {
         if !valid || !entry.file_type()?.is_dir() || rows.len() == LIMIT {
             return Err(format!("Unexpected contents in {}. Move other files out.", tools.runs.display()).into());
         }
-        let dir = validate_root(entry.path())?;
+        let dir = entry.path();
+        check_unlinked(&dir)?;
+        let _dir = Dir::open(&dir)?;
         let started = match dir.join("source.ino").symlink_metadata() {
             Ok(m) if m.is_file() => m.modified()?,
             Ok(_) => return Err("Invalid history source".into()),

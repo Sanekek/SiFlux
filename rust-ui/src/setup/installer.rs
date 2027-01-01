@@ -341,8 +341,10 @@ pub(super) fn add(parts: Vec<Part>, root: &Path, offline: Option<&Path>) -> Resu
 fn install_all(parts: &[Part], root: &Path, offline: Option<&Path>, shared: &Shared) -> Result<()> {
     platform::check_tool_support()?;
     // Before the first download or archive, not after it.
-    let folder =
-        offline.map(Dir::open_unlinked).transpose().map_err(|e| format!("Cannot open the folder. {e}"))?;
+    let folder = offline
+        .map(|path| fs::canonicalize(path).and_then(|resolved| Dir::open(&resolved)))
+        .transpose()
+        .map_err(|e| format!("Cannot open the folder. {e}"))?;
     for part in parts {
         part.check(root)?;
         if let Some(folder) = &folder {

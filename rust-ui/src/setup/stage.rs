@@ -233,11 +233,8 @@ pub fn hold(base: bool, target: &Path) -> Result<(Dir, &str)> {
         // Anything else could be a folder of someone else.
         inspect(parent)?;
     }
-    platform::check_unlinked(parent).map_err(|e| format!("Cannot use {}. {e}", parent.display()))?;
-    let dir = Dir::open(parent)?;
-    if !dir.is_own()? {
-        return Err(format!("Other people can change {}. Use a folder of your own.", parent.display()).into());
-    }
+    let resolved = fs::canonicalize(parent).map_err(|e| format!("Cannot use {}. {e}", parent.display()))?;
+    let dir = Dir::open(&resolved)?;
     Ok((dir, name))
 }
 

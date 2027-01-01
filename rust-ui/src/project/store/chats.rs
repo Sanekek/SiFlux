@@ -6,7 +6,7 @@ use crate::{
     assistant::images::{Attachment, MAX_ENCODED_BYTES},
     project::{Edit, Suggestion, check_name},
 };
-use embedded_lab::platform::{Dir, open_own_file};
+use embedded_lab::platform::{Dir, open_file};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -119,7 +119,7 @@ pub fn load_chat_image_from(book_root: &Dir, folder: &str, attachment: &Attachme
     let root = open(&book_root.join(ROOT))?;
     let chat_dir = open(&root.join(folder))?;
     let img_dir = open(&chat_dir.join("images"))?;
-    let file = open_own_file(&img_dir.join(&name))?;
+    let file = open_file(&img_dir.join(&name))?;
     let mut bytes = Vec::new();
     file.take(MAX_ENCODED_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > MAX_ENCODED_BYTES {
@@ -165,8 +165,7 @@ impl Book {
             let id = name.to_str().and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse().ok());
             // Only exact names SiFlux writes, so an entry always leads back to its file.
             let Some(id) = id.filter(|id| name.to_str() == Some(&file_name(*id))) else { continue };
-            match open_own_file(&dir.join(&name)).map_err(Into::into).and_then(|f| header(&mut BufReader::new(f)))
-            {
+            match open_file(&dir.join(&name)).map_err(Into::into).and_then(|f| header(&mut BufReader::new(f))) {
                 Ok(header) => list.entries.push(Entry { id, header }),
                 Err(_) => list.unreadable += 1,
             }
@@ -176,7 +175,7 @@ impl Book {
     }
     pub fn chat(&self, folder: &str, id: u64) -> Result<(Header, Vec<Message>)> {
         let dir = self.chat_folder(folder, false)?.ok_or("This chat no longer exists")?;
-        let mut reader = BufReader::new(open_own_file(&dir.join(file_name(id)))?);
+        let mut reader = BufReader::new(open_file(&dir.join(file_name(id)))?);
         let header = header(&mut reader)?;
         let messages =
             reader.lines().map(|line| Ok(serde_json::from_str(&line?)?)).collect::<Result<Vec<Message>>>()?;

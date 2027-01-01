@@ -65,8 +65,8 @@ impl Tool {
             response
         });
         let hint = match self {
-            Self::Undo => format!("{name} · Ctrl+Z"),
-            Self::Redo => format!("{name} · Ctrl+Shift+Z"),
+            Self::Undo => format!("{name} · {}", crate::shortcuts::mac_or("Ctrl+Z", "Cmd+Z")),
+            Self::Redo => format!("{name} · {}", crate::shortcuts::mac_or("Ctrl+Shift+Z", "Cmd+Shift+Z")),
             Self::Pause => Shortcut::Pause.hint(ui.ctx(), name),
             Self::Resume => Shortcut::Run.hint(ui.ctx(), name),
             _ => name.into(),

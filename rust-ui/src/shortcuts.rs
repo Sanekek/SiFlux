@@ -25,6 +25,11 @@ struct Command {
     keys: &'static str,
 }
 
+/// Returns `mac` on macOS and `other` elsewhere, for fixed non-remappable shortcut labels.
+pub const fn mac_or(other: &'static str, mac: &'static str) -> &'static str {
+    if MAC { mac } else { other }
+}
+
 const fn pick(keys: &'static str, mac: &[&'static str]) -> &'static str {
     if MAC && !mac.is_empty() { mac[0] } else { keys }
 }
@@ -42,29 +47,29 @@ macro_rules! commands {
 }
 commands! {
     "General" {
-        NewSketch "New sketch" "Ctrl+N",
-        NewCircuit "New circuit" "Ctrl+Alt+N",
-        NewRgb "New RGB example" "Ctrl+Shift+N",
-        Open "Open" "Ctrl+O",
-        Save "Save" "Ctrl+S",
-        SaveAs "Save as" "Ctrl+Shift+S",
-        GoToFile "Go to a file" "Ctrl+P",
-        FindCommand "Find a command" "Ctrl+Shift+P",
-        Files "Files" "Ctrl+Shift+E",
-        Libraries "Libraries" "Ctrl+Shift+I",
+        NewSketch "New sketch" "Ctrl+N" "Cmd+N",
+        NewCircuit "New circuit" "Ctrl+Alt+N" "Cmd+Alt+N",
+        NewRgb "New RGB example" "Ctrl+Shift+N" "Cmd+Shift+N",
+        Open "Open" "Ctrl+O" "Cmd+O",
+        Save "Save" "Ctrl+S" "Cmd+S",
+        SaveAs "Save as" "Ctrl+Shift+S" "Cmd+Shift+S",
+        GoToFile "Go to a file" "Ctrl+P" "Cmd+P",
+        FindCommand "Find a command" "Ctrl+Shift+P" "Cmd+Shift+P",
+        Files "Files" "Ctrl+Shift+E" "Cmd+Shift+E",
+        Libraries "Libraries" "Ctrl+Shift+I" "Cmd+Shift+I",
         ShowCode "Show code" "Alt+1" "Cmd+1",
         ShowWiring "Show wiring" "Alt+2" "Cmd+2",
         ShowBoth "Show both" "Alt+3" "Cmd+3",
         NextTab "Next tab" "Ctrl+Tab",
         PreviousTab "Previous tab" "Ctrl+Shift+Tab",
-        CloseTab "Close tab" "Ctrl+W",
+        CloseTab "Close tab" "Ctrl+W" "Cmd+W",
         GoBack "Go back" "Alt+Left" "Ctrl+Left",
         GoForward "Go forward" "Alt+Right" "Ctrl+Right",
-        Quit "Quit" "Ctrl+Q",
+        Quit "Quit" "Ctrl+Q" "Cmd+Q",
     }
     "Run" {
-        Build "Build" "Ctrl+B",
-        Upload "Upload" "Ctrl+U",
+        Build "Build" "Ctrl+B" "Cmd+B",
+        Upload "Upload" "Ctrl+U" "Cmd+U",
         Run "Run or resume" "F5",
         Pause "Pause" "F6",
         Breakpoint "Breakpoint" "F9",
@@ -73,11 +78,11 @@ commands! {
         StepOut "Step out" "Shift+F11",
     }
     "Code" {
-        Find "Find" "Ctrl+F",
-        Replace "Replace" "Ctrl+H",
+        Find "Find" "Ctrl+F" "Cmd+F",
+        Replace "Replace" "Ctrl+H" "Cmd+H",
         NextMatch "Next match" "F3",
         PreviousMatch "Previous match" "Shift+F3",
-        GoToLine "Go to a line" "Ctrl+G",
+        GoToLine "Go to a line" "Ctrl+G" "Cmd+G",
         NextError "Next error" "F8",
         PreviousError "Previous error" "Shift+F8",
         Definition "Go to definition" "F12",

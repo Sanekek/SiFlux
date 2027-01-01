@@ -18,7 +18,7 @@ contents:
     dst: /usr/bin/siflux
     file_info:
       mode: 0755
-  - src: ${SIFLUX_ICON_PNG}
+  - src: target/release/siflux.png
     dst: /usr/share/icons/hicolor/256x256/apps/org.siflux.SiFlux.png
     file_info:
       mode: 0644

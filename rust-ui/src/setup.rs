@@ -67,7 +67,7 @@ fn resolve(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Resu
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("Use a full path without .. for the tool folder. Check SIFLUX_TOOLS.".into());
     }
-    Ok(path)
+    Ok(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
 /// The folder with compilers and simulators. Everything that builds or simulates asks for it first.

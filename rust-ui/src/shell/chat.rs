@@ -250,7 +250,7 @@ impl App {
         if self.panes.changes_open.is_some_and(|index| !self.agent.edits.contains_key(&index)) {
             self.panes.close_changes();
         }
-        self.panes.thoughts_open.retain(|index| self.agent.thoughts.contains_key(&index));
+        self.panes.thoughts_open.retain(|index| self.agent.thoughts.contains_key(index));
         let stream_h = history.available_height();
         let mut focus_prompt = false;
         ScrollArea::vertical()

@@ -15,6 +15,8 @@ use eframe::egui::*;
 pub struct Switch {
     pub project: Project,
     pub saved: bool,
+    /// External sketchbook folder when opening a sketch outside the default sketchbook.
+    pub folder: Option<std::path::PathBuf>,
     /// See [`App::own`].
     pub own: bool,
     /// A new sketch or circuit, which also clears the chats of unsaved projects.
@@ -64,7 +66,8 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             // The same project was read before its changes were saved, and it is open already.
-            Then::Switch(to) if to.saved && to.project.name == self.project.name => {}
+            Then::Switch(to)
+                if to.saved && to.project.name == self.project.name && self.same_folder(to.folder.as_deref()) => {}
             Then::Switch(to) => self.switch(*to),
         }
     }

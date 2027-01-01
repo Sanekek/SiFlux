@@ -156,7 +156,7 @@ impl App {
             }
             None => true,
         };
-        let Some(book) = self.book.location().ok().filter(|_| inside) else { return path.into() };
+        let Some(book) = self.project_book().location().ok().filter(|_| inside) else { return path.into() };
         let place =
             book.join(&self.project.name).components().chain(std::path::Path::new(path).components()).collect();
         in_home(place, std::env::home_dir())

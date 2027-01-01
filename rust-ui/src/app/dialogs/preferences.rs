@@ -2,9 +2,12 @@
 use super::{Dialog, External, Shortcuts};
 use crate::{
     App,
-    app::preferences::Choices,
+    app::{config, preferences::Choices},
     editor::{FONT_SIZES, TAB_WIDTHS},
-    project::store,
+    project::{
+        folder,
+        store::{self, Book},
+    },
     theme::{self, AMBER, INK, MUTED, SIM, dialog_button, dialog_close, dialog_header, rgb},
 };
 use eframe::egui::*;
@@ -20,6 +23,8 @@ const SECTIONS: [&str; 4] = ["Editor", "Assistant", "Boards", "Developer"];
 pub struct Window {
     section: usize,
     error: String,
+    sketchbook_pending: Option<folder::Request>,
+    sketchbook_changed: Option<std::path::PathBuf>,
 }
 
 /// One choice with a short line below it. Returns where its control goes, and the part beside that.
@@ -87,7 +92,7 @@ impl App {
         let ui = &mut ui.new_child(UiBuilder::new().id_salt(window.section).max_rect(content));
         ui.set_clip_rect(content.intersect(ui.clip_rect()));
         let next = match window.section {
-            0 => self.editor_choices(ui, &mut choices),
+            0 => self.editor_choices(ui, &mut choices, window),
             1 => self.assistant_choices(ui, &mut choices),
             2 => {
                 let hint = "Shows the port, the reset warning and the hashes of the program before every upload \
@@ -123,7 +128,39 @@ impl App {
     }
 
     /// Some rows open another window, which comes back here.
-    fn editor_choices(&mut self, ui: &mut Ui, choices: &mut Choices) -> Option<fn(Dialog) -> Dialog> {
+    fn editor_choices(
+        &mut self,
+        ui: &mut Ui,
+        choices: &mut Choices,
+        window: &mut Window,
+    ) -> Option<fn(Dialog) -> Dialog> {
+        if let Some(request) = &window.sketchbook_pending {
+            match request.result.try_recv() {
+                Ok(Ok(Some(path))) => {
+                    window.sketchbook_pending = None;
+                    match Book::existing(&path).and_then(|book| book.location()).and_then(|resolved| {
+                        config::save_sketchbook(&resolved)?;
+                        Ok(resolved)
+                    }) {
+                        Ok(resolved) => {
+                            window.error.clear();
+                            window.sketchbook_changed = Some(resolved);
+                        }
+                        Err(e) => window.error = format!("Could not use that folder. {e}"),
+                    }
+                }
+                Ok(Ok(None)) => window.sketchbook_pending = None,
+                Ok(Err(msg)) => {
+                    window.sketchbook_pending = None;
+                    window.error = msg.into();
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    window.sketchbook_pending = None;
+                    window.error = "Folder chooser stopped unexpectedly.".into();
+                }
+            }
+        }
         let (size, tab) = (&mut self.editor.font_size, &mut self.editor.tab_width);
         let size = DragValue::new(size).range(FONT_SIZES).speed(0.1).fixed_decimals(0);
         let wheel = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
@@ -138,6 +175,27 @@ impl App {
         if button(ui, "Keyboard shortcuts", "See and change the keys.", "Change…") {
             self.read_shortcuts(ui.ctx());
             return Some(|back| Dialog::Shortcuts(Shortcuts::over(back)));
+        }
+        let env_override = std::env::var_os("SIFLUX_HOME").is_some_and(|v| !v.is_empty());
+        let current = window
+            .sketchbook_changed
+            .clone()
+            .or_else(|| self.book.location().ok())
+            .map(|p| shorten_home(&p))
+            .unwrap_or_default();
+        if env_override {
+            let detail = format!("{current} (set by SIFLUX_HOME)");
+            row(ui, "Sketchbook folder", &detail, "Unset SIFLUX_HOME to change the default sketchbook here.");
+        } else if window.sketchbook_changed.is_some() {
+            let detail = format!("{current} · Restart to switch");
+            if button(ui, "Sketchbook folder", &detail, "Restart") {
+                self.restart();
+            }
+        } else if button(ui, "Sketchbook folder", &current, "Change…") && window.sketchbook_pending.is_none() {
+            match folder::choose(ui.ctx().clone(), "Choose default sketchbook folder") {
+                Ok(request) => window.sketchbook_pending = Some(request),
+                Err(e) => window.error = format!("Cannot start folder chooser. {e}"),
+            }
         }
         None
     }
@@ -200,6 +258,15 @@ impl App {
         })
         .inner
     }
+}
+
+fn shorten_home(path: &std::path::Path) -> String {
+    if let Some(home) = std::env::home_dir().filter(|h| h.components().count() > 1)
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return std::path::Path::new("~").join(rest).display().to_string();
+    }
+    path.display().to_string()
 }
 
 fn sections(ui: &mut Ui, section: &mut usize) {

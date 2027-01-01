@@ -41,6 +41,7 @@ Download a release from [GitHub Releases](https://github.com/Sanekek/SiFlux/rele
 - **Arch Linux:** `sudo pacman -U ./siflux-<version>-linux-x86_64.pkg.tar.zst`, or build
   with `makepkg -si` using [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
 - **AppImage:** `chmod +x SiFlux-<version>-x86_64.AppImage && ./SiFlux-<version>-x86_64.AppImage`
+- **Nix:** `nix run github:Sanekek/SiFlux`
 - **User-local install script** (verifies `SHA256SUMS.txt` and installs to `~/.local/bin`):
 
 ```sh

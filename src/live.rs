@@ -165,8 +165,8 @@ fn validate_root(root: PathBuf) -> Result<PathBuf> {
         return Err("expected an absolute tool directory without traversal".into());
     }
     let resolved = fs::canonicalize(&root)?;
-    let _dir = Dir::open(&resolved)?;
-    Ok(resolved)
+    let dir = Dir::open(&resolved)?;
+    Ok(dir.location()?)
 }
 
 /// Where Arduino CLI finds the core and the compiler for a board.

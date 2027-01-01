@@ -78,12 +78,10 @@ fn valid_component(c: &str) -> bool {
         && !c.chars().any(|ch| ch.is_control() || matches!(ch, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
-/// Directory IDs name the staged folder and the project copy. SiFlux derives them with [`dir_for`].
+/// Directory IDs name the staged folder and the project copy. SiFlux derives them with [`dir_for`],
+/// while accepting existing Arduino folders with spaces, leading underscores, or Unicode.
 pub fn valid_dir(dir: &str) -> bool {
-    dir.len() <= 64
-        && dir.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && !dir.ends_with('.')
-        && dir.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    dir.len() <= 128 && valid_component(dir) && !dir.contains('/')
 }
 
 /// A directory ID derived from a library name, such as `Adafruit_GFX_Library`.

@@ -208,9 +208,16 @@ impl App {
             );
 
             if !snapshot.warnings.is_empty() {
+                let has_lib = snapshot.warnings.iter().any(|w| w.starts_with("libraries/"));
+                let has_flags = snapshot.warnings.iter().any(|w| !w.starts_with("libraries/"));
+                let heading = match (has_lib, has_flags) {
+                    (true, false) => "Review library includes before trusting",
+                    (false, true) => "Review compiler flags before trusting",
+                    _ => "Review compiler flags and library includes before trusting",
+                };
                 ui.add_space(10.);
                 amber_card(ui, |ui| {
-                    ui.label(RichText::new("Review library includes before trusting").size(11.5).color(AMBER));
+                    ui.label(RichText::new(heading).size(11.5).color(AMBER));
                     ui.add_space(4.);
                     ScrollArea::vertical()
                         .id_salt("library-warnings")

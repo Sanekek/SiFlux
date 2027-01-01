@@ -329,7 +329,7 @@ fn saving_shows_the_place_and_says_when_a_name_is_taken() {
         ("Lamp", "Lamp already exists. Choose another name."),
         // Another file of the sketch has the name that the main one would get.
         ("second", "second.ino already exists. Choose another name."),
-        ("a/b", "Use 1–63 letters"),
+        ("a/b", "Use 1–128 characters"),
     ] {
         // The name is selected at first, and selected here again.
         frame(&mut app, &ctx, vec![key(Key::A, Modifiers::COMMAND), Event::Text(name.into())]);

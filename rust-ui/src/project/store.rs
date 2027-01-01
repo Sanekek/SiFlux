@@ -208,6 +208,48 @@ fn tree(dir: &Dir) -> Result<BTreeMap<String, String>> {
     Ok(tree.files)
 }
 
+const UNLISTED_SKIP_DIRS: &[&str] = &["extras", "docs", "doc", "test", "tests", "images", "img"];
+
+/// Read an unlisted project library folder, keeping only library sources/metadata and skipping hidden/extra dirs.
+fn read_unlisted_tree(dir: &Dir, prefix: &str, depth: usize, files: &mut BTreeMap<String, String>) -> Result<()> {
+    if depth >= 256 {
+        return Err(format!("{prefix}: folders nest too deeply to read").into());
+    }
+    for item in fs::read_dir(dir.path())? {
+        let item = item?;
+        let Ok(name) = item.file_name().into_string() else { continue };
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            if depth == 0 && UNLISTED_SKIP_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            read_unlisted_tree(&open(&dir.join(&name))?, &path, depth + 1, files)?;
+            continue;
+        }
+        if engine::kind(&path).is_none() || engine::check_path(&path).is_err() {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        embedded_lab::platform::open_file(&dir.join(&name))
+            .map_err(|e| format!("{path}: {e}"))?
+            .read_to_end(&mut bytes)?;
+        let text =
+            String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect());
+        files.insert(path, text);
+    }
+    Ok(())
+}
+
+fn unlisted_tree(dir: &Dir) -> Result<BTreeMap<String, String>> {
+    let mut files = BTreeMap::new();
+    read_unlisted_tree(dir, "", 0, &mut files)?;
+    Ok(files)
+}
+
 /// Opens a child folder without following symlinks, creating it the first time.
 fn private_child(parent: &Dir, name: &str) -> Result<Dir> {
     let path = parent.join(name);
@@ -411,15 +453,38 @@ fn load(dir: &Dir, name: &str) -> Result<Project> {
     if let Some(copies) = copies {
         for item in fs::read_dir(copies.path())? {
             let item = item?;
-            let dir = item.file_name().into_string().map_err(|_| "Invalid library folder name")?;
-            let library = p
-                .libraries
-                .iter_mut()
-                .find(|l| l.dir == dir)
-                .ok_or_else(|| format!("libraries/{dir} is not listed in {LOCK}. Add it to the lock file or move it out of the project."))?;
-            let files = tree(&open(&item.path())?).map_err(|e| format!("libraries/{dir}: {e}"))?;
-            library.edited = Some(libraries::shared(files));
+            let Ok(dir) = item.file_name().into_string() else { continue };
+            if dir.starts_with('.') || !item.file_type()?.is_dir() {
+                continue;
+            }
+            if let Some(library) = p.libraries.iter_mut().find(|l| l.dir == dir) {
+                let files = tree(&open(&item.path())?).map_err(|e| format!("libraries/{dir}: {e}"))?;
+                library.edited = Some(libraries::shared(files));
+            } else if engine::valid_dir(&dir) {
+                let lib_dir = open(&item.path()).map_err(|e| format!("libraries/{dir}: {e}"))?;
+                let files = unlisted_tree(&lib_dir).map_err(|e| format!("libraries/{dir}: {e}"))?;
+                if engine::check(&dir, &files).is_ok() {
+                    let props = files.get("library.properties").map(|t| engine::properties(t)).unwrap_or_default();
+                    let name = props
+                        .get("name")
+                        .filter(|n| !n.trim().is_empty() && libraries::valid_text(n, 200))
+                        .cloned()
+                        .unwrap_or_else(|| dir.clone());
+                    let version =
+                        props.get("version").filter(|v| libraries::valid_text(v, 64)).cloned().unwrap_or_default();
+                    let base = engine::tree_sha(&files);
+                    p.libraries.push(Library {
+                        dir,
+                        name,
+                        version,
+                        base,
+                        edited: Some(libraries::shared(files)),
+                        original: None,
+                    });
+                }
+            }
         }
+        p.libraries.sort_by(|a, b| a.dir.cmp(&b.dir));
     }
     p.check()?;
     Ok(p)

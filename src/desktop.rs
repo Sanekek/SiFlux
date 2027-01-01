@@ -213,20 +213,6 @@ impl Sketch {
         let same = |name: &str| name.to_uppercase().to_lowercase();
         let mut names = BTreeSet::from(["blink.ino".to_owned()]);
         for name in sketch.tabs.keys() {
-            // Many cores read compiler flags from a header beside the sketch.
-            let flags = match sketch.board.family() {
-                Family::Avr => false,
-                Family::Esp32 => same(name) == "build_opt.h",
-                // It has the name of the sketch. People who know it from the ESP32 use the other one.
-                Family::Esp8266 | Family::Added => {
-                    same(name) == "build_opt.h" || !name.contains('/') && same(name).ends_with(".ino.globals.h")
-                }
-            };
-            if flags {
-                return Err(
-                    format!("SiFlux does not use the compiler flags in {name}. Rename or remove it.").into()
-                );
-            }
             if !is_source(name) {
                 return Err(format!("{name} is not a file that Arduino builds").into());
             }
@@ -249,15 +235,35 @@ impl Sketch {
     }
 }
 
+/// Warnings for headers that board cores read as extra compiler flags (`build_opt.h`, `*.ino.globals.h`).
+pub fn build_flag_warnings<'a>(board: Board, tabs: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let same = |name: &str| name.to_uppercase().to_lowercase();
+    let mut warnings = Vec::new();
+    for name in tabs {
+        let flags = match board.family() {
+            Family::Avr => false,
+            Family::Esp32 => same(name) == "build_opt.h",
+            Family::Esp8266 | Family::Added => {
+                same(name) == "build_opt.h" || !name.contains('/') && same(name).ends_with(".ino.globals.h")
+            }
+        };
+        if flags {
+            warnings.push(format!("{name}: this board core reads extra compiler flags from this file"));
+        }
+    }
+    warnings
+}
+
 /// Names that Arduino allows for a sketch and its folder.
 pub fn valid_name(name: &str) -> bool {
-    name.len() <= 63 && crate::library::valid_dir(name)
+    name.len() <= 128 && crate::library::valid_dir(name)
 }
 
 /// Text beside a sketch that SiFlux opens and saves, but that no build uses.
 const DOCUMENTS: &[&str] = &[
     "md", "txt", "json", "csv", "html", "css", "js", "xml", "yaml", "yml", "toml", "ini", "cfg", "py", "sh",
-    "inc", "cc", "cxx", "hxx",
+    "inc", "cc", "cxx", "hxx", "svg", "ts", "jsx", "tsx", "scss", "sql", "ld", "conf", "rst", "adoc", "log",
+    "diff", "patch",
 ];
 /// Files of a project folder that hold something else than text the user edits.
 pub const CIRCUIT_FILE: &str = "circuit.json";
@@ -267,10 +273,10 @@ pub const SETTINGS_FILE: &str = "siflux.json";
 pub fn is_source(path: &str) -> bool {
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let Some((stem, kind)) = name.rsplit_once('.') else { return false };
-    let code = matches!(kind, "c" | "cpp" | "S" | "h" | "hh" | "hpp" | "tpp" | "ipp");
+    let code = matches!(kind, "c" | "cpp" | "s" | "S" | "h" | "hh" | "hpp" | "tpp" | "ipp");
     !stem.is_empty()
         && match folder {
-            "" => code || kind == "ino",
+            "" => code || kind.eq_ignore_ascii_case("ino"),
             _ => code && (folder == "src" || folder.starts_with("src/")),
         }
 }
@@ -280,7 +286,18 @@ pub fn is_document(name: &str) -> bool {
     let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
     let known = match &kind {
         Some(kind) => DOCUMENTS.contains(&kind.as_str()),
-        None => matches!(name, "README" | "LICENSE" | "Makefile"),
+        None => matches!(
+            name,
+            "README"
+                | "LICENSE"
+                | "LICENCE"
+                | "Makefile"
+                | "Dockerfile"
+                | "NOTICE"
+                | "AUTHORS"
+                | "CHANGELOG"
+                | "COPYING"
+        ),
     };
     known
         && !name.contains('/')

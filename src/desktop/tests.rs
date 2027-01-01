@@ -534,22 +534,30 @@ fn a_simulation_has_standard_settings() {
 }
 
 #[test]
-fn recipe_inputs_are_rejected_before_tool_access() {
+fn recipe_inputs_are_rejected_or_warned_before_tool_access() {
     let parse = |board: &str, name: &str| {
         let input = json!({"board":board,"source":"","tabs":{name:""},"simulate":false});
         Sketch::parse(&serde_json::to_vec(&input).unwrap())
     };
-    for name in ["build_opt.h", "BUILD_OPT.h", "partitions.csv", "bootloader.bin"] {
+    let warn = |board: &str, name: &str| build_flag_warnings(find_board(board).unwrap(), [name]);
+    for name in ["partitions.csv", "bootloader.bin"] {
         assert!(parse("esp32s3", name).is_err());
+    }
+    // `build_opt.h` and `*.ino.globals.h` are allowed to build but surfaced as review warnings.
+    for name in ["build_opt.h", "BUILD_OPT.h"] {
+        assert!(parse("esp32s3", name).is_ok());
+        assert_eq!(warn("esp32s3", name).len(), 1, "{name}");
     }
     // Also with the Kelvin sign and a long s, which macOS takes for the usual letters.
     for name in ["blink.ino.globals.h", "Weather.ino.Globals.h", "blin\u{212a}.ino.global\u{17f}.h"] {
-        let error = parse("nodemcu", name).err().unwrap().to_string();
-        assert!(error.contains(name) && error.contains("Rename or remove it"), "{error}");
-        assert!(parse("uno", name).is_ok() && parse("esp32", name).is_ok(), "{name}");
+        assert!(parse("nodemcu", name).is_ok());
+        let warnings = warn("nodemcu", name);
+        assert!(warnings.len() == 1 && warnings[0].contains(name), "{warnings:?}");
+        assert!(warn("uno", name).is_empty() && warn("esp32", name).is_empty(), "{name}");
     }
-    assert!(parse("nodemcu", "build_opt.h").is_err() && parse("uno", "build_opt.h").is_ok());
-    assert!(parse("nodemcu", "src/a.ino.globals.h").is_ok() && parse("nodemcu", "globals.h").is_ok());
+    assert_eq!(warn("nodemcu", "build_opt.h").len(), 1);
+    assert!(warn("uno", "build_opt.h").is_empty());
+    assert!(warn("nodemcu", "src/a.ino.globals.h").is_empty() && warn("nodemcu", "globals.h").is_empty());
 }
 
 #[test]

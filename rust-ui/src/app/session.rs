@@ -138,10 +138,10 @@ impl App {
     pub(crate) fn vouch(&mut self) {
         self.vouch = Vouch::new(self.project.clone(), self.libraries.revision);
     }
-    /// Whether this project's libraries have any include-path warnings that have not been explicitly trusted.
+    /// Whether this project's libraries or compiler-flag headers have warnings that have not been explicitly trusted.
     fn unreviewed_warnings(&self) -> bool {
         let rev = self.libraries.revision;
-        let has_warnings = match self.libraries.warnings_cache.get() {
+        let has_lib_warnings = match self.libraries.warnings_cache.get() {
             Some((cached, value)) if cached == rev => value,
             _ => {
                 let value = self.project.has_library_warnings();
@@ -149,13 +149,15 @@ impl App {
                 value
             }
         };
-        if !has_warnings {
+        let has_flag_warnings = self.project.has_build_flag_warnings(self.board());
+        if !has_lib_warnings && !has_flag_warnings {
             return false;
         }
         let reviewed = self.book.trusted(&self.project)
             || self.vouch.revision == self.libraries.revision
                 && self.book.trusted(&self.vouch.base)
-                && self.vouch.base.libraries == self.project.libraries;
+                && self.vouch.base.libraries == self.project.libraries
+                && (!has_flag_warnings || self.vouch.base.files == self.project.files);
         !reviewed
     }
     /// Whether the user explicitly trusted this project (or its base before edits inside SiFlux).

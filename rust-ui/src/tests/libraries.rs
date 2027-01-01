@@ -92,9 +92,18 @@ fn tampered_linked_and_unlisted_library_files_are_rejected() {
     fs::write(&copy, "#pragma once\n").unwrap();
     book.open("Arm").unwrap();
 
+    // Empty or non-library folders under libraries/ are ignored rather than blocking open.
+    create_dir(&dir.join("libraries/Empty")).unwrap();
+    assert_eq!(book.open("Arm").unwrap().libraries.len(), 1);
+    fs::remove_dir(dir.join("libraries/Empty")).unwrap();
+
+    // Unlisted libraries with valid source files are auto-loaded without requiring siflux.lock.
     create_dir(&dir.join("libraries/Other")).unwrap();
-    assert!(book.open("Arm").unwrap_err().to_string().contains("not listed in siflux.lock"));
-    fs::remove_dir(dir.join("libraries/Other")).unwrap();
+    fs::write(dir.join("libraries/Other/Other.h"), "#pragma once\n").unwrap();
+    let opened = book.open("Arm").unwrap();
+    assert_eq!(opened.libraries.iter().map(|l| l.dir.as_str()).collect::<Vec<_>>(), ["Other", "Servo"]);
+    assert_eq!(opened.library("Other").unwrap().status(), Status::EditedUnknown);
+    fs::remove_dir_all(dir.join("libraries/Other")).unwrap();
 
     // Includes that leave the library open fine and are listed for review before a build.
     fs::write(&copy, "#include \"/etc/passwd\"\n").unwrap();

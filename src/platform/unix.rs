@@ -266,12 +266,32 @@ pub fn understood_by_tools(_: &Path) -> bool {
     true
 }
 
+/// Returns a working `unshare` binary if unprivileged user namespaces are supported on this system.
+#[cfg(target_os = "linux")]
+pub fn unshare_path() -> Option<PathBuf> {
+    static UNSHARE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    UNSHARE
+        .get_or_init(|| {
+            let unshare = super::find_program("unshare")?;
+            let probe = super::find_program("true")?;
+            let ok = std::process::Command::new(&unshare)
+                .args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
+                .arg(&probe)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            ok.then_some(unshare)
+        })
+        .clone()
+}
+
 #[cfg(target_os = "linux")]
 pub fn check_tool_support() -> Result<(), String> {
-    if Path::new("/usr/bin/unshare").is_file() {
-        return Ok(());
-    }
-    Err("Builds need util-linux. Install it with your package manager, then try again.".into())
+    // Builds use `unshare` when unprivileged user namespaces are available, and fall back to
+    // Landlock + process-group isolation otherwise.
+    Ok(())
 }
 
 /// Arduino only has an Intel version of the AVR compiler for the Mac.

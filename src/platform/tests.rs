@@ -177,3 +177,10 @@ fn long_tool_folders_are_explained_on_windows() {
         long.unwrap();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn finds_standard_programs_in_path() {
+    assert!(find_program("sh").is_some());
+    assert!(find_program("siflux-nonexistent-binary-xyz").is_none());
+}

@@ -181,7 +181,11 @@ fn attach_pipes(
 
 #[cfg(unix)]
 pub(super) fn unix_environment(cmd: &mut Command, home: &Path) -> io::Result<()> {
-    cmd.env("PATH", "/usr/bin:/bin").env("HOME", home).env("TMPDIR", home);
+    let mut path = String::from("/usr/bin:/bin:/usr/local/bin");
+    if Path::new("/run/current-system/sw/bin").is_dir() {
+        path.push_str(":/run/current-system/sw/bin");
+    }
+    cmd.env("PATH", path).env("HOME", home).env("TMPDIR", home);
     Ok(())
 }
 
@@ -203,10 +207,14 @@ mod system {
     pub(super) use super::unix_environment as environment;
 
     pub fn command(program: &Path) -> Command {
-        let mut cmd = Command::new("/usr/bin/unshare");
-        cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"])
-            .arg(program)
-            .stdin(Stdio::null());
+        let mut cmd = if let Some(unshare) = crate::platform::unshare_path() {
+            let mut cmd = Command::new(unshare);
+            cmd.args(["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child=KILL"]).arg(program);
+            cmd
+        } else {
+            Command::new(program)
+        };
+        cmd.stdin(Stdio::null());
         own_group(&mut cmd);
         cmd
     }
@@ -219,6 +227,12 @@ mod system {
         let mut files = Files::default();
         for system in ["/usr", "/bin", "/lib", "/lib64"] {
             files.allow(Path::new(system), limit::RUN)?;
+        }
+        for distro in ["/nix/store", "/run/current-system/sw"] {
+            let path = Path::new(distro);
+            if path.exists() {
+                files.allow(path, limit::RUN)?;
+            }
         }
         for system in ["/etc/ld.so.cache", "/dev/urandom", "/dev/random", "/dev/zero"] {
             files.allow(Path::new(system), limit::READ)?;

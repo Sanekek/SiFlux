@@ -12,21 +12,29 @@ use std::{
 /// Plays until the level stays at zero.
 pub fn play(level: &AtomicU8) -> io::Result<()> {
     // Test binaries can never route this path to a physical sink.
-    let pcm = if cfg!(test) { "null" } else { "pipewire" };
+    let pcm = if cfg!(test) { "null" } else { "default" };
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let mut cmd = Command::new("/usr/bin/aplay");
+    let aplay = platform::find_program("aplay")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "aplay not found in PATH"))?;
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| format!("/run/user/{uid}").into());
+    let mut cmd = Command::new(aplay);
     cmd.env_clear()
         .current_dir("/")
         .env("HOME", "/nonexistent")
-        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
-        .env("PATH", "/usr/bin")
-        .args([
-            "-q", "-D", pcm, "-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1", "-F", "10000", "-B", "40000",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin");
+    for key in ["PULSE_SERVER", "PIPEWIRE_RUNTIME_DIR"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.args([
+        "-q", "-D", pcm, "-t", "raw", "-f", "S16_LE", "-r", "8000", "-c", "1", "-F", "10000", "-B", "40000",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
     platform::own_group(&mut cmd);
     let mut child = cmd.spawn()?;
     let result = (|| {

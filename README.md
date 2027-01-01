@@ -31,6 +31,28 @@ Linux x86-64 runs everything. Windows and macOS run everything for AVR boards
 ESP8266. ESP32 simulation still needs Linux. Windows 11 has
 been verified on a real PC for editing, setup, simulation and sound; macOS
 [passes CI](docs/roadmap.md#systems) but has not been tested on a real Mac yet.
+
+### Install on Linux (x86-64)
+
+Download a release from [GitHub Releases](https://github.com/Sanekek/SiFlux/releases):
+
+- **Debian / Ubuntu:** `sudo apt install ./siflux-<version>-linux-x86_64.deb`
+- **Fedora / openSUSE:** `sudo dnf install ./siflux-<version>-linux-x86_64.rpm`
+- **Arch Linux:** `sudo pacman -U ./siflux-<version>-linux-x86_64.pkg.tar.zst`, or build
+  with `makepkg -si` using [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)
+- **AppImage:** `chmod +x SiFlux-<version>-x86_64.AppImage && ./SiFlux-<version>-x86_64.AppImage`
+- **User-local install script** (verifies `SHA256SUMS.txt` and installs to `~/.local/bin`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sanekek/SiFlux/master/packaging/linux/install.sh | sh
+```
+
+For USB board uploads and the serial monitor, add your user to the serial group once and
+log back in (`sudo usermod -aG dialout "$USER"` on Debian/Ubuntu/Fedora, or
+`sudo usermod -aG uucp "$USER"` on Arch).
+
+### Build from source
+
 With Rust 1.89 or newer:
 
 ```sh

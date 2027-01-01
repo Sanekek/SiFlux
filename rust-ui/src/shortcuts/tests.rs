@@ -111,7 +111,7 @@ fn a_mistake_keeps_the_standard_keys_and_says_what_to_do() {
         ("Save = Shift+J", "Line 1: Shift+J is for typing. Add "),
         ("Save = Alt+Enter", "Line 1: Alt+Enter always does the same. Choose other keys."),
         ("Rotate a part = F", "Line 1: F is for the plotter. Choose another key."),
-        ("Rotate a part = Tab", "Line 1: Tab always does the same. Choose other keys."),
+        ("Rotate a part = Tab", "Line 1: Tab always does the same. Choose another key."),
         ("Save = Ctrl+K\nsave = Ctrl+J", "Line 2: “save” is there twice. Remove one."),
     ] {
         let read = Shortcuts::read(line);
@@ -190,4 +190,19 @@ fn a_symbol_may_need_shift() {
 fn long_mistakes_are_shortened() {
     let read = Shortcuts::read(&format!("{} = Ctrl+J", "é".repeat(9000)));
     assert!(read.problems[0].chars().count() < 100, "{}", read.problems[0]);
+}
+
+#[test]
+fn legacy_command_aliases_and_overrides_file_round_trip() {
+    let read = Shortcuts::read("Run & Check = F7");
+    assert!(read.problems.is_empty(), "{:?}", read.problems);
+    assert_eq!(read.keys(Shortcut::Run), Some(Keys::parse("F7").unwrap()));
+
+    let updated = read.with_binding(Shortcut::Pause, None);
+    let file = updated.overrides_file();
+    assert!(file.contains("\nRun or resume = F7\n"), "{file}");
+    assert!(file.contains("\nPause =\n"), "{file}");
+    assert!(file.contains("# Save = "), "{file}");
+    assert!(!file.contains("\nSave = "), "{file}");
+    assert_eq!(Shortcuts::read(&file), updated);
 }

@@ -44,6 +44,41 @@ pub fn locks_dir() -> Option<PathBuf> {
     path().and_then(|p| p.parent().map(|dir| dir.join("locks")))
 }
 
+/// Platform-standard keyboard shortcuts file location, alongside `config.json`.
+/// Returns `None` in unit tests so tests stay isolated in their temporary fixture directories.
+pub fn shortcuts_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    path().and_then(|p| p.parent().map(|dir| dir.join(crate::shortcuts::FILE)))
+}
+
+pub fn load_shortcuts_from(path: &Path) -> Result<Option<String>> {
+    use std::io::Read;
+    match fs::File::open(path) {
+        Ok(file) => {
+            let mut text = String::new();
+            file.take((64 << 10) + 1).read_to_string(&mut text)?;
+            if text.len() > (64 << 10) {
+                return Err("File too large".into());
+            }
+            Ok(Some(text))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn save_shortcuts_to(path: &Path, text: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("txt.tmp");
+    fs::write(&tmp, text.as_bytes())?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 pub fn load() -> Config {
     path().and_then(|p| load_from(&p).ok()).unwrap_or_default()
 }

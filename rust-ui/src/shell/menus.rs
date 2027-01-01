@@ -214,12 +214,12 @@ impl App {
         let idle = !self.monitor.busy();
         let source = !self.wiring && !self.active.is_empty();
         for (name, key, cmd) in [
-            ("Undo", "Ctrl+Z", Command::Undo),
-            ("Redo", "Ctrl+Shift+Z", Command::Redo),
-            ("Cut", "Ctrl+X", Command::Cut),
-            ("Copy", "Ctrl+C", Command::Copy),
-            ("Paste", "Ctrl+V", Command::Paste),
-            ("Select all", "Ctrl+A", Command::SelectAll),
+            ("Undo", crate::shortcuts::mac_or("Ctrl+Z", "Cmd+Z"), Command::Undo),
+            ("Redo", crate::shortcuts::mac_or("Ctrl+Shift+Z", "Cmd+Shift+Z"), Command::Redo),
+            ("Cut", crate::shortcuts::mac_or("Ctrl+X", "Cmd+X"), Command::Cut),
+            ("Copy", crate::shortcuts::mac_or("Ctrl+C", "Cmd+C"), Command::Copy),
+            ("Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), Command::Paste),
+            ("Select all", crate::shortcuts::mac_or("Ctrl+A", "Cmd+A"), Command::SelectAll),
         ] {
             if name == "Cut" {
                 separator(ui)

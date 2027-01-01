@@ -404,9 +404,9 @@ impl Editor {
         let head = page.carets.main().head;
         context_menu(response, |ui| {
             let clipboard = [
-                ("Cut", "Ctrl+X", ViewportCommand::RequestCut),
-                ("Copy", "Ctrl+C", ViewportCommand::RequestCopy),
-                ("Paste", "Ctrl+V", ViewportCommand::RequestPaste),
+                ("Cut", crate::shortcuts::mac_or("Ctrl+X", "Cmd+X"), ViewportCommand::RequestCut),
+                ("Copy", crate::shortcuts::mac_or("Ctrl+C", "Cmd+C"), ViewportCommand::RequestCopy),
+                ("Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), ViewportCommand::RequestPaste),
             ];
             for (label, key, request) in clipboard {
                 if item(ui, label, key, true) {
@@ -414,7 +414,7 @@ impl Editor {
                     ui.ctx().send_viewport_cmd(request);
                 }
             }
-            if item(ui, "Select all", "Ctrl+A", true) {
+            if item(ui, "Select all", crate::shortcuts::mac_or("Ctrl+A", "Cmd+A"), true) {
                 self.press(Key::A, Modifiers::COMMAND);
             }
             if !page.code {

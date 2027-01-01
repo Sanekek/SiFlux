@@ -545,15 +545,11 @@ impl Monitor {
             Some((d.file.as_deref()?, d.line?, d.column.unwrap_or(1), error, d.message.as_str()))
         })
     }
-    pub fn initial(wiring: bool) -> Self {
+    pub fn initial(_wiring: bool) -> Self {
         let mut out = Self::default();
         out.show = true;
         out.baud = 9600;
-        out.data = if wiring {
-            "Drag a part from the library. Click two pins to wire them. Esc cancels.\nThe switch above opens the code. Circuit shows voltages, currents and limits without a sketch. Run starts supported digital circuits."
-        } else {
-            "Build          Compile for the selected board.\nRun            Run a live interactive simulation with the Serial monitor."
-        }.into();
+        out.data = "Build          Compile for the selected board.\nRun            Run a live interactive simulation with the Serial monitor.".into();
         out
     }
     pub fn preview_serial(text: String) -> Self {

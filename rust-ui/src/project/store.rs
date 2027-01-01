@@ -55,15 +55,19 @@ fn edited(dir: &Dir, depth: usize) -> Option<SystemTime> {
     newest
 }
 
-/// A folder that the user owns and nobody else can change.
+/// Opens a folder inside the sketchbook without following symlinks.
 fn open(path: &Path) -> Result<Dir> {
-    let dir = Dir::open(path)?;
-    if !dir.is_own()? {
-        return Err("Use owned local files without links or shared write access".into());
-    }
-    Ok(dir)
+    Ok(Dir::open(path)?)
 }
 fn read(path: &Path, limit: u64) -> Result<String> {
+    let mut s = String::new();
+    platform::open_file(path)?.take(limit + 1).read_to_string(&mut s)?;
+    if s.len() as u64 > limit {
+        return Err("File too large".into());
+    }
+    Ok(s)
+}
+fn read_private(path: &Path, limit: u64) -> Result<String> {
     let mut s = String::new();
     platform::open_own_file(path)?.take(limit + 1).read_to_string(&mut s)?;
     if s.len() as u64 > limit {
@@ -167,18 +171,14 @@ fn tree(dir: &Dir) -> Result<BTreeMap<String, String>> {
     Ok(tree.files)
 }
 
-/// Opens a folder only the user can read, and creates it the first time.
+/// Opens a child folder without following symlinks, creating it the first time.
 fn private_child(parent: &Dir, name: &str) -> Result<Dir> {
     let path = parent.join(name);
     match create_dir(&path) {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
         _ => {}
     }
-    let dir = open(&path)?;
-    if !dir.is_private()? {
-        return Err(format!("{name} must be private to you").into());
-    }
-    Ok(dir)
+    open(&path)
 }
 
 /// Tells versions of a saved project apart.
@@ -407,24 +407,18 @@ impl Book {
     }
     fn access(path: &Path, create: bool) -> Result<Self> {
         if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err("Use an absolute private sketchbook path without traversal".into());
-        }
-        // An existing private sketchbook may live under a shared temporary directory.
-        let parent = Dir::open_unlinked(path.parent().ok_or("Choose a private folder")?)?;
-        let root = parent.join(path.file_name().ok_or("Missing folder name")?);
-        if !parent.keeps_entries()? {
-            return Err("Use a trusted sketchbook parent".into());
+            return Err("Use an absolute sketchbook path without traversal".into());
         }
         if create {
-            match create_dir(&root) {
+            match create_dir(path) {
                 Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
                 _ => {}
             }
         }
-        let dir = open(&root)?;
-        if !dir.is_private()? {
-            return Err("Use a sketchbook folder that only you can open".into());
-        }
+        // Resolve symlinks in the sketchbook root or its parents, then pin the real folder so
+        // symlinks inside a sketch still cannot escape it.
+        let resolved = fs::canonicalize(path)?;
+        let dir = open(&resolved)?;
         let lock = dir.try_lock().map_err(|_| "Sketchbook is already in use")?;
         Ok(Self(dir, lock))
     }
@@ -709,7 +703,7 @@ impl Book {
             Err(e) => Err(e.into()),
             Ok(_) => {
                 let mut bytes = Vec::new();
-                platform::open_own_file(&path)?.read_to_end(&mut bytes)?;
+                platform::open_file(&path)?.read_to_end(&mut bytes)?;
                 Ok(Some(bytes))
             }
         }
@@ -755,7 +749,12 @@ impl Book {
     }
     /// API keys by provider id that were saved without encryption.
     pub fn plain_keys(&self) -> Result<std::collections::BTreeMap<String, String>> {
-        Ok(self.read_json(PLAIN_KEYS, 8192)?.unwrap_or_default())
+        let path = self.0.join(PLAIN_KEYS);
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Default::default()),
+            Err(e) => Err(e.into()),
+            Ok(_) => Ok(serde_json::from_str(&read_private(&path, 8192)?)?),
+        }
     }
     /// Deletes what a write of that file left when it was interrupted.
     pub fn clear_plain_keys(&self) -> Result<()> {

@@ -62,6 +62,7 @@ jobs:
           else
             VERSION="dev-${COMMIT:0:7}"
           fi
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           python3 .github/scripts/package_release.py package \
             --target "$TARGET" \
             --version "$VERSION" \
@@ -69,6 +70,36 @@ jobs:
             --repo-root . \
             --commit "$COMMIT" \
             --out-dir dist
+      - name: Package Linux installers (deb, rpm, archlinux)
+        if: matrix.target == 'linux-x86_64'
+        env:
+          NFPM_VERSION: 2.49.2
+        run: |
+          NFPM_TAR="nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          NFPM_BASE="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
+          mkdir -p "$RUNNER_TEMP/nfpm"
+          curl -fsSL -o "$RUNNER_TEMP/nfpm/$NFPM_TAR" "$NFPM_BASE/$NFPM_TAR"
+          curl -fsSL -o "$RUNNER_TEMP/nfpm/checksums.txt" "$NFPM_BASE/checksums.txt"
+          (
+            cd "$RUNNER_TEMP/nfpm"
+            awk -v f="$NFPM_TAR" '$2 == f { found=1; print } END { exit !found }' checksums.txt | sha256sum -c -
+            tar -xzf "$NFPM_TAR" nfpm
+          )
+          export SIFLUX_ICON_PNG="$RUNNER_TEMP/siflux.png"
+          python3 .github/scripts/package_release.py linux-icon --output "$SIFLUX_ICON_PNG"
+          export SIFLUX_VERSION="$(python3 .github/scripts/package_release.py package-version --version "$RELEASE_VERSION")"
+          "$RUNNER_TEMP/nfpm/nfpm" package \
+            --config packaging/linux/nfpm.yaml \
+            --packager deb \
+            --target "dist/siflux-${RELEASE_VERSION}-linux-x86_64.deb"
+          "$RUNNER_TEMP/nfpm/nfpm" package \
+            --config packaging/linux/nfpm.yaml \
+            --packager rpm \
+            --target "dist/siflux-${RELEASE_VERSION}-linux-x86_64.rpm"
+          "$RUNNER_TEMP/nfpm/nfpm" package \
+            --config packaging/linux/nfpm.yaml \
+            --packager archlinux \
+            --target "dist/siflux-${RELEASE_VERSION}-linux-x86_64.pkg.tar.zst"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: siflux-${{ matrix.target }}

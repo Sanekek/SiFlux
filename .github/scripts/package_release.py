@@ -11,6 +11,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import app_icon
+
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LICENSE_FILES = ("LICENSE", "THIRD-PARTY-LICENSES.txt")
@@ -48,14 +51,17 @@ def macos_info_plist(version: str) -> bytes:
         "CFBundleDevelopmentRegion": "en",
         "CFBundleDisplayName": "SiFlux",
         "CFBundleExecutable": "siflux",
+        "CFBundleIconFile": "SiFlux",
         "CFBundleIdentifier": "org.siflux.SiFlux",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": "SiFlux",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": short,
         "CFBundleVersion": version.lstrip("vV") or short,
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True,
+        "NSHumanReadableCopyright": "Copyright (c) SiFlux contributors. Licensed under GPL-3.0-or-later.",
     }
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True)
 
@@ -130,6 +136,7 @@ def package_release(
         out_path = out_dir / f"{stem}.tar.gz"
         with tarfile.open(out_path, "w:gz") as tar:
             add_tar_file(tar, binary, f"{stem}/siflux", mode=0o755)
+            add_tar_bytes(tar, f"{stem}/siflux.png", app_icon.linux_icon_png(), mode=0o644)
             for name in LICENSE_FILES:
                 add_tar_file(tar, repo_root / name, f"{stem}/{name}", mode=0o644)
             add_tar_bytes(
@@ -144,6 +151,7 @@ def package_release(
         out_path = out_dir / f"{stem}.zip"
         with zipfile.ZipFile(out_path, "w") as zf:
             add_zip_file(zf, binary, f"{stem}/siflux.exe", mode=0o755)
+            add_zip_bytes(zf, f"{stem}/SiFlux.ico", app_icon.windows_icon_ico(), mode=0o644)
             for name in LICENSE_FILES:
                 add_zip_file(zf, repo_root / name, f"{stem}/{name}", mode=0o644)
             add_zip_bytes(
@@ -168,6 +176,12 @@ def package_release(
             binary,
             f"{stem}/SiFlux.app/Contents/MacOS/siflux",
             mode=0o755,
+        )
+        add_zip_bytes(
+            zf,
+            f"{stem}/SiFlux.app/Contents/Resources/SiFlux.icns",
+            app_icon.macos_icon_icns(),
+            mode=0o644,
         )
         for name in LICENSE_FILES:
             add_zip_file(zf, repo_root / name, f"{stem}/{name}", mode=0o644)
@@ -202,12 +216,12 @@ def render_notes(version: str, commit: str, repository: str) -> str:
         f"Source code for this build: {source_url} (commit `{commit}`).\n\n"
         "### Platform status\n"
         "- **Linux (x86-64):** Full feature set (AVR, ESP32, ESP8266, uploads, serial monitor, "
-        "assistants, MCP bridge).\n"
-        "- **Windows (x86-64):** Editing, wiring, circuit checks, libraries, AVR builds and "
-        "simulation, ESP8266 builds, code helper, buzzer sound, API-key/local assistants. "
-        "Uploads, serial monitor, ESP32, MCP and CLI assistants are not yet available.\n"
+        "simulation, assistants, MCP bridge).\n"
+        "- **Windows (x86-64):** Full AVR support (builds, simulation, uploads, serial monitor), "
+        "ESP32 and ESP8266 builds and uploads, added boards, code helper, libraries, buzzer sound, "
+        "CLI/API-key/local assistants, and MCP bridge. ESP32 simulation still requires Linux.\n"
         "- **macOS (Apple Silicon):** Same feature set as Windows (AVR and ESP8266 compilers run "
-        "under Rosetta). Not yet tested on a real Mac.\n\n"
+        "under Rosetta). Passes CI; not yet tested on a real Mac.\n\n"
         "### First launch (unsigned builds)\n"
         "These early downloads are not code-signed yet:\n"
         "- **Windows:** If SmartScreen warns you, choose **More info -> Run anyway**.\n"

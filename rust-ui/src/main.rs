@@ -8,6 +8,7 @@ mod debugger;
 mod device;
 mod editor;
 mod http;
+mod icon;
 mod libraries;
 mod licenses;
 mod markdown;
@@ -57,6 +58,7 @@ fn desktop() -> eframe::Result {
         vsync: !theme::wayland_no_vsync(),
         viewport: ViewportBuilder::default()
             .with_app_id("siflux")
+            .with_icon(icon::window_icon())
             .with_inner_size(app.panes.layout.window)
             .with_min_inner_size([840., 550.]),
         ..Default::default()

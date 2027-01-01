@@ -9,7 +9,11 @@ use eframe::egui::*;
 const WIDTH: f32 = 420.;
 const SOURCE: &str = "https://github.com/Sanekek/SiFlux";
 /// The GPL asks for all of this.
-const NOTICE: &str = "© 2026 Shtaruolis Oleksandr\nFree software, GNU GPL 3 or later. No warranty.";
+const NOTICE: &str = concat!(
+    "© ",
+    env!("SIFLUX_COPYRIGHT_YEARS"),
+    " Shtaruolis Oleksandr\nFree software, GNU GPL 3 or later. No warranty."
+);
 
 impl App {
     pub(super) fn about_dialog(&mut self, ui: &mut Ui) -> bool {
@@ -49,5 +53,22 @@ impl App {
             });
         });
         !closed && self.dialog.is_none() && !ui.input(|i| i.key_pressed(Key::Escape))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_notice_embeds_valid_copyright_years() {
+        let years = env!("SIFLUX_COPYRIGHT_YEARS");
+        assert!(years == "2026" || years.starts_with("2026–"), "unexpected copyright years: {years}");
+        if let Some(end) = years.strip_prefix("2026–") {
+            let year: u32 = end.parse().expect("end year must be numeric");
+            assert!(year >= 2027, "expected end year >= 2027, got {year}");
+        }
+        assert!(NOTICE.starts_with(&format!("© {years} Shtaruolis Oleksandr\n")));
+        assert!(NOTICE.contains("GNU GPL 3 or later"));
     }
 }

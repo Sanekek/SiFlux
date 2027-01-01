@@ -25,11 +25,11 @@ fn shortcut_modifiers_select_the_requested_project_or_save_mode() {
         let _ = ctx.run(input, |ctx| app.shortcuts(ctx));
         app.project.clone()
     };
-    let shift = Modifiers::CTRL | Modifiers::SHIFT;
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
     let new = |kind| Project { board: Some(named("uno")), ..Project::new(kind) };
     assert_eq!(press(shift, Key::N), new("RGB"));
-    assert_eq!(press(Modifiers::CTRL | Modifiers::ALT, Key::N), new("Circuit"));
-    assert_eq!(press(Modifiers::CTRL, Key::N), new("Sketch"));
+    assert_eq!(press(Modifiers::COMMAND | Modifiers::ALT, Key::N), new("Circuit"));
+    assert_eq!(press(Modifiers::COMMAND, Key::N), new("Sketch"));
     press(shift, Key::S);
     assert!(matches!(app.dialog, Some(Dialog::Save(_, Then::Stay))));
 }

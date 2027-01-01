@@ -310,13 +310,13 @@ impl Search {
     ) -> (Rect, Option<Action>) {
         let id = Id::new(FIELD_ID);
         let press = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        if press(Modifiers::CTRL, Key::G) {
+        if press(Modifiers::COMMAND, Key::G) {
             self.start(true);
         }
-        if press(Modifiers::CTRL, Key::F) {
+        if press(Modifiers::COMMAND, Key::F) {
             self.start(false);
         }
-        if press(Modifiers::CTRL, Key::H) {
+        if press(Modifiers::COMMAND, Key::H) {
             self.start_replacing();
         }
         let mut action = None;

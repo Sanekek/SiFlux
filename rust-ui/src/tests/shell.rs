@@ -59,7 +59,7 @@ fn code_search_walks_the_whole_sketch() {
     };
     let place = |app: &App| (app.active.clone(), app.editor.line);
     frame(&mut app, &ctx, vec![]);
-    press(&mut app, Key::F, Modifiers::CTRL);
+    press(&mut app, Key::F, Modifiers::COMMAND);
     assert!(dialog_labels(&mut app, &ctx).contains("Searches the whole sketch"));
     // Typing shows the first match and keeps the keyboard.
     frame(&mut app, &ctx, vec![Event::Text("needle".into())]);
@@ -93,7 +93,7 @@ fn code_search_walks_the_whole_sketch() {
     assert_eq!(app.project.files[&main], "first\nneedle\nNeedle", "no key reached the code");
     // Ctrl+F takes the selected text, here the match itself. Options narrow the list.
     press(&mut app, Key::F3, Modifiers::NONE);
-    press(&mut app, Key::F, Modifiers::CTRL);
+    press(&mut app, Key::F, Modifiers::COMMAND);
     assert!(dialog_labels(&mut app, &ctx).contains("2 of 4"));
     dialog_click(&mut app, &ctx, "Word");
     frame(&mut app, &ctx, vec![]);
@@ -112,14 +112,14 @@ fn code_search_walks_the_whole_sketch() {
     assert_eq!((place(&app), has(code(&app))), (("extra.h".into(), 2), true));
     assert!(app.panes.tabs.contains(&app.active) && !app.editor.search.takes_escape());
     // Nothing found says so, also after the field is closed.
-    press(&mut app, Key::F, Modifiers::CTRL);
+    press(&mut app, Key::F, Modifiers::COMMAND);
     frame(&mut app, &ctx, vec![Event::Text("missing".into())]);
     assert!(dialog_labels(&mut app, &ctx).contains("Nothing found"));
     press(&mut app, Key::Escape, Modifiers::NONE);
     press(&mut app, Key::F3, Modifiers::NONE);
     assert!(app.notice.contains("No match"));
     // The wiring has no code search.
-    press(&mut app, Key::F, Modifiers::CTRL);
+    press(&mut app, Key::F, Modifiers::COMMAND);
     app.wiring = true;
     frame(&mut app, &ctx, vec![]);
     assert!(!app.editor.search.takes_escape());
@@ -342,16 +342,20 @@ fn the_status_bar_describes_what_is_shown() {
 #[test]
 fn empty_editor_says_how_to_open_a_file() {
     let (fixture, mut app, ctx) = desktop();
+    let go = crate::shortcuts::Shortcut::GoToFile.standard().to_string();
     app.close_tab();
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Click a file on the left\nor press\nCtrl+P"), "{shown}");
+    assert!(shown.contains(&format!("Click a file on the left\nor press\n{go}")), "{shown}");
     dialog_click(&mut app, &ctx, "Click a file on the left");
     assert!(app.palette.take().is_some());
 
     // The files are not on the left if their panel is closed, shows something else or is folded.
     let closed = |app: &mut App| {
         let shown = dialog_labels(app, &ctx);
-        assert!(shown.contains("Press\nCtrl+P\nto open a file") && !shown.contains("on the left"), "{shown}");
+        assert!(
+            shown.contains(&format!("Press\n{go}\nto open a file")) && !shown.contains("on the left"),
+            "{shown}"
+        );
     };
     app.panes.layout.left = false;
     closed(&mut app);

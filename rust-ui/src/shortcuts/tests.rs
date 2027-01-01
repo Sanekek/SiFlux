@@ -1,6 +1,7 @@
 use super::*;
 
 const PLAIN: Modifiers = Modifiers::NONE;
+const PRIMARY: &str = mac_or("Ctrl", "Cmd");
 
 fn ctrl() -> Modifiers {
     Shortcut::Save.standard().modifiers
@@ -36,22 +37,24 @@ fn the_file_lists_every_command_with_its_standard_keys() {
         let same = |other: &&Command| other.name.eq_ignore_ascii_case(command.name) || other.keys == command.keys;
         assert_eq!(COMMANDS.iter().filter(same).count(), 1, "{}", command.name);
     }
+    assert_eq!(Shortcut::Save.standard().to_string(), format!("{PRIMARY}+S"));
+    assert_eq!(Shortcut::NextTab.standard().to_string(), "Ctrl+Tab");
 }
 
 #[test]
 fn other_keys_do_the_same_and_the_standard_ones_nothing() {
-    let file = "save = ctrl + j\nBuild=Alt+B\nSearch parts = P\nPause = ";
+    let file = format!("save = {} + j\nBuild=Alt+B\nSearch parts = P\nPause = ", PRIMARY.to_ascii_lowercase());
     let save = Shortcut::Save.standard();
-    assert_eq!(after(file, vec![press(Key::J, ctrl())]), [press(Key::S, save.modifiers)]);
-    assert_eq!(after(file, vec![press(Key::S, ctrl()), press(Key::F6, PLAIN)]), []);
+    assert_eq!(after(&file, vec![press(Key::J, ctrl())]), [press(Key::S, save.modifiers)]);
+    assert_eq!(after(&file, vec![press(Key::S, ctrl()), press(Key::F6, PLAIN)]), []);
     // Alt also types the letter. Without Alt that is what the user wants.
     let typed = |text: &str| Event::Text(text.into());
-    assert_eq!(after(file, vec![press(Key::B, Modifiers::ALT), typed("b")]), [press(Key::B, ctrl())]);
+    assert_eq!(after(&file, vec![press(Key::B, Modifiers::ALT), typed("b")]), [press(Key::B, ctrl())]);
     let search = vec![press(Key::P, PLAIN), typed("p"), press(Key::A, PLAIN), typed("a")];
-    assert_eq!(after(file, search), [press(Key::A, PLAIN), typed("p"), typed("a")]);
+    assert_eq!(after(&file, search), [press(Key::A, PLAIN), typed("p"), typed("a")]);
     // Everything else stays, also with one more key held.
     let others = vec![press(Key::J, ctrl() | Modifiers::SHIFT), press(Key::O, ctrl()), press(Key::Enter, PLAIN)];
-    assert_eq!(after(file, others.clone()), others);
+    assert_eq!(after(&file, others.clone()), others);
 }
 
 #[test]
@@ -70,7 +73,7 @@ fn a_key_with_shift_is_known_by_its_place() {
         repeat: false,
         modifiers: ctrl() | Modifiers::SHIFT,
     }];
-    Shortcuts::read("Build = Ctrl+Shift+1").translate(&mut events, &mut Vec::new());
+    Shortcuts::read(&format!("Build = {PRIMARY}+Shift+1")).translate(&mut events, &mut Vec::new());
     assert!(matches!(events[..], [Event::Key { key: Key::B, .. }]), "{events:?}");
     // A letter is where the keyboard layout has it.
     let mut events = vec![Event::Key {
@@ -80,7 +83,7 @@ fn a_key_with_shift_is_known_by_its_place() {
         repeat: false,
         modifiers: ctrl() | Modifiers::SHIFT,
     }];
-    Shortcuts::read("Build = Ctrl+Shift+Q").translate(&mut events, &mut Vec::new());
+    Shortcuts::read(&format!("Build = {PRIMARY}+Shift+Q")).translate(&mut events, &mut Vec::new());
     assert!(matches!(events[..], [Event::Key { key: Key::A, .. }]), "{events:?}");
 }
 
@@ -122,11 +125,12 @@ fn a_mistake_keeps_the_standard_keys_and_says_what_to_do() {
 #[test]
 fn keys_belong_to_one_command() {
     // The one that was changed keeps them.
-    let read = Shortcuts::read("New sketch = Ctrl+N\nSave = Ctrl+N");
-    assert_eq!(read.problems, ["“Save” and “New sketch” both have Ctrl+N. Change one of them."]);
+    let key = format!("{PRIMARY}+N");
+    let read = Shortcuts::read(&format!("New sketch = {key}\nSave = {key}"));
+    assert_eq!(read.problems, [format!("“Save” and “New sketch” both have {key}. Change one of them.")]);
     assert_eq!(read.keys(Shortcut::NewSketch), None);
     assert_eq!(read.keys(Shortcut::Save), Some(Shortcut::NewSketch.standard()));
-    let read = Shortcuts::read("Save = Ctrl+J\nBuild = Ctrl+J");
+    let read = Shortcuts::read(&format!("Save = {PRIMARY}+J\nBuild = {PRIMARY}+J"));
     assert_eq!(read.problems.len(), 1);
     assert!(read.keys(Shortcut::Save).is_some() && read.keys(Shortcut::Build).is_none());
 }
@@ -135,7 +139,7 @@ fn keys_belong_to_one_command() {
 fn a_key_is_released_as_what_it_was_pressed_for() {
     let event =
         |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
-    let (shortcuts, mut down) = (Shortcuts::read("Complete = Ctrl+J\nBuild ="), Vec::new());
+    let (shortcuts, mut down) = (Shortcuts::read(&format!("Complete = {PRIMARY}+J\nBuild =")), Vec::new());
     let mut after = |mut events: Vec<Event>| {
         shortcuts.translate(&mut events, &mut down);
         events
@@ -149,9 +153,9 @@ fn a_key_is_released_as_what_it_was_pressed_for() {
     assert_eq!(after(vec![j.clone()]), [j.clone(), other]);
     assert_eq!(after(vec![j.clone()]), [j]);
     // Pressed before its standard keys were taken out, it still gets released.
-    let space = |pressed, modifiers| event(Key::Space, pressed, modifiers);
-    assert_eq!(after(vec![space(true, PLAIN), space(true, ctrl())]), [space(true, PLAIN)]);
-    assert_eq!(after(vec![space(false, ctrl())]), [space(false, ctrl())]);
+    let space_ev = |pressed, modifiers| event(Key::Space, pressed, modifiers);
+    assert_eq!(after(vec![space_ev(true, PLAIN), space_ev(true, space.modifiers)]), [space_ev(true, PLAIN)]);
+    assert_eq!(after(vec![space_ev(false, space.modifiers)]), [space_ev(false, space.modifiers)]);
     // Another window can get the release.
     after(vec![event(Key::J, true, ctrl()), Event::WindowFocused(false)]);
     assert!(down.is_empty());
@@ -161,15 +165,15 @@ fn a_key_is_released_as_what_it_was_pressed_for() {
 fn a_symbol_may_need_shift() {
     let shifted = ctrl() | Modifiers::SHIFT;
     // Plus on a US keyboard, and a slash on a German one.
-    assert_eq!(after("Build = Ctrl++", vec![press(Key::Plus, shifted)]), [press(Key::B, ctrl())]);
-    let file = "Fix a problem = Ctrl+/\nComment = Ctrl+K";
+    assert_eq!(after(&format!("Build = {PRIMARY}++"), vec![press(Key::Plus, shifted)]), [press(Key::B, ctrl())]);
+    let file = format!("Fix a problem = {PRIMARY}+/\nComment = {PRIMARY}+K");
     let fix = Shortcut::Fix.standard();
-    assert_eq!(after(file, vec![press(Key::Slash, shifted)]), [press(fix.key, fix.modifiers)]);
+    assert_eq!(after(&file, vec![press(Key::Slash, shifted)]), [press(fix.key, fix.modifiers)]);
     let comment = Shortcut::Comment.standard().modifiers | Modifiers::SHIFT;
     assert_eq!(after("Comment =", vec![press(Key::Slash, comment)]), []);
     // The one with Shift comes first.
-    let both = "Build = Ctrl+?\nPause = Ctrl+Shift+?";
-    assert_eq!(after(both, vec![press(Key::Questionmark, shifted)]), [press(Key::F6, PLAIN)]);
+    let both = format!("Build = {PRIMARY}+?\nPause = {PRIMARY}+Shift+?");
+    assert_eq!(after(&both, vec![press(Key::Questionmark, shifted)]), [press(Key::F6, PLAIN)]);
     // On a Dvorak keyboard, Z is where a US one has the slash.
     let mut events = vec![Event::Key {
         key: Key::Z,
@@ -178,7 +182,7 @@ fn a_symbol_may_need_shift() {
         repeat: false,
         modifiers: shifted,
     }];
-    Shortcuts::read("Build = Ctrl+Shift+/").translate(&mut events, &mut Vec::new());
+    Shortcuts::read(&format!("Build = {PRIMARY}+Shift+/")).translate(&mut events, &mut Vec::new());
     assert!(matches!(events[..], [Event::Key { key: Key::Z, .. }]), "{events:?}");
 }
 

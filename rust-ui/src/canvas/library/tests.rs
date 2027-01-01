@@ -145,7 +145,7 @@ fn undo_takes_back_a_placed_part_while_holding_the_next() {
     for _ in 0..2 {
         bench.click(at);
         assert_eq!(bench.kinds().len(), 1, "the same place is free again");
-        bench.frame(vec![key(Key::Z, Modifiers::CTRL)]);
+        bench.frame(vec![key(Key::Z, Modifiers::COMMAND)]);
         bench.frame(vec![]);
         assert_eq!(bench.graph["parts"], empty["parts"]);
         assert_eq!(bench.held(), Some("Resistor"));

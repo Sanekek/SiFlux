@@ -92,7 +92,7 @@ fn every_menu_entry_is_a_command() {
 
     // The keys open both kinds.
     for (modifiers, hint) in
-        [(Modifiers::CTRL, "Go to a file"), (Modifiers::CTRL | Modifiers::SHIFT, "Find a command")]
+        [(Modifiers::COMMAND, "Go to a file"), (Modifiers::COMMAND | Modifiers::SHIFT, "Find a command")]
     {
         let events = vec![key(Key::P, modifiers)];
         let _ = ctx.run(RawInput { events, ..Default::default() }, |ctx| app.shortcuts(ctx));

@@ -639,9 +639,9 @@ impl App {
     }
     pub fn shortcuts(&mut self, ctx: &Context) {
         let idle = !self.monitor.busy();
-        let ctrl = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | extra, key));
-        let plain = |key| ctrl(key, Modifiers::NONE);
-        let shift = |key| ctrl(key, Modifiers::SHIFT);
+        let cmd = |key, extra| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | extra, key));
+        let plain = |key| cmd(key, Modifiers::NONE);
+        let shift = |key| cmd(key, Modifiers::SHIFT);
         if let Some(view) = shell::view_switch::pressed(ctx) {
             self.open_view(view);
             return;
@@ -662,9 +662,9 @@ impl App {
             self.open_menu()
         } else if plain(Key::Q) {
             self.quit(ctx)
-        } else if shift(Key::Tab) {
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)) {
             self.cycle(true)
-        } else if plain(Key::Tab) {
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab)) {
             self.cycle(false)
         } else if !self.wiring && plain(Key::W) {
             self.close_tab()
@@ -672,7 +672,7 @@ impl App {
             self.panes.files()
         } else if shift(Key::I) {
             self.open_libraries(None);
-        } else if idle && ctrl(Key::N, Modifiers::ALT) {
+        } else if idle && cmd(Key::N, Modifiers::ALT) {
             self.new_project("Circuit")
         } else if idle && shift(Key::N) {
             self.new_project("RGB")

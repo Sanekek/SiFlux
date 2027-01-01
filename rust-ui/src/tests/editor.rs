@@ -425,7 +425,7 @@ fn build_errors_are_marked_in_the_column_that_the_compiler_of_the_board_means() 
 fn replace_changes_every_file_and_can_be_undone() {
     let (_fixture, mut app, ctx) = code("|led(LED);\r\nled2();\r\n");
     app.project.files.insert("motor.h".into(), "// led\n".into());
-    press(&mut app, &ctx, Key::H, Modifiers::CTRL);
+    press(&mut app, &ctx, Key::H, Modifiers::COMMAND);
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, vec![Event::Text("led".into())]);
     dialog_click(&mut app, &ctx, "Word");

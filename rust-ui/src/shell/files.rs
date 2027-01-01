@@ -19,7 +19,7 @@ impl FileSelection {
         let key = rows[index];
         if modifiers.shift {
             let start = rows.iter().position(|&row| row == self.anchor).unwrap_or(index);
-            if !modifiers.ctrl {
+            if !modifiers.command {
                 self.names.clear();
             }
             self.names.extend(rows[start.min(index)..=start.max(index)].iter().map(|&row| row.to_owned()));
@@ -217,7 +217,7 @@ impl App {
     fn folder_menu(&mut self, ui: &mut Ui, path: &str) {
         self.place_items(ui, path, path);
         separator(ui);
-        if item(ui, "Paste", "Ctrl+V", self.file_clipboard.is_some()) {
+        if item(ui, "Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), self.file_clipboard.is_some()) {
             self.paste_file(path);
         }
         if !path.is_empty() {
@@ -315,7 +315,7 @@ impl App {
                 if res.has_focus() {
                     self.row_keys(ui, key, false);
                 }
-                if res.clicked() && (modifiers.ctrl || modifiers.shift) {
+                if res.clicked() && (modifiers.command || modifiers.shift) {
                     let selection = self.panes.selection.get_or_insert_with(|| FileSelection {
                         active: current.clone(),
                         anchor: current.clone(),
@@ -368,13 +368,13 @@ impl App {
         let source = single && self.project.is_free(key);
         self.place_items(ui, folder_of(key), key);
         separator(ui);
-        if item(ui, "Cut", "Ctrl+X", source) {
+        if item(ui, "Cut", crate::shortcuts::mac_or("Ctrl+X", "Cmd+X"), source) {
             self.cut_file(ui.ctx(), key);
         }
-        if item(ui, "Copy", "Ctrl+C", single) {
+        if item(ui, "Copy", crate::shortcuts::mac_or("Ctrl+C", "Cmd+C"), single) {
             self.copy_file(ui.ctx(), key);
         }
-        if item(ui, "Paste", "Ctrl+V", self.file_clipboard.is_some()) {
+        if item(ui, "Paste", crate::shortcuts::mac_or("Ctrl+V", "Cmd+V"), self.file_clipboard.is_some()) {
             self.paste_file(folder_of(key));
         }
         if item(ui, "Duplicate", "", source) {

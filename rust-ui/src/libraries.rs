@@ -13,7 +13,7 @@ use embedded_lab::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     path::{Path, PathBuf},
     sync::Arc,
@@ -375,7 +375,14 @@ impl Walk {
     }
 }
 
-fn walk(dir: &Dir, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
+fn walk(
+    dir: &Dir,
+    root: &Path,
+    prefix: &str,
+    depth: usize,
+    seen: &mut BTreeSet<PathBuf>,
+    w: &mut Walk,
+) -> Result<()> {
     for item in std::fs::read_dir(dir.path())? {
         w.visited += 1;
         if w.visited > MANY_ENTRIES && !w.force {
@@ -399,13 +406,48 @@ fn walk(dir: &Dir, prefix: &str, depth: usize, w: &mut Walk) -> Result<()> {
                 return Err(format!("{path}: folders nest too deeply to read").into());
             }
             let sub = Dir::open(&dir.join(&name)).map_err(|e| format!("{path}: {e}"))?;
-            walk(&sub, &path, depth + 1, w)?;
+            if let Ok(loc) = sub.location() {
+                seen.insert(loc);
+            }
+            walk(&sub, root, &path, depth + 1, seen, w)?;
             continue;
+        }
+        if kind.is_symlink() {
+            let target = std::fs::canonicalize(dir.join(&name)).map_err(|e| format!("{path}: {e}"))?;
+            if !target.starts_with(root) {
+                return Err(format!("{path}: symlink points outside the library folder").into());
+            }
+            if target.is_dir() {
+                if depth == 0 && SKIP_DIRS.contains(&name.to_ascii_lowercase().as_str()) {
+                    continue;
+                }
+                if !seen.insert(target.clone()) {
+                    continue;
+                }
+                if depth + 1 >= DEPTH {
+                    return Err(format!("{path}: folders nest too deeply to read").into());
+                }
+                let sub = Dir::open(&target).map_err(|e| format!("{path}: {e}"))?;
+                walk(&sub, root, &path, depth + 1, seen, w)?;
+                continue;
+            }
+            if target.is_file() {
+                if !w.wanted(&path)? {
+                    continue;
+                }
+                engine::check_path(&path)?;
+                let file = open_file(&target).map_err(|e| format!("{path}: {e}"))?;
+                let mut bytes = Vec::new();
+                { file }.read_to_end(&mut bytes)?;
+                w.add(path, bytes);
+                continue;
+            }
+            return Err(format!("{path}: links and special files are not supported in libraries").into());
         }
         if !w.wanted(&path)? {
             continue;
         }
-        if kind.is_symlink() || !kind.is_file() {
+        if !kind.is_file() {
             return Err(format!("{path}: links and special files are not supported in libraries").into());
         }
         engine::check_path(&path)?;
@@ -430,7 +472,7 @@ fn looks_like_library(dir: &Dir) -> Result<bool> {
 
 /// The library folder for a chosen path: choosing a library's own `src` folder means the library.
 pub fn library_root(path: PathBuf) -> PathBuf {
-    let properties = |dir: &Path| dir.join("library.properties").symlink_metadata().is_ok_and(|m| m.is_file());
+    let properties = |dir: &Path| dir.join("library.properties").metadata().is_ok_and(|m| m.is_file());
     match path.parent() {
         Some(parent) if path.ends_with("src") && !properties(&path) && properties(parent) => parent.to_owned(),
         _ => path,
@@ -439,7 +481,7 @@ pub fn library_root(path: PathBuf) -> PathBuf {
 
 /// Read a library from a folder or `.zip` archive chosen by the user.
 pub fn read(path: &Path, force: bool) -> Result<Reading> {
-    if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
         zip::read_zip(path, force)
     } else {
         read_folder(path, force)
@@ -449,8 +491,9 @@ pub fn read(path: &Path, force: bool) -> Result<Reading> {
 /// Read a library from a local folder chosen by the user. Runs off the UI thread.
 /// Without `force`, anything unusual comes back as questions instead of a library.
 pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
-    let mut dir = Dir::open(path).map_err(|e| format!("Cannot open the folder. {e}"))?;
     let mut folder_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Library").to_owned();
+    let resolved = std::fs::canonicalize(path).map_err(|e| format!("Cannot open the folder. {e}"))?;
+    let mut dir = Dir::open(&resolved).map_err(|e| format!("Cannot open the folder. {e}"))?;
     // Unpacked archives often wrap the library in one more folder.
     if !looks_like_library(&dir)? {
         let mut children = Vec::new();
@@ -471,8 +514,10 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
         folder_name = children.remove(0);
         dir = inner;
     }
+    let root = dir.location()?;
+    let mut seen = BTreeSet::from([root.clone()]);
     let mut w = Walk::new(force);
-    walk(&dir, "", 0, &mut w)?;
+    walk(&dir, &root, "", 0, &mut seen, &mut w)?;
     if w.visited > MANY_ENTRIES && !force {
         return Ok(Reading::Confirm(vec![Finding {
             what: format!("More than {MANY_ENTRIES} files and folders"),
@@ -618,8 +663,15 @@ mod tests {
 
         fs::write(root.join("outside.h"), "secret").unwrap();
         symlink(root.join("outside.h"), lib.join("src/leak.h")).unwrap();
-        assert!(read_folder(&lib, true).unwrap_err().to_string().contains("links"), "links are never followed");
+        assert!(
+            read_folder(&lib, true).unwrap_err().to_string().contains("outside"),
+            "symlinks escaping the library are rejected"
+        );
         fs::remove_file(lib.join("src/leak.h")).unwrap();
+        // Intra-library symlinks (e.g., alias headers inside the same library) are followed safely.
+        symlink(lib.join("src/Servo.h"), lib.join("src/alias.h")).unwrap();
+        assert!(ready(&lib, true).library.files().unwrap().contains_key("src/alias.h"));
+        fs::remove_file(lib.join("src/alias.h")).unwrap();
         fs::write(lib.join("src/libservo.a"), "x").unwrap();
         assert!(read_folder(&lib, true).unwrap_err().to_string().contains("precompiled"));
         fs::remove_file(lib.join("src/libservo.a")).unwrap();
@@ -641,7 +693,7 @@ mod tests {
         fs::write(lib.join("src/a/b/c/d/e/f/g/h/i/j/deep.h"), "").unwrap();
         assert!(ready(&lib, false).library.files().unwrap().contains_key("src/a/b/c/d/e/f/g/h/i/j/deep.h"));
         symlink(&lib, root.join("linked")).unwrap();
-        assert!(read_folder(&root.join("linked"), true).is_err(), "a linked folder is not followed");
+        assert_eq!(ready(&root.join("linked"), true).library.label(), "Servo 1.2.2");
         assert!(read_folder(&root.join("missing"), true).is_err());
         fs::create_dir(root.join("empty")).unwrap();
         assert!(read_folder(&root.join("empty"), true).unwrap_err().to_string().contains("No library"));

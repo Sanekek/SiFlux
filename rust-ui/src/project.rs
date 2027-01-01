@@ -104,7 +104,10 @@ fn is_device(name: &str) -> bool {
 
 pub fn check_name(name: &str) -> Result<()> {
     if !desktop::valid_name(name) || is_device(name) {
-        return Err("Use 1–63 letters, digits, dashes, dots or underscores, starting with a letter or digit. Avoid device names.".into());
+        return Err(
+            "Use 1–128 characters without / \\ : * ? \" < > |, leading/trailing dots or spaces, or device names."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -131,7 +134,11 @@ impl Project {
         Self { name: "Untitled".into(), files, graph, libraries: vec![], board: None }
     }
     pub fn main(&self) -> String {
-        format!("{}.ino", self.name)
+        let exact = format!("{}.ino", self.name);
+        if self.files.contains_key(&exact) {
+            return exact;
+        }
+        self.files.keys().find(|k| k.eq_ignore_ascii_case(&exact)).cloned().unwrap_or(exact)
     }
     /// The board to build for, if the project says so. The one in the circuit counts, and has the settings
     /// that the user picked for it.
@@ -322,12 +329,13 @@ impl Project {
         let main = self.main();
         let tabs: BTreeMap<_, _> = self.firmware().filter(|(name, _)| **name != main).collect();
         let libraries = self.libraries.iter().map(Library::source).collect::<Result<Vec<_>>>()?;
-        let warnings = libraries
+        let mut warnings: Vec<String> = libraries
             .iter()
             .flat_map(|l| {
                 embedded_lab::library::warnings(&l.files).into_iter().map(|w| format!("libraries/{}/{w}", l.dir))
             })
             .collect();
+        warnings.extend(desktop::build_flag_warnings(board, tabs.keys().copied().map(String::as_str)));
         let bytes = serde_json::to_vec(&json!({
             "board":board, "simulate":simulate, "debug":debug.is_some(),
             "source":self.files[&main], "tabs":tabs, "libraries":libraries,
@@ -350,6 +358,12 @@ impl Project {
         self.libraries.iter().any(|l| {
             l.files().is_some_and(|files| !embedded_lab::library::warnings(&libraries::plain(files)).is_empty())
         })
+    }
+    /// Whether this project has compiler-flag headers (`build_opt.h`, `*.ino.globals.h`) for `board`.
+    pub fn has_build_flag_warnings(&self, board: Board) -> bool {
+        let main = self.main();
+        let tabs = self.firmware().filter(|(name, _)| **name != main).map(|(name, _)| name.as_str());
+        !desktop::build_flag_warnings(board, tabs).is_empty()
     }
     pub fn review(&self, reply: &str, free: bool) -> Result<(Self, Edit)> {
         self.response_with(reply, free, false, true)?.edit.ok_or_else(|| "No changes".into())

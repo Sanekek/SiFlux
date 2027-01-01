@@ -171,7 +171,7 @@ impl App {
                 _ => self.clean.files.keys().any(|name| name == path || name.starts_with(&inside)),
             };
         if item(ui, "Show in file manager", "", on_disk) {
-            match self.book.location().map(|dir| {
+            match self.project_book().location().map(|dir| {
                 let root = dir.join(&self.project.name);
                 if path.is_empty() { root } else { root.join(path) }
             }) {
@@ -261,7 +261,7 @@ impl App {
     }
 
     fn copy_paths(&mut self, ui: &Ui, names: &[&str]) {
-        match Self::file_paths(&self.book, &self.project.name, names) {
+        match Self::file_paths(self.project_book(), &self.project.name, names) {
             Ok(paths) => ui.ctx().copy_text(paths),
             Err(e) => self.notice = e.to_string(),
         }

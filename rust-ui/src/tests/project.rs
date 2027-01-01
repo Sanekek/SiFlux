@@ -4,11 +4,18 @@ use super::*;
 fn project_round_trip_and_conflict() {
     let fixture = Fixture::new();
     let book = fixture.book();
-    assert!(Book::new(&fixture.root()).is_err());
+    // Multiple handles can open the same sketchbook; locking is per sketch.
+    let second = Book::new(&fixture.root()).unwrap();
     let mut p = Project::new("RGB");
     p.rename("Lights").unwrap();
     p.files.insert("extra.h".into(), "// µ\r\n".into());
     book.save(&p, None).unwrap();
+    let _lock = book.lock_sketch("Lights").unwrap();
+    assert!(second.lock_sketch("Lights").is_err(), "same sketch cannot be locked twice");
+    let mut other = Project::new("Sketch");
+    other.rename("Motor").unwrap();
+    second.save(&other, None).unwrap();
+    let _other_lock = second.lock_sketch("Motor").unwrap();
     assert_eq!(book.open("Lights").unwrap(), p);
     assert!(book.save(&p, None).is_err());
     let mut changed = p.clone();
@@ -17,7 +24,7 @@ fn project_round_trip_and_conflict() {
     assert_eq!(book.open("Lights").unwrap(), changed);
     assert!(book.save(&p, Some(&p)).is_err());
     assert_eq!(book.open("Lights").unwrap(), changed);
-    assert_eq!(book.names().unwrap(), ["Lights"]);
+    assert_eq!(book.names().unwrap(), ["Lights", "Motor"]);
     book.recoverable(Some(&p)).unwrap();
     assert_eq!(book.draft().unwrap(), Some(p));
     book.recoverable(None).unwrap();
@@ -427,7 +434,67 @@ fn import_preserves_original_and_never_creates_missing_source() {
     assert_eq!(other.names().unwrap(), ["Untitled"]);
     assert_eq!(other.open("Untitled").unwrap(), original);
     assert_eq!(app.book.names().unwrap(), ["Copied"]);
+    // Opening via symlinked root works and shares identity with the real sketchbook.
     let link = source.0.join("linked");
     symlink(source.root(), &link).unwrap();
-    assert!(Book::existing(&link).is_err());
+    let via_link = Book::existing(&link).unwrap();
+    assert!(via_link.same(&other));
+}
+
+#[test]
+fn external_sketch_opens_in_place_and_resumes_session() {
+    let main_book = Fixture::new();
+    let external = Fixture::new();
+    let mut sketch = Project::new("Sketch");
+    sketch.rename("Blink").unwrap();
+    sketch.files.insert("Blink.ino".into(), "void setup() {}\nvoid loop() {}\n".into());
+    external.book().save(&sketch, None).unwrap();
+
+    // Auto-detect single sketch folder and .ino file.
+    let sketch_dir = external.root().join("Blink");
+    let ino_file = sketch_dir.join("Blink.ino");
+    assert!(matches!(
+        crate::project::store::detect_folder(&sketch_dir).unwrap(),
+        crate::project::store::FolderKind::Sketch { ref name, .. } if name == "Blink"
+    ));
+    assert!(matches!(
+        crate::project::store::detect_folder(&ino_file).unwrap(),
+        crate::project::store::FolderKind::Sketch { ref name, .. } if name == "Blink"
+    ));
+    assert!(matches!(
+        crate::project::store::detect_folder(&external.root()).unwrap(),
+        crate::project::store::FolderKind::Book(_)
+    ));
+
+    // Launch directly with the external sketch folder, edit, and save in place.
+    let mut app = App::new_with_launch(Book::new(&main_book.root()), Some(sketch_dir.clone())).unwrap();
+    assert!(app.saved);
+    assert_eq!(app.project.name, "Blink");
+    assert!(app.sketch_book.as_ref().is_some_and(|b| b.same(&external.book())));
+    assert!(external.book().lock_sketch("Blink").is_err(), "open external sketch is locked");
+    app.project.files.insert("Blink.ino".into(), "// edited in place\nvoid setup() {}\nvoid loop() {}\n".into());
+    app.save(None).unwrap();
+    assert_eq!(
+        external.book().open("Blink").unwrap().files["Blink.ino"],
+        "// edited in place\nvoid setup() {}\nvoid loop() {}\n"
+    );
+    assert!(main_book.book().names().unwrap().is_empty(), "main sketchbook stays untouched");
+    drop(app);
+
+    // Reopening SiFlux resumes the external sketch in place from the saved session.
+    let reopened = App::new(Book::new(&main_book.root())).unwrap();
+    assert!(reopened.saved);
+    assert_eq!(reopened.project.name, "Blink");
+    assert!(reopened.sketch_book.as_ref().is_some_and(|b| b.same(&external.book())));
+    assert_eq!(reopened.project.files["Blink.ino"], "// edited in place\nvoid setup() {}\nvoid loop() {}\n");
+}
+
+#[test]
+fn config_sketchbook_round_trip() {
+    let fixture = Fixture::new();
+    let cfg_path = fixture.0.join("cfg").join("config.json");
+    assert_eq!(crate::app::config::load_from(&cfg_path).unwrap().sketchbook, None);
+    let target = fixture.root();
+    crate::app::config::save_sketchbook_to(&cfg_path, &target).unwrap();
+    assert_eq!(crate::app::config::load_from(&cfg_path).unwrap().sketchbook, Some(target));
 }

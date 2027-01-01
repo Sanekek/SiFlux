@@ -110,7 +110,7 @@ pub(super) fn build(
         }
     });
     write_json(dir, "build.json", &result)?;
-    fs::remove_dir_all(dir.join("work"))?;
+    platform::patiently(|| fs::remove_dir_all(dir.join("work")))?;
     control.check(deadline)?;
     if let Some(firmware) = firmware {
         hand_over(control, firmware)?;

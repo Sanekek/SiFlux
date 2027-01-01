@@ -575,7 +575,10 @@ fn snapshot() -> Result<Snapshot> {
             return Err(io::Error::from_raw_os_error(err as i32).into());
         }
         let Some(port_instance_id) = read_instance_id(set.0, &info) else {
-            skipped += 1;
+            // Ignore non-USB ports (virtual COM, Bluetooth, LPT) that have no USB ancestor.
+            if resolve_usb_ancestor(info.DevInst, "").0.is_some() {
+                skipped += 1;
+            }
             continue;
         };
         let (usb_devinst, usb_instance_id) = resolve_usb_ancestor(info.DevInst, &port_instance_id);

@@ -94,7 +94,7 @@ fn keys_can_be_symbols() {
     {
         let keys = Keys::parse(text).unwrap();
         assert_eq!((keys.key, keys.to_string().as_str()), (key, text));
-        assert!(Shortcuts::read(&format!("Build = {text}")).problems.is_empty());
+        assert!(Shortcuts::read(&format!("Go back =\nBuild = {text}")).problems.is_empty());
     }
     assert_eq!(Keys::parse("ctrl+pagedown").unwrap().key, Key::PageDown);
 }

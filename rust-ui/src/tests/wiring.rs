@@ -27,13 +27,13 @@ fn canvas_pointer_wires_and_undo() {
     let empty = app.project.clone();
     tool_click(&mut app, &ctx, "Redo");
     assert_eq!(app.project, wired);
-    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
     for (pressed, modifiers, expected) in [
-        (Key::Z, Modifiers::CTRL, &empty),
+        (Key::Z, Modifiers::COMMAND, &empty),
         (Key::Z, ctrl_shift, &wired),
         (Key::Z, ctrl_shift, &wired),
-        (Key::Z, Modifiers::CTRL, &empty),
-        (Key::Y, Modifiers::CTRL, &wired),
+        (Key::Z, Modifiers::COMMAND, &empty),
+        (Key::Y, Modifiers::COMMAND, &wired),
     ] {
         frame(&mut app, &ctx, vec![key(pressed, modifiers)]);
         assert_eq!(&app.project, expected, "{pressed:?} {modifiers:?}");
@@ -129,14 +129,14 @@ fn compact_board_pin_menu_and_undo() {
     dialog_click(&mut app, &ctx, "Hide pin");
     frame(&mut app, &ctx, vec![]);
     assert!(!app.canvas.test_pins.contains_key("uno.D53"));
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(app.project, saved);
     click(&mut app, &ctx, rail);
     open(&mut app);
     frame(&mut app, &ctx, vec![Event::Text("a15".into())]);
     frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)]);
     assert_eq!(app.project.graph.as_ref().unwrap()["wires"], json!([["uno.5V", "uno.A15"]]));
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(app.project, saved);
 }
 
@@ -200,7 +200,7 @@ fn a_supply_is_a_symbol_with_a_menu_and_takes_no_wire() {
     assert!(right_click(&mut app, &ctx, at).contains("Disconnect all from GND"));
     dialog_click(&mut app, &ctx, "Disconnect all from GND");
     assert_eq!(wires(&app), json!([]));
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(wires(&app).as_array().unwrap().len(), 2);
 }
 
@@ -252,11 +252,11 @@ fn a_part_dropped_on_the_board_lands_beside_it_and_the_menu_tidies_up() {
     frame(&mut app, &ctx, vec![]);
     let y = |pin: &str| app.canvas.test_pins[pin].y;
     assert_eq!(y("R1.2"), y("LED1.A"));
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(places(&app), dropped);
     frame(&mut app, &ctx, vec![]);
     assert!(app.canvas.whole(), "all parts stay in sight");
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(places(&app), before);
 }
 

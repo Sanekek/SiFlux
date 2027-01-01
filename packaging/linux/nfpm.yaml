@@ -50,7 +50,9 @@ overrides:
       - libgl1
       - libxkbcommon0
       - libwayland-client0
-  rpm:
-    group: Development/Tools
-  archlinux:
-    packager: SiFlux contributors <https://github.com/Sanekek/SiFlux>
+
+rpm:
+  group: Development/Tools
+
+archlinux:
+  packager: SiFlux contributors <https://github.com/Sanekek/SiFlux>

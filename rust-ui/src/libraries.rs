@@ -406,7 +406,7 @@ fn walk(
                 return Err(format!("{path}: folders nest too deeply to read").into());
             }
             let sub = Dir::open(&dir.join(&name)).map_err(|e| format!("{path}: {e}"))?;
-            if let Ok(loc) = sub.location() {
+            if let Ok(loc) = std::fs::canonicalize(sub.path()) {
                 seen.insert(loc);
             }
             walk(&sub, root, &path, depth + 1, seen, w)?;
@@ -514,7 +514,7 @@ pub fn read_folder(path: &Path, force: bool) -> Result<Reading> {
         folder_name = children.remove(0);
         dir = inner;
     }
-    let root = dir.location()?;
+    let root = std::fs::canonicalize(dir.path())?;
     let mut seen = BTreeSet::from([root.clone()]);
     let mut w = Walk::new(force);
     walk(&dir, &root, "", 0, &mut seen, &mut w)?;

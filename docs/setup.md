@@ -40,7 +40,7 @@ The compiler goes to a private folder of its own, never into an Arduino IDE:
 | System | Default without `SIFLUX_TOOLS` |
 | --- | --- |
 | Linux | `${XDG_DATA_HOME:-~/.local/share}/SiFlux/Uno` |
-| Windows | `%LOCALAPPDATA%\SiFlux\Uno` |
+| Windows | `%LOCALAPPDATA%\SiFlux\Uno` (or `%USERPROFILE%\.siflux\Uno` if that path exceeds 50 characters) |
 | macOS | `~/Library/Application Support/SiFlux/Uno` |
 
 The first build for a board also compiles the Arduino core. Later builds reuse it

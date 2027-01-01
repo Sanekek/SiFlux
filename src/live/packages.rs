@@ -29,6 +29,10 @@ pub fn note(family: Family) -> &'static str {
 
 pub const NOTE: &str = "archives.json";
 
+/// Longest relative path inside the tool folder across all supported compilers.
+pub const LONGEST_PATH: usize =
+    if esp32::LONGEST_PATH > esp8266::LONGEST_PATH { esp32::LONGEST_PATH } else { esp8266::LONGEST_PATH };
+
 fn describe(pins: &str, packages: &str) -> String {
     #[derive(serde::Deserialize)]
     struct Pin {

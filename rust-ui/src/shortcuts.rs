@@ -53,7 +53,6 @@ commands! {
     "General" {
         NewSketch "New sketch" "Ctrl+N" "Cmd+N",
         NewCircuit "New circuit" "Ctrl+Alt+N" "Cmd+Alt+N",
-        NewRgb "New RGB example" "Ctrl+Shift+N" "Cmd+Shift+N",
         Open "Open" "Ctrl+O" "Cmd+O",
         Save "Save" "Ctrl+S" "Cmd+S",
         SaveAs "Save as" "Ctrl+Shift+S" "Cmd+Shift+S",
@@ -67,8 +66,8 @@ commands! {
         NextTab "Next tab" "Ctrl+Tab",
         PreviousTab "Previous tab" "Ctrl+Shift+Tab",
         CloseTab "Close tab" "Ctrl+W" "Cmd+W",
-        GoBack "Go back" "Alt+Left" "Ctrl+Left",
-        GoForward "Go forward" "Alt+Right" "Ctrl+Right",
+        GoBack "Go back" "Alt+Left" "Ctrl+-",
+        GoForward "Go forward" "Alt+Right" "Ctrl+Shift+-",
         Quit "Quit" "Ctrl+Q" "Cmd+Q",
     }
     "Run" {
@@ -84,10 +83,10 @@ commands! {
     }
     "Code" {
         Find "Find" "Ctrl+F" "Cmd+F",
-        Replace "Replace" "Ctrl+H" "Cmd+H",
+        Replace "Replace" "Ctrl+H" "Cmd+Alt+F",
         NextMatch "Next match" "F3",
         PreviousMatch "Previous match" "Shift+F3",
-        GoToLine "Go to a line" "Ctrl+G" "Cmd+G",
+        GoToLine "Go to a line" "Ctrl+G",
         NextError "Next error" "F8",
         PreviousError "Previous error" "Shift+F8",
         Definition "Go to definition" "F12",

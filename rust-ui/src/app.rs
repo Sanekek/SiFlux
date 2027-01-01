@@ -771,8 +771,6 @@ impl App {
             }
         } else if idle && cmd(Key::N, Modifiers::ALT) {
             self.new_project("Circuit")
-        } else if idle && shift(Key::N) {
-            self.new_project("RGB")
         } else if idle && plain(Key::N) {
             self.new_project("Sketch")
         } else if shift(Key::S) {
@@ -821,11 +819,18 @@ impl App {
     }
 }
 
-/// The keys for the place before or after a jump. macOS moves by words with Alt.
+/// The keys for the place before or after a jump. macOS uses Ctrl+- / Ctrl+Shift+- (VS Code)
+/// because Alt+Left/Right moves by words and Ctrl+Left/Right switches Spaces.
 fn along(ctx: &Context) -> Option<bool> {
-    let modifiers = if ctx.os().is_mac() { Modifiers::CTRL } else { Modifiers::ALT };
-    let pressed = |key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-    pressed(Key::ArrowLeft).then_some(true).or_else(|| pressed(Key::ArrowRight).then_some(false))
+    if ctx.os().is_mac() {
+        let pressed = |modifiers| ctx.input_mut(|i| i.consume_key(modifiers, Key::Minus));
+        pressed(Modifiers::CTRL | Modifiers::SHIFT)
+            .then_some(false)
+            .or_else(|| pressed(Modifiers::CTRL).then_some(true))
+    } else {
+        let pressed = |key| ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key));
+        pressed(Key::ArrowLeft).then_some(true).or_else(|| pressed(Key::ArrowRight).then_some(false))
+    }
 }
 
 /// Wayland touchpads report raw unaccelerated surface deltas that feel much

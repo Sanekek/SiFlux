@@ -111,14 +111,13 @@ impl App {
         }
         submenu(ui, "Examples", |ui| {
             submenu(ui, "Basics", |ui| {
-                let rgb = Shortcut::NewRgb.label(ui.ctx());
-                for (label, kind, key) in [
-                    ("Blink example", "Blink", String::new()),
-                    ("RGB example", "RGB", rgb),
-                    ("Analog example", "Analog", String::new()),
-                    ("Mega light divider", "Light", String::new()),
+                for (label, kind) in [
+                    ("Blink example", "Blink"),
+                    ("RGB example", "RGB"),
+                    ("Analog example", "Analog"),
+                    ("Mega light divider", "Light"),
                 ] {
-                    if item(ui, label, &key, idle) {
+                    if item(ui, label, "", idle) {
                         self.new_project(kind)
                     }
                 }

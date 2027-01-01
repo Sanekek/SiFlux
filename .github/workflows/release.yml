@@ -100,6 +100,45 @@ jobs:
             --config packaging/linux/nfpm.yaml \
             --packager archlinux \
             --target "dist/siflux-${RELEASE_VERSION}-linux-x86_64.pkg.tar.zst"
+      - name: Package Linux AppImage
+        if: matrix.target == 'linux-x86_64'
+        env:
+          APPIMAGETOOL_VERSION: 1.9.1
+        run: |
+          APPDIR="$RUNNER_TEMP/SiFlux.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p \
+            "$APPDIR/usr/bin" \
+            "$APPDIR/usr/share/applications" \
+            "$APPDIR/usr/share/metainfo" \
+            "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+            "$APPDIR/usr/share/licenses/siflux"
+          install -m 0755 target/release/siflux "$APPDIR/usr/bin/siflux"
+          install -m 0644 "$RUNNER_TEMP/siflux.png" "$APPDIR/org.siflux.SiFlux.png"
+          install -m 0644 "$RUNNER_TEMP/siflux.png" \
+            "$APPDIR/usr/share/icons/hicolor/256x256/apps/org.siflux.SiFlux.png"
+          ln -sf org.siflux.SiFlux.png "$APPDIR/.DirIcon"
+          install -m 0644 packaging/linux/org.siflux.SiFlux.desktop \
+            "$APPDIR/org.siflux.SiFlux.desktop"
+          install -m 0644 packaging/linux/org.siflux.SiFlux.desktop \
+            "$APPDIR/usr/share/applications/org.siflux.SiFlux.desktop"
+          install -m 0644 packaging/linux/org.siflux.SiFlux.metainfo.xml \
+            "$APPDIR/usr/share/metainfo/org.siflux.SiFlux.metainfo.xml"
+          install -m 0644 LICENSE "$APPDIR/usr/share/licenses/siflux/LICENSE"
+          install -m 0644 THIRD-PARTY-LICENSES.txt \
+            "$APPDIR/usr/share/licenses/siflux/THIRD-PARTY-LICENSES.txt"
+          cat <<'EOF' > "$APPDIR/AppRun"
+          #!/bin/sh
+          exec "$(dirname "$(readlink -f "$0")")/usr/bin/siflux" "$@"
+          EOF
+          chmod 0755 "$APPDIR/AppRun"
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          curl -fsSL -o "$APPIMAGETOOL" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          chmod 0755 "$APPIMAGETOOL"
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$APPIMAGETOOL" \
+            "$APPDIR" \
+            "dist/SiFlux-${RELEASE_VERSION}-x86_64.AppImage"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: siflux-${{ matrix.target }}

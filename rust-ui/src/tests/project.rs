@@ -141,7 +141,7 @@ fn a_failed_save_changes_nothing() {
 }
 
 #[test]
-fn refuses_links_oversize_and_group_write() {
+fn allows_standard_permissions_and_root_symlinks_but_refuses_escape_links() {
     let fixture = Fixture::new();
     let book = fixture.book();
     let p = Project::new("Sketch");
@@ -149,17 +149,29 @@ fn refuses_links_oversize_and_group_write() {
     let path = fixture.root().join("Untitled/Untitled.ino");
     fs::write(&path, vec![b'a'; 300_000]).unwrap();
     assert_eq!(book.open("Untitled").unwrap().files["Untitled.ino"].len(), 300_000, "large sketch files open");
-    fs::write(&path, "ok").unwrap();
-    // The engine's platform tests cover shared files on Windows.
+    fs::write(&path, &p.files["Untitled.ino"]).unwrap();
+    // Standard umask (022/002) permissions on sketchbooks and sketch files are accepted.
     #[cfg(unix)]
     {
-        let shared = std::os::unix::fs::PermissionsExt::from_mode(0o660);
-        fs::set_permissions(&path, shared).unwrap();
-        assert!(book.open("Untitled").is_err());
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, PermissionsExt::from_mode(0o664)).unwrap();
+        assert_eq!(book.open("Untitled").unwrap(), p);
+        fs::set_permissions(fixture.root(), PermissionsExt::from_mode(0o755)).unwrap();
     }
-    fs::write(&path, &p.files["Untitled.ino"]).unwrap();
-    #[cfg(unix)]
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Hardlinked sketch files are accepted.
+    let hardlink = fixture.0.join("hardlink.ino");
+    fs::hard_link(&path, &hardlink).unwrap();
+    assert_eq!(book.open("Untitled").unwrap(), p);
+    fs::remove_file(&hardlink).unwrap();
+    // A symlinked sketchbook root (e.g. ~/Arduino -> /mnt/data/Arduino) opens normally.
+    drop(book);
+    let linked_root = fixture.0.join("linked-book");
+    symlink(fixture.root(), &linked_root).unwrap();
+    let linked_book = Book::existing(&linked_root).unwrap();
+    assert_eq!(linked_book.open("Untitled").unwrap(), p);
+    drop(linked_book);
+    remove_link(&linked_root);
+    let book = fixture.book();
     // A folder of sources that leads elsewhere is never read or written.
     let sources = fixture.root().join("Untitled/src");
     symlink(&fixture.0, &sources).unwrap();

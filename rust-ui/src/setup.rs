@@ -67,6 +67,12 @@ fn resolve(var: impl Fn(&str) -> Option<PathBuf>, home: Option<PathBuf>) -> Resu
     if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("Use a full path without .. for the tool folder. Check SIFLUX_TOOLS.".into());
     }
+    if let Ok(resolved) = std::fs::canonicalize(&path)
+        && let Ok(dir) = embedded_lab::platform::Dir::open(&resolved)
+        && let Ok(location) = dir.location()
+    {
+        return Ok(location);
+    }
     Ok(path)
 }
 

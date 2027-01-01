@@ -29,7 +29,7 @@ pub(crate) const PYTHON_SHA256: &str = if cfg!(windows) {
 #[rustfmt::skip]
 const FILES: [(&str, &str); 9] = [
     ("boards.txt", "c692b92f15f076d8ce0d81c5b1caf45306897af97c37a10a279b85d6e5eeef60"),
-    ("platform.txt", "cb5802e844f5398579102703e0b339101309648a75037cf9e556cd9fe772cff"),
+    ("platform.txt", "cb5802e844f15398579102703e0b339101309648a75037cf9e556cd9fe772cff"),
     ("bootloaders/eboot/eboot.elf", "814875af83e57a794c164a799fb9f08e931e687bc0fb99989ab52ae2aa5e7e99"),
     ("tools/cp.py", "640f9d5a6e413d5b4827f5225c8ebc4ac931e39acd901bbd2d5bf19398501346"),
     ("tools/elf2bin.py", "3e0bc208e0c783eca57a29829eb9b0d30731163154215d97b6c7d79206f367b4"),

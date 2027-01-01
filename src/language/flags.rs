@@ -68,7 +68,7 @@ fn parse(output: &str, data: &Path, work: &Path) -> Result<Flags> {
                 None => args.push(arg),
             }
         }
-        Ok(for_reading(args, &work.to_string_lossy()))
+        Ok(for_reading(args, work))
     };
     let mut bundled = Vec::new();
     // A board can use the core of someone else, with its libraries.
@@ -92,7 +92,7 @@ fn parse(output: &str, data: &Path, work: &Path) -> Result<Flags> {
 }
 
 /// Without what only matters for the machine code, and with what Clang needs to read code for GCC.
-fn for_reading(args: Vec<String>, work: &str) -> Vec<String> {
+fn for_reading(args: Vec<String>, work: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -101,7 +101,7 @@ fn for_reading(args: Vec<String>, work: &str) -> Vec<String> {
             "-c" | "-w" | "-MMD" | "-g" | "{source_file}" => {}
             arg if ["-flto", "-fno-fat-lto", "-Werror"].iter().any(|start| arg.starts_with(start)) => {}
             // The folder of the empty sketch.
-            path if path.strip_prefix("-I").is_some_and(|path| path.starts_with(work)) => {}
+            path if path.strip_prefix("-I").is_some_and(|path| Path::new(path).starts_with(work)) => {}
             _ => out.push(arg),
         }
     }
@@ -116,7 +116,8 @@ const FOR_CLANG: [&str; 5] =
     ["-Wno-c++11-narrowing", "-Wno-unknown-attributes", "-Wno-section", "-nostdlibinc", "-ferror-limit=0"];
 
 /// Split a command. Its quotes only count at the start of an argument, unlike those of a file with
-/// arguments, where a backslash also takes the meaning from the next sign.
+/// arguments, where a backslash escapes quotes, backslashes, and unquoted spaces while keeping
+/// Windows path separators intact.
 fn split(text: &str, file: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = text.chars().peekable();
@@ -135,7 +136,17 @@ fn split(text: &str, file: bool) -> Vec<String> {
                     }
                 }
                 '"' | '\'' if quote.is_none() && (file || arg.is_empty()) => quote = Some(c),
-                '\\' if file => arg.extend(chars.next()),
+                '\\' if file => match chars.peek().copied() {
+                    Some(next @ ('"' | '\'' | '\\')) => {
+                        chars.next();
+                        arg.push(next);
+                    }
+                    Some(next @ (' ' | '\t')) if quote.is_none() => {
+                        chars.next();
+                        arg.push(next);
+                    }
+                    _ => arg.push('\\'),
+                },
                 c => arg.push(c),
             }
         }
@@ -154,6 +165,13 @@ mod tests {
         let expected = ["/a b/avr-g++", "-c", "-DNAME=\"x\"", "-DY=1", "{source_file}", "-o", "{object_file}"];
         assert_eq!(split(command, false), expected);
         assert_eq!(split("-DV=\\\"5\\\" \"-I/a b\"\n-DW='x y' ", true), ["-DV=\"5\"", "-I/a b", "-DW=x y"]);
+        assert_eq!(
+            split(
+                r#""-IC:\Program Files\SiFlux\include" -IC:\Users\Alice\sdk -I/a\ b "-IC:\\Users\\Bob\\sdk""#,
+                true
+            ),
+            [r"-IC:\Program Files\SiFlux\include", r"-IC:\Users\Alice\sdk", "-I/a b", r"-IC:\Users\Bob\sdk"]
+        );
         for odd in ["", " ", "\"", "'a", "\\"] {
             split(odd, true);
             split(odd, false);

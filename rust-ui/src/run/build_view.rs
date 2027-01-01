@@ -199,7 +199,7 @@ impl BuildView {
             if stale {
                 ui.colored_label(AMBER, "Previous snapshot");
             }
-            show_idle(ui, wiring, target, flash_max, ram_max);
+            show_idle(ui, target, flash_max, ram_max);
             return;
         };
         match self.tab {
@@ -273,11 +273,7 @@ pub(crate) fn progress_banner(
     cancelled
 }
 
-fn show_idle(ui: &mut Ui, wiring: bool, target: &str, flash_max: Option<u64>, ram_max: Option<u64>) {
-    if wiring {
-        ui.weak("Drag a part from the library, click two pins to wire. Run starts supported digital circuits.");
-        return;
-    }
+fn show_idle(ui: &mut Ui, target: &str, flash_max: Option<u64>, ram_max: Option<u64>) {
     ui.spacing_mut().item_spacing.y = 8.;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.;
@@ -288,6 +284,9 @@ fn show_idle(ui: &mut Ui, wiring: bool, target: &str, flash_max: Option<u64>, ra
             ui.label(RichText::new(target).color(DETAIL));
         }
     });
+    if target.is_empty() && flash_max.is_none() && ram_max.is_none() {
+        return;
+    }
     ui.add_space(2.);
     empty_memory_row(ui, "Flash", flash_max);
     empty_memory_row(ui, "RAM", ram_max);

@@ -250,8 +250,9 @@ impl App {
             eprintln!("Could not restart SiFlux. {e}");
             return;
         }
-        // It would outlive this process, which only gets another program.
+        // Release child tools and the MCP bridge endpoint before replacing or spawning the next process.
         self.language.stop();
+        self.bridge.stop();
         let e = relaunch(&mut self.book);
         self.notice = format!("Could not restart. {e}");
         eprintln!("Could not restart SiFlux. {e}");

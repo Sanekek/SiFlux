@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=SiFlux
+GenericName=Embedded IDE
+Comment=Offline native IDE and circuit simulator for Arduino, ESP32, and ESP8266
+Exec=siflux
+Icon=org.siflux.SiFlux
+Terminal=false
+Categories=Development;IDE;Electronics;
+Keywords=arduino;esp32;esp8266;avr;embedded;circuit;simulator;ide;
+StartupNotify=true
+StartupWMClass=org.siflux.SiFlux

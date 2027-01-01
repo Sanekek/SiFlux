@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -22,6 +23,14 @@ class PackageReleaseTests(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "LICENSE").write_text("GPL-3.0\n", encoding="utf-8")
         (self.repo / "THIRD-PARTY-LICENSES.txt").write_text("MIT\n", encoding="utf-8")
+        linux_dir = self.repo / "packaging" / "linux"
+        linux_dir.mkdir(parents=True)
+        (linux_dir / "org.siflux.SiFlux.desktop").write_text(
+            "[Desktop Entry]\nName=SiFlux\nExec=siflux\n", encoding="utf-8"
+        )
+        (linux_dir / "org.siflux.SiFlux.metainfo.xml").write_text(
+            "<component><id>org.siflux.SiFlux</id></component>\n", encoding="utf-8"
+        )
         self.binary = self.root / "siflux-bin"
         self.binary.write_bytes(b"\x7fELFfake-binary")
         self.out = self.root / "dist"
@@ -47,12 +56,16 @@ class PackageReleaseTests(unittest.TestCase):
                 {
                     f"{prefix}/siflux",
                     f"{prefix}/siflux.png",
+                    f"{prefix}/org.siflux.SiFlux.desktop",
+                    f"{prefix}/org.siflux.SiFlux.metainfo.xml",
                     f"{prefix}/LICENSE",
                     f"{prefix}/THIRD-PARTY-LICENSES.txt",
                     f"{prefix}/VERSION.txt",
                 },
             )
             self.assertEqual(members[f"{prefix}/siflux"].mode, 0o755)
+            self.assertEqual(members[f"{prefix}/org.siflux.SiFlux.desktop"].mode, 0o644)
+            self.assertEqual(members[f"{prefix}/org.siflux.SiFlux.metainfo.xml"].mode, 0o644)
             icon_png = tar.extractfile(f"{prefix}/siflux.png").read()
             self.assertTrue(icon_png.startswith(b"\x89PNG\r\n\x1a\n"))
             version_txt = tar.extractfile(f"{prefix}/VERSION.txt").read().decode("utf-8")
@@ -176,6 +189,23 @@ class PackageReleaseTests(unittest.TestCase):
                 commit="abc",
                 out_dir=self.out,
             )
+
+    def test_repo_linux_metadata_files_are_valid(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        desktop = (repo_root / "packaging/linux/org.siflux.SiFlux.desktop").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("[Desktop Entry]", desktop)
+        self.assertIn("Exec=siflux\n", desktop)
+        self.assertIn("Icon=org.siflux.SiFlux\n", desktop)
+        self.assertIn("StartupWMClass=org.siflux.SiFlux\n", desktop)
+
+        metainfo_path = repo_root / "packaging/linux/org.siflux.SiFlux.metainfo.xml"
+        root = ET.fromstring(metainfo_path.read_text(encoding="utf-8"))
+        self.assertEqual(root.tag, "component")
+        self.assertEqual(root.findtext("id"), "org.siflux.SiFlux")
+        self.assertEqual(root.findtext("project_license"), "GPL-3.0-or-later")
+        self.assertEqual(root.findtext("launchable"), "org.siflux.SiFlux.desktop")
 
 
 if __name__ == "__main__":

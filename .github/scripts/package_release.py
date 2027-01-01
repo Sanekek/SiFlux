@@ -17,6 +17,10 @@ import app_icon
 TARGETS = ("linux-x86_64", "windows-x86_64", "macos-arm64")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LICENSE_FILES = ("LICENSE", "THIRD-PARTY-LICENSES.txt")
+LINUX_METADATA_FILES = (
+    "packaging/linux/org.siflux.SiFlux.desktop",
+    "packaging/linux/org.siflux.SiFlux.metainfo.xml",
+)
 
 
 def validate_version(version: str) -> str:
@@ -133,10 +137,18 @@ def package_release(
     stem = f"siflux-{version}-{target}"
 
     if target == "linux-x86_64":
+        metadata_paths = []
+        for rel in LINUX_METADATA_FILES:
+            path = repo_root / rel
+            if not path.is_file():
+                raise FileNotFoundError(f"Required Linux metadata file not found: {path}")
+            metadata_paths.append(path)
         out_path = out_dir / f"{stem}.tar.gz"
         with tarfile.open(out_path, "w:gz") as tar:
             add_tar_file(tar, binary, f"{stem}/siflux", mode=0o755)
             add_tar_bytes(tar, f"{stem}/siflux.png", app_icon.linux_icon_png(), mode=0o644)
+            for path in metadata_paths:
+                add_tar_file(tar, path, f"{stem}/{path.name}", mode=0o644)
             for name in LICENSE_FILES:
                 add_tar_file(tar, repo_root / name, f"{stem}/{name}", mode=0o644)
             add_tar_bytes(

@@ -57,7 +57,7 @@ fn desktop() -> eframe::Result {
         // thread needs to answer compositor pings. Match winit's selection.
         vsync: !theme::wayland_no_vsync(),
         viewport: ViewportBuilder::default()
-            .with_app_id("siflux")
+            .with_app_id("org.siflux.SiFlux")
             .with_icon(icon::window_icon())
             .with_inner_size(app.panes.layout.window)
             .with_min_inner_size([840., 550.]),

@@ -3,7 +3,10 @@
 use crate::{
     App, Book, Dialog,
     libraries::catalog::MONTHS,
-    project::{folder, store::Listed},
+    project::{
+        folder,
+        store::{self, FolderKind, Listed},
+    },
     shell::view_switch::{code_icon, wiring_icon},
     theme::*,
 };
@@ -26,6 +29,8 @@ pub struct Picker {
     location: String,
     local: Sketches,
     other: Option<OtherFolder>,
+    /// Set when the user picks a single sketch folder directly; opened on the next frame.
+    direct: Option<(Book, String)>,
     pending: Option<folder::Request>,
     focus: bool,
 }
@@ -62,6 +67,7 @@ impl App {
             location: self.book.location().map(|p| p.display().to_string()).unwrap_or_else(|e| e.to_string()),
             local: Sketches::default(),
             other: None,
+            direct: None,
             pending: None,
             focus: true,
         };
@@ -85,14 +91,19 @@ impl Picker {
                 return;
             }
         };
-        match Book::existing(&path).and_then(|book| {
-            let sketches = Sketches::new(book.list()?);
-            Ok(OtherFolder { book, sketches, location: path.display().to_string() })
-        }) {
-            Ok(other) => {
+        match store::detect_folder(&path) {
+            Ok(FolderKind::Sketch { book, name }) => {
                 self.local.error.clear();
-                self.other = Some(other);
+                self.direct = Some((book, name));
             }
+            Ok(FolderKind::Book(book)) => match book.list() {
+                Ok(all) => {
+                    self.local.error.clear();
+                    let location = book.location().unwrap_or(path).display().to_string();
+                    self.other = Some(OtherFolder { book, sketches: Sketches::new(all), location });
+                }
+                Err(e) => self.local.error = format!("Cannot read this sketchbook. {e}"),
+            },
             Err(e) => self.local.error = format!("Cannot read this sketchbook. {e}"),
         }
     }
@@ -116,25 +127,43 @@ impl Picker {
         } else if escape {
             return false;
         }
-        let copy = self.other.is_some();
+        if let Some((book, name)) = self.direct.take() {
+            match book.open(&name) {
+                Ok(mut project) => {
+                    let _ = app.book.hydrate(&mut project);
+                    let folder = (!book.same(&app.book)).then(|| book.location().ok()).flatten();
+                    app.choose_in(project, true, folder);
+                    return false;
+                }
+                Err(e) => {
+                    self.local.error = format!("Cannot open {name}. {e}");
+                    self.focus = true;
+                }
+            }
+        }
+        let external = self.other.is_some();
         let focus = std::mem::replace(&mut self.focus, ui.is_sizing_pass());
         let (book, sketches, location) = if let Some(other) = &mut self.other {
             (&other.book, &mut other.sketches, &other.location)
         } else {
             (&app.book, &mut self.local, &self.location)
         };
-        let current = (app.saved && !copy).then_some(app.project.name.as_str());
-        let (choice, back_from_banner) = sketches.show(ui, current, focus, copy);
+        let is_current_book = if external {
+            app.sketch_book.as_ref().is_some_and(|b| b.same(book))
+        } else {
+            app.sketch_book.is_none()
+        };
+        let current = (app.saved && is_current_book).then_some(app.project.name.as_str());
+        let (choice, back_from_banner) = sketches.show(ui, current, focus, external);
         if choice.close {
             return false;
         }
-        let label = if copy { "Open copy" } else { "Open" };
-        let (switch_folder, open) = footer(ui, &sketches.error, location, label, copy, choice.name.is_some());
+        let (switch_folder, open) = footer(ui, &sketches.error, location, "Open", external, choice.name.is_some());
         if back_from_banner || switch_folder {
-            if copy {
+            if external {
                 self.other = None;
             } else {
-                match folder::choose(ui.ctx().clone(), "Choose a sketchbook folder") {
+                match folder::choose(ui.ctx().clone(), "Choose a sketch or sketchbook folder") {
                     Ok(request) => self.pending = Some(request),
                     Err(e) => self.local.error = format!("Cannot start folder chooser. {e}"),
                 }
@@ -147,8 +176,12 @@ impl Picker {
             && let Some(name) = choice.name
         {
             match book.open(&name) {
-                Ok(project) => {
-                    app.choose(project, !copy);
+                Ok(mut project) => {
+                    if external {
+                        let _ = app.book.hydrate(&mut project);
+                    }
+                    let folder = (external && !book.same(&app.book)).then(|| book.location().ok()).flatten();
+                    app.choose_in(project, true, folder);
                     return false;
                 }
                 Err(e) => {
@@ -190,18 +223,18 @@ fn waiting(ui: &mut Ui) -> bool {
     let p = ui.painter();
     let c = header.left_center();
     folder_icon(p, c + vec2(ICON_X, 0.), MUTED);
-    text(p, c + vec2(TEXT_X, 0.), Align2::LEFT_CENTER, "Open a copy", 13., INK);
+    text(p, c + vec2(TEXT_X, 0.), Align2::LEFT_CENTER, "Open folder", 13., INK);
     Frame::NONE
         .inner_margin(14)
         .show(ui, |ui| {
-            ui.label("Choose a sketchbook in the system dialog.");
+            ui.label("Choose a sketch or sketchbook folder in the system dialog.");
             ui.add_space(14.);
             dialog_footer(ui, |ui| dialog_button(ui, "Cancel", 74., false, MUTED).clicked())
         })
         .inner
 }
 
-/// Banner shown while browsing another sketchbook folder in copy mode.
+/// Banner shown while browsing another sketchbook folder.
 fn copy_banner(ui: &mut Ui) -> bool {
     let mut back = false;
     let frame = Frame::NONE
@@ -211,9 +244,7 @@ fn copy_banner(ui: &mut Ui) -> bool {
             ui.set_width(WIDTH - 28.);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Copy mode · Save puts a copy in your sketchbook")
-                        .size(11.5)
-                        .color(rgb(0xb9c7e6)),
+                    RichText::new("Other folder · Saves directly to this folder").size(11.5).color(rgb(0xb9c7e6)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     back = quiet_button(ui, "← Sketchbook", "Back to your own sketches", true).clicked();
@@ -228,7 +259,7 @@ fn copy_banner(ui: &mut Ui) -> bool {
     back
 }
 
-fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, copy: bool, enabled: bool) -> (bool, bool) {
+fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, external: bool, enabled: bool) -> (bool, bool) {
     let mut switch_folder = false;
     let mut open = false;
     let top = ui.cursor().top();
@@ -243,14 +274,13 @@ fn footer(ui: &mut Ui, error: &str, location: &str, action: &str, copy: bool, en
                 ui.add_space(8.);
             }
             let (row_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
-            let open_width = if copy { 88. } else { 62. };
-            let open_rect = Align2::RIGHT_CENTER.anchor_size(row_rect.right_center(), vec2(open_width, 24.));
+            let open_rect = Align2::RIGHT_CENTER.anchor_size(row_rect.right_center(), vec2(62., 24.));
             open = open_button(ui, open_rect, action, enabled).clicked();
 
-            let (switch_label, switch_hint) = if copy {
+            let (switch_label, switch_hint) = if external {
                 ("← Sketchbook", "Back to your own sketches")
             } else {
-                ("Other folder…", "Open a copy from another sketchbook")
+                ("Other folder…", "Open a sketch or sketchbook from another folder")
             };
             let p = ui.painter();
             let switch_text_w = p.layout_no_wrap(switch_label.into(), FontId::monospace(11.), INK).size().x;
@@ -487,7 +517,7 @@ impl Sketches {
             pos2(bar.left() + TEXT_X, bar.top() + 8.),
             pos2((action_rect.left() - 22. - count_reserve).max(bar.left() + TEXT_X + 60.), bar.bottom() - 8.),
         );
-        let hint = if copy { "Search sketches to copy…" } else { "Open sketch…" };
+        let hint = if copy { "Search sketches…" } else { "Open sketch…" };
         let edit = pane(ui, field_rect, "picker-search").add(
             TextEdit::singleline(&mut self.query)
                 .id(id)

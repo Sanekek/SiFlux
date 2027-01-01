@@ -18,8 +18,19 @@ pub use system::{
     show_in_folder, write_at,
 };
 #[cfg(target_os = "linux")]
-pub use system::{kill_group, own_group};
+pub use system::{kill_group, own_group, unshare_path};
 pub use tool::{Pipes, Reach, Tool, limits_files, limits_sockets};
+
+/// Locates an executable in `PATH`, falling back to standard system directories on Unix.
+#[cfg(unix)]
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let env_paths = std::env::var_os("PATH");
+    let from_env = env_paths.as_deref().into_iter().flat_map(std::env::split_paths);
+    let defaults = ["/usr/bin", "/bin", "/usr/local/bin"].into_iter().map(PathBuf::from);
+    from_env.chain(defaults).map(|dir| dir.join(name)).find(|p| is_exec(p))
+}
 
 /// Refuses a feature that has no Windows or macOS version yet.
 pub fn linux_only(what: &str) -> Result<(), String> {
@@ -73,6 +84,10 @@ pub fn check_python() -> Result<(), String> {
             "Builds for this board need Python 3. Open Terminal, run “xcode-select --install”, then try again."
                 .into(),
         );
+    }
+    #[cfg(unix)]
+    if find_program("python3").is_some() {
+        return Ok(());
     }
     python_in(&["/usr/bin", "/bin"])
 }

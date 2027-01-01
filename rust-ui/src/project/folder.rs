@@ -10,15 +10,15 @@ pub type Selection = Result<Option<PathBuf>, &'static str>;
 pub type MultiSelection = Result<Vec<PathBuf>, &'static str>;
 
 pub struct Request {
-    // Closing the portal's pipe also cancels the request if SiFlux exits.
+    // Dropping this cancels the active chooser process if SiFlux exits or closes the dialog.
     #[cfg(target_os = "linux")]
-    _cancel: std::process::ChildStdin,
+    _cancel: dialog::Cancel,
     pub result: Receiver<Selection>,
 }
 
 pub struct MultiRequest {
     #[cfg(target_os = "linux")]
-    _cancel: std::process::ChildStdin,
+    _cancel: dialog::Cancel,
     pub result: Receiver<MultiSelection>,
 }
 

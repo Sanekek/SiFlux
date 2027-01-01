@@ -51,28 +51,30 @@ pub fn setup(ctx: &Context) {
     // Tests use the bundled fonts, because other systems have nothing else.
     // Each pair is a regular font, if it replaces the bundled one, and the bold
     // font that goes with it. The number is the place of a font in its file.
-    let installed: &[(Option<&str>, &str, u32)] = if cfg!(test) {
-        &[]
+    let windows_bold =
+        windows_bold_font_path(std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR")).as_deref());
+    let installed: Vec<(Option<&str>, std::path::PathBuf, u32)> = if cfg!(test) {
+        Vec::new()
     } else if cfg!(target_os = "windows") {
-        &[(None, r"C:\Windows\Fonts\consolab.ttf", 0)]
+        vec![(None, windows_bold, 0)]
     } else if cfg!(target_os = "macos") {
-        &[(None, "/System/Library/Fonts/Menlo.ttc", 1)]
+        vec![(None, std::path::PathBuf::from("/System/Library/Fonts/Menlo.ttc"), 1)]
     } else {
-        &[
+        vec![
             (
                 Some("/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"),
-                "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf",
+                std::path::PathBuf::from("/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf"),
                 0,
             ),
             (
                 Some("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                std::path::PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"),
                 0,
             ),
         ]
     };
     let mut bold = None;
-    for (regular, path, index) in installed {
+    for (regular, path, index) in &installed {
         if let Some(regular) = regular {
             let Ok(bytes) = std::fs::read(regular) else { continue };
             fonts.font_data.insert("host".into(), FontData::from_owned(bytes).into());
@@ -657,4 +659,29 @@ pub fn search_field(ui: &mut Ui, id: Id, query: &mut String, hint: &str, size: V
         edit.request_focus();
     }
     edit
+}
+
+fn windows_bold_font_path(root: Option<&std::ffi::OsStr>) -> std::path::PathBuf {
+    let base = root
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    base.join("Fonts").join("consolab.ttf")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_bold_font_path_uses_system_root_and_falls_back() {
+        let custom = windows_bold_font_path(Some(std::ffi::OsStr::new(r"D:\Win")));
+        assert_eq!(custom, std::path::PathBuf::from(r"D:\Win").join("Fonts").join("consolab.ttf"));
+
+        let fallback = windows_bold_font_path(None);
+        assert_eq!(fallback, std::path::PathBuf::from(r"C:\Windows").join("Fonts").join("consolab.ttf"));
+
+        let empty = windows_bold_font_path(Some(std::ffi::OsStr::new("")));
+        assert_eq!(empty, std::path::PathBuf::from(r"C:\Windows").join("Fonts").join("consolab.ttf"));
+    }
 }

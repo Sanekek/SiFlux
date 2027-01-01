@@ -46,12 +46,15 @@ class PackageReleaseTests(unittest.TestCase):
                 set(members),
                 {
                     f"{prefix}/siflux",
+                    f"{prefix}/siflux.png",
                     f"{prefix}/LICENSE",
                     f"{prefix}/THIRD-PARTY-LICENSES.txt",
                     f"{prefix}/VERSION.txt",
                 },
             )
             self.assertEqual(members[f"{prefix}/siflux"].mode, 0o755)
+            icon_png = tar.extractfile(f"{prefix}/siflux.png").read()
+            self.assertTrue(icon_png.startswith(b"\x89PNG\r\n\x1a\n"))
             version_txt = tar.extractfile(f"{prefix}/VERSION.txt").read().decode("utf-8")
             self.assertIn("v0.1.0-alpha.1", version_txt)
             self.assertIn("abcdef123456", version_txt)
@@ -73,11 +76,14 @@ class PackageReleaseTests(unittest.TestCase):
                 set(zf.namelist()),
                 {
                     f"{prefix}/siflux.exe",
+                    f"{prefix}/SiFlux.ico",
                     f"{prefix}/LICENSE",
                     f"{prefix}/THIRD-PARTY-LICENSES.txt",
                     f"{prefix}/VERSION.txt",
                 },
             )
+            ico_bytes = zf.read(f"{prefix}/SiFlux.ico")
+            self.assertTrue(ico_bytes.startswith(b"\x00\x00\x01\x00"))
             version_txt = zf.read(f"{prefix}/VERSION.txt").decode("utf-8")
             self.assertIn("\r\n", version_txt)
 
@@ -98,6 +104,7 @@ class PackageReleaseTests(unittest.TestCase):
                 {
                     f"{prefix}/SiFlux.app/Contents/Info.plist",
                     f"{prefix}/SiFlux.app/Contents/MacOS/siflux",
+                    f"{prefix}/SiFlux.app/Contents/Resources/SiFlux.icns",
                     f"{prefix}/LICENSE",
                     f"{prefix}/THIRD-PARTY-LICENSES.txt",
                     f"{prefix}/VERSION.txt",
@@ -106,9 +113,17 @@ class PackageReleaseTests(unittest.TestCase):
             plist = plistlib.loads(zf.read(f"{prefix}/SiFlux.app/Contents/Info.plist"))
             self.assertEqual(plist["CFBundleName"], "SiFlux")
             self.assertEqual(plist["CFBundleExecutable"], "siflux")
+            self.assertEqual(plist["CFBundleIconFile"], "SiFlux")
             self.assertEqual(plist["CFBundleShortVersionString"], "0.1.0")
             self.assertEqual(plist["CFBundleVersion"], "0.1.0-alpha.1")
+            self.assertEqual(
+                plist["LSApplicationCategoryType"], "public.app-category.developer-tools"
+            )
+            self.assertIn("GPL-3.0-or-later", plist["NSHumanReadableCopyright"])
             self.assertTrue(plist["NSHighResolutionCapable"])
+
+            icns_bytes = zf.read(f"{prefix}/SiFlux.app/Contents/Resources/SiFlux.icns")
+            self.assertTrue(icns_bytes.startswith(b"icns"))
 
             bin_info = zf.getinfo(f"{prefix}/SiFlux.app/Contents/MacOS/siflux")
             mode = stat.S_IMODE(bin_info.external_attr >> 16)
@@ -132,6 +147,7 @@ class PackageReleaseTests(unittest.TestCase):
 
         notes = package_release.render_notes("v0.1.0-alpha.1", "1234567890ab", "owner/SiFlux")
         self.assertIn("https://github.com/owner/SiFlux/tree/v0.1.0-alpha.1", notes)
+        self.assertIn("ESP32 simulation still requires Linux", notes)
         self.assertIn("SmartScreen", notes)
         self.assertIn("Gatekeeper", notes)
         self.assertIn("GPL-3.0-or-later", notes)

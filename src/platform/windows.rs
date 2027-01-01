@@ -16,7 +16,8 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_ALL, GENERIC_READ, LocalFree,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION, GENERIC_ALL, GENERIC_READ,
+        LocalFree,
     },
     Globalization::{CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte},
     Security::{
@@ -104,7 +105,7 @@ pub fn open_own_file(path: &Path) -> io::Result<File> {
 /// Opens a text editor and returns at once.
 pub fn open_text(path: &Path) -> io::Result<()> {
     // Notepad does not know the long form of a path.
-    let path = path.to_str().map_or(path, |text| Path::new(text.strip_prefix(r"\\?\").unwrap_or(text)));
+    let path = strip_verbatim(path);
     std::process::Command::new("notepad.exe").arg(path).spawn().map(drop)
 }
 
@@ -112,9 +113,8 @@ pub fn open_text(path: &Path) -> io::Result<()> {
 pub fn show_in_folder(path: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     // Without a slash at the end, which would escape the quote.
-    let path = path.components().collect::<PathBuf>();
-    let path = path.to_string_lossy();
-    let path = path.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "").replace('/', r"\");
+    let path = strip_verbatim(path).components().collect::<PathBuf>();
+    let path = path.to_string_lossy().replace('/', r"\");
     // The name has quotes inside the option. Windows does not allow them in paths.
     std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn().map(drop)
 }
@@ -158,9 +158,8 @@ pub fn held_path(dir: &File) -> io::Result<PathBuf> {
     }
 }
 
-/// The held path without the `\\?\` prefix, as Explorer shows it.
-pub fn location(dir: &File) -> io::Result<PathBuf> {
-    let path = held_path(dir)?;
+/// Strips Windows' `\\?\` and `\\?\UNC\` verbatim prefixes so shell tools accept the path.
+fn strip_verbatim(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let start = match parts.next() {
         Some(Component::Prefix(p)) => match p.kind() {
@@ -173,11 +172,16 @@ pub fn location(dir: &File) -> io::Result<PathBuf> {
                 start.push(r"\");
                 start.into()
             }
-            _ => return Ok(path),
+            _ => return path.to_owned(),
         },
-        _ => return Ok(path),
+        _ => return path.to_owned(),
     };
-    Ok(parts.filter(|p| matches!(p, Component::Normal(_))).fold(start, |path, part| path.join(part)))
+    parts.filter(|p| matches!(p, Component::Normal(_))).fold(start, |path, part| path.join(part))
+}
+
+/// The held path without the `\\?\` prefix, as Explorer shows it.
+pub fn location(dir: &File) -> io::Result<PathBuf> {
+    Ok(strip_verbatim(&held_path(dir)?))
 }
 
 /// A security descriptor owned by the system allocator.
@@ -398,12 +402,13 @@ pub fn sync(_: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Virus scanners and indexers briefly hold new files, which blocks renames. Wait up to half a second.
-fn patiently(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+/// Virus scanners, indexers and closing child processes briefly hold files, which blocks
+/// renames and removals. Wait up to half a second.
+pub fn patiently(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for _ in 0..25 {
         match action() {
             Err(e)
-                if [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION]
+                if [ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION]
                     .map(|c| Some(c as i32))
                     .contains(&e.raw_os_error()) =>
             {
@@ -468,6 +473,19 @@ pub fn local_time(seconds: i64) -> Option<[i32; 5]> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+
+    #[test]
+    fn strip_verbatim_handles_disk_and_unc_paths() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\Users\Alice\sketch.ino")),
+            PathBuf::from(r"C:\Users\Alice\sketch.ino")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\nas\projects\sketch.ino")),
+            PathBuf::from(r"\\nas\projects\sketch.ino")
+        );
+        assert_eq!(strip_verbatim(Path::new(r"C:\SiFlux\sketch.ino")), PathBuf::from(r"C:\SiFlux\sketch.ino"));
+    }
 
     #[test]
     fn compilers_only_open_names_in_the_systems_letters() {

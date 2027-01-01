@@ -39,6 +39,11 @@ pub fn path() -> Option<PathBuf> {
     }
 }
 
+/// Directory for per-sketch lock files, outside any sketchbook or external sketch folder.
+pub fn locks_dir() -> Option<PathBuf> {
+    path().and_then(|p| p.parent().map(|dir| dir.join("locks")))
+}
+
 pub fn load() -> Config {
     path().and_then(|p| load_from(&p).ok()).unwrap_or_default()
 }

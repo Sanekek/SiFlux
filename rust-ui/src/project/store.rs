@@ -27,10 +27,8 @@ pub mod chats;
 pub struct Book(Dir);
 
 /// Exclusive lock on a single open sketch folder so multiple windows can share a sketchbook.
-pub struct SketchLock(
-    #[allow(dead_code, reason = "pins directory")] Dir,
-    #[allow(dead_code, reason = "held for its drop")] platform::Lock,
-);
+/// Stored outside the sketch folder so external sketches stay clean and remain movable on Windows.
+pub struct SketchLock(#[allow(dead_code, reason = "held for its drop")] fs::File);
 
 /// Whether a chosen path points directly at a single sketch or at a sketchbook folder.
 pub enum FolderKind {
@@ -452,9 +450,41 @@ impl Book {
     }
     pub fn lock_sketch(&self, name: &str) -> Result<SketchLock> {
         check_name(name)?;
-        let dir = open(&self.0.join(name))?;
-        let lock = dir.try_lock().map_err(|_| format!("{name} is already open in another window"))?;
-        Ok(SketchLock(dir, lock))
+        // Verify the sketch folder exists and is not a symlink, then release the directory handle
+        // immediately so Windows never blocks moving or renaming the sketch folder.
+        let canonical = open(&self.0.join(name))?.location()?;
+        let lock_dir = crate::app::config::locks_dir().unwrap_or_else(|| self.0.join(".siflux-locks"));
+        fs::create_dir_all(&lock_dir)?;
+        let key = {
+            #[cfg(windows)]
+            let raw = canonical.to_string_lossy().to_ascii_lowercase().into_bytes();
+            #[cfg(not(windows))]
+            let raw = canonical.as_os_str().as_encoded_bytes().to_vec();
+            let digest = ring::digest::digest(&ring::digest::SHA256, &raw);
+            digest.as_ref()[..16].iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let lock_path = lock_dir.join(format!("{key}.lock"));
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(&lock_path)
+                .map_err(|_| format!("{name} is already open in another window"))?
+        };
+        #[cfg(not(windows))]
+        let file = {
+            let file =
+                fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path)?;
+            file.try_lock().map_err(|_| format!("{name} is already open in another window"))?;
+            file
+        };
+        Ok(SketchLock(file))
     }
     fn access(path: &Path, create: bool) -> Result<Self> {
         if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {

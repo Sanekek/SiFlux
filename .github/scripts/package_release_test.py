@@ -219,6 +219,16 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertIn("dialout", postinstall)
         self.assertIn("uucp", postinstall)
 
+        install_sh = (repo_root / "packaging/linux/install.sh").read_text(encoding="utf-8")
+        self.assertTrue(install_sh.startswith("#!/bin/sh\n"))
+        self.assertIn("SHA256SUMS.txt", install_sh)
+        self.assertIn("org.siflux.SiFlux.desktop", install_sh)
+
+        pkgbuild = (repo_root / "packaging/arch/PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("pkgname=siflux-bin\n", pkgbuild)
+        self.assertIn("license=('GPL-3.0-or-later')\n", pkgbuild)
+        self.assertIn("org.siflux.SiFlux.desktop", pkgbuild)
+
     def test_linux_package_version_and_icon_cli(self) -> None:
         self.assertEqual(package_release.linux_package_version("v0.1.0"), "0.1.0")
         self.assertEqual(

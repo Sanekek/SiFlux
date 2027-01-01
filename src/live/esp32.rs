@@ -320,7 +320,7 @@ pub(super) fn build(
     } else {
         write_json(dir, "build.json", &result)?;
     }
-    fs::remove_dir_all(work)?;
+    platform::patiently(|| fs::remove_dir_all(&work))?;
     if sketch.panel.is_none() {
         control.check(deadline)?;
     }

@@ -160,7 +160,7 @@ impl Stage {
             return Err("Upload directory changed".into());
         }
         let base = dir.base();
-        fs::rename(base.join(PREP), base.join(WRITE))?;
+        platform::patiently(|| fs::rename(base.join(PREP), base.join(WRITE)))?;
         Ok(())
     }
 }
@@ -224,11 +224,11 @@ fn finish(dir: HeldDir, path: &Path, marker: &str, expected_stamp: &str) -> Resu
     {
         return Err("Upload directory changed".into());
     }
-    fs::remove_file(base.join(marker))?;
+    platform::patiently(|| fs::remove_file(base.join(marker)))?;
     // Windows refuses to remove a directory while any non-delete-shared handle to it stays open.
     drop(fresh);
     drop(dir);
-    fs::remove_dir(path)?;
+    platform::patiently(|| fs::remove_dir(path))?;
     Ok(())
 }
 
@@ -337,29 +337,12 @@ fn clean(dir: &HeldDir) -> Result<(&'static str, String)> {
             return Err("Unpacked tool changed".into());
         }
         drop(tree);
-        remove_patiently(|| fs::remove_dir_all(&path))?;
+        platform::patiently(|| fs::remove_dir_all(&path))?;
     }
     for file in files {
-        remove_patiently(|| fs::remove_file(&file))?;
+        platform::patiently(|| fs::remove_file(&file))?;
     }
     Ok((marker, stamp))
-}
-
-/// On Windows, a terminated PyInstaller child or antivirus scanner can briefly hold `_MEI...` DLLs
-/// after `TerminateJobObject` returns. Retry transient access/sharing errors before giving up.
-fn remove_patiently(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        for _ in 0..25 {
-            match step() {
-                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 145)) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
-    }
-    step()
 }
 
 /// PyInstaller unpacks esptool 5 below `_MEI...` (6 chars on Unix, PID+counter digits on Windows).

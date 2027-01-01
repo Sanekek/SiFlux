@@ -444,7 +444,7 @@ fn compile(
         match run_compiler(control, root, dir, source, tabs, libraries, board, properties, deadline) {
             Err(_) if properties.len() == 1 && failed_with(control, &["compile time integer constant"]) => {
                 properties = &debug::BUILD_PROPERTIES;
-                fs::remove_dir_all(&work)?;
+                platform::patiently(|| fs::remove_dir_all(&work))?;
                 if let Some(log) = &control.diagnostics {
                     log.lock().map_err(|_| "The build log is unavailable")?.clear();
                 }
@@ -595,13 +595,13 @@ impl Tools {
             share_build(control, &result);
         }
         if let Some(plan) = &sketch.panel {
-            fs::remove_dir_all(dir.join("work"))?;
+            platform::patiently(|| fs::remove_dir_all(dir.join("work")))?;
             self.interact(control, sketch, plan, dir, &build, &mut result)?;
             fs::remove_file(dir.join("incomplete"))?;
             return Ok(result);
         }
         write_json(dir, "build.json", &result)?;
-        fs::remove_dir_all(dir.join("work"))?;
+        platform::patiently(|| fs::remove_dir_all(dir.join("work")))?;
         if result["firmware"].is_object() {
             let firmware = crate::desktop::ports::upload::Firmware::avr(build.board, build.hex, build.flash);
             hand_over(control, firmware)?;

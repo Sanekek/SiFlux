@@ -258,6 +258,10 @@ pub fn local_time(seconds: i64) -> Option<[i32; 5]> {
     Some([t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min])
 }
 
+pub fn patiently(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    action()
+}
+
 pub fn understood_by_tools(_: &Path) -> bool {
     true
 }

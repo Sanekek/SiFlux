@@ -190,7 +190,7 @@ pub(super) fn build(
     }
     result["firmware"] = prepare_firmware(board, &image)?;
     write_json(dir, "build.json", &result)?;
-    fs::remove_dir_all(work)?;
+    platform::patiently(|| fs::remove_dir_all(&work))?;
     control.check(deadline)?;
     hand_over(control, Firmware::esp8266(board, image))?;
     fs::remove_file(dir.join("incomplete"))?;

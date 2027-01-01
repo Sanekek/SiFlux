@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use system::{
-    create_dir, create_file, local_time, make_program, open_file, open_own_file, open_text, read_at,
+    create_dir, create_file, local_time, make_program, open_file, open_own_file, open_text, patiently, read_at,
     show_in_folder, write_at,
 };
 #[cfg(target_os = "linux")]

@@ -34,7 +34,11 @@ fn main() -> std::process::ExitCode {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
         return assistant::mcp::main();
     }
-    match desktop() {
+    let launch = std::env::args_os().nth(1).filter(|arg| !arg.to_string_lossy().starts_with('-')).map(|arg| {
+        let p = std::path::PathBuf::from(arg);
+        if p.is_absolute() { p } else { std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p) }
+    });
+    match desktop(launch) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("SiFlux failed: {e}");
@@ -50,8 +54,16 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn desktop() -> eframe::Result {
-    let mut app = App::new(Book::from_env()).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
+fn desktop(launch: Option<std::path::PathBuf>) -> eframe::Result {
+    let (book, sketch_launch) = match launch {
+        Some(path) => match project::store::detect_folder(&path) {
+            Ok(project::store::FolderKind::Book(book)) => (Ok(book), None),
+            Ok(project::store::FolderKind::Sketch { .. }) | Err(_) => (Book::from_env(), Some(path)),
+        },
+        None => (Book::from_env(), None),
+    };
+    let mut app =
+        App::new_with_launch(book, sketch_launch).map_err(|e| eframe::Error::AppCreation(e.to_string().into()))?;
     let opts = eframe::NativeOptions {
         // Hidden workspaces can withhold frame callbacks while the UI
         // thread needs to answer compositor pings. Match winit's selection.

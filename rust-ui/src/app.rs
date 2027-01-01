@@ -1,5 +1,6 @@
 //! The application state and its update loop.
 pub mod code;
+pub mod config;
 pub mod dialogs;
 pub mod language;
 pub mod pinch;
@@ -49,7 +50,7 @@ pub fn launch_path() -> Option<std::path::PathBuf> {
 }
 
 /// Replaces this process. Returns only if that fails.
-fn relaunch(book: &mut Book) -> std::io::Error {
+fn relaunch(sketch_lock: &mut Option<store::SketchLock>) -> std::io::Error {
     let Some(path) = launch_path() else {
         return std::io::Error::new(std::io::ErrorKind::NotFound, "Cannot locate the SiFlux executable");
     };
@@ -57,19 +58,16 @@ fn relaunch(book: &mut Book) -> std::io::Error {
     next.args(std::env::args_os().skip(1));
     #[cfg(unix)]
     {
-        let _ = book;
+        let _ = sketch_lock;
         std::os::unix::process::CommandExt::exec(&mut next)
     }
     #[cfg(windows)]
     {
-        // Windows starts a second process, which needs the sketchbook.
-        book.unlock();
+        // Windows starts a second process, which may reopen the same sketch.
+        *sketch_lock = None;
         match next.spawn() {
             Ok(_) => std::process::exit(0),
-            Err(e) => {
-                let _ = book.lock();
-                e
-            }
+            Err(e) => e,
         }
     }
 }
@@ -84,6 +82,10 @@ pub struct App {
     pub agent: Agent,
     pub chats: chats::Pane,
     pub book: Book,
+    /// External sketchbook folder when the open project lives outside [`Self::book`].
+    pub sketch_book: Option<Book>,
+    /// Per-sketch lock held while a saved project is open.
+    pub(crate) sketch_lock: Option<store::SketchLock>,
     pub project: Project,
     // Saved projects use the clean copy for both conflict checks and dirty state.
     pub saved: bool,
@@ -145,7 +147,11 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(test)]
     pub fn new(book: Result<Book>) -> Result<Self> {
+        Self::new_with_launch(book, None)
+    }
+    pub fn new_with_launch(book: Result<Book>, launch: Option<std::path::PathBuf>) -> Result<Self> {
         let book = book?;
         let project = Project { board: Some(Board::default()), ..Project::new("Sketch") };
         let mut app = Self {
@@ -153,6 +159,8 @@ impl App {
             agent: Default::default(),
             chats: Default::default(),
             book,
+            sketch_book: None,
+            sketch_lock: None,
             active: project.main(),
             saved: false,
             own: true,
@@ -214,6 +222,22 @@ impl App {
             app.project.files.remove("AGENTS.md");
             app.clean = app.project.clone();
         }
+        if let Some(target) = launch {
+            match store::detect_folder(&target) {
+                Ok(store::FolderKind::Sketch { book: ext, name }) => match ext.open(&name) {
+                    Ok(mut project) => {
+                        let _ = app.book.hydrate(&mut project);
+                        if let Err(e) = app.replace_in(project, true, Some(ext)) {
+                            app.notice = format!("Could not open {name}. {e}");
+                        }
+                    }
+                    Err(e) => app.notice = format!("Could not open {name}. {e}"),
+                },
+                Ok(store::FolderKind::Book(_)) => {}
+                Err(e) => app.notice = format!("Could not open {}: {e}", target.display()),
+            }
+            return Ok(app);
+        }
         let (draft, lost) = match app.book.draft() {
             Ok(draft) => (draft, None),
             Err(e) => {
@@ -253,7 +277,10 @@ impl App {
         // Release child tools and the MCP bridge endpoint before replacing or spawning the next process.
         self.language.stop();
         self.bridge.stop();
-        let e = relaunch(&mut self.book);
+        let e = relaunch(&mut self.sketch_lock);
+        if self.saved && self.sketch_lock.is_none() {
+            self.sketch_lock = self.project_book().lock_sketch(&self.project.name).ok();
+        }
         self.notice = format!("Could not restart. {e}");
         eprintln!("Could not restart SiFlux. {e}");
     }
@@ -403,7 +430,49 @@ impl App {
             self.panes.section = crate::shell::FILES;
         }
     }
+    /// The sketchbook that owns the open project (external folder if opened in place, else default sketchbook).
+    pub fn project_book(&self) -> &Book {
+        self.sketch_book.as_ref().unwrap_or(&self.book)
+    }
+    pub(crate) fn same_folder(&self, folder: Option<&std::path::Path>) -> bool {
+        match (folder, &self.sketch_book) {
+            (None, None) => true,
+            (Some(path), Some(ext)) => Book::existing(path).is_ok_and(|other| other.same(ext)),
+            (Some(path), None) => Book::existing(path).is_ok_and(|other| other.same(&self.book)),
+            (None, Some(_)) => false,
+        }
+    }
+    #[cfg(test)]
     pub fn replace(&mut self, p: Project, saved: bool) -> Result<()> {
+        self.replace_in(p, saved, None)
+    }
+    pub fn replace_in(&mut self, p: Project, saved: bool, external_book: Option<Book>) -> Result<()> {
+        let external_book = external_book.filter(|b| !b.same(&self.book));
+        let same_target = self.saved
+            && saved
+            && self.project.name == p.name
+            && match (&external_book, &self.sketch_book) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.same(b),
+                _ => false,
+            };
+        let new_lock = if !saved {
+            None
+        } else if same_target && self.sketch_lock.is_some() {
+            self.sketch_lock.take()
+        } else {
+            let target = external_book.as_ref().unwrap_or(&self.book);
+            match target.lock_sketch(&p.name) {
+                Ok(lock) => Some(lock),
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
         self.editor.reset();
         self.canvas.forget_marks();
         self.trail = Default::default();
@@ -417,12 +486,14 @@ impl App {
         self.last_wiring = None;
         self.debugger.clear();
         (self.saved, self.own) = (saved, false);
+        self.sketch_book = if saved { external_book } else { None };
+        self.sketch_lock = new_lock;
         self.clean = self.project.clone();
         if saved {
             self.clean.board = board;
         }
         self.assumed_board = self.project.board;
-        self.disk = saved.then(|| self.book.stamp(&self.project.name).ok()).flatten();
+        self.disk = saved.then(|| self.project_book().stamp(&self.project.name).ok()).flatten();
         self.vouch();
         self.reset_monitor(self.wiring);
         self.panes.reset_draft();
@@ -472,17 +543,31 @@ impl App {
             project.files.remove("AGENTS.md");
         }
         let blank = matches!(kind, "Sketch" | "Circuit");
-        self.ask_switch(Switch { project, saved: false, own: true, blank });
+        self.ask_switch(Switch { project, saved: false, folder: None, own: true, blank });
     }
+    #[cfg(test)]
     pub fn choose(&mut self, p: Project, saved: bool) {
-        self.ask_switch(Switch { project: p, saved, own: false, blank: false });
+        self.choose_in(p, saved, None);
+    }
+    pub fn choose_in(&mut self, p: Project, saved: bool, folder: Option<std::path::PathBuf>) {
+        self.ask_switch(Switch { project: p, saved, folder, own: false, blank: false });
     }
     fn ask_switch(&mut self, to: Switch) {
         if self.dirty() { self.dialog = Some(Dialog::Replace(to, None)) } else { self.switch(to) }
     }
     /// Opens a project. A new, blank one also clears the chats of unsaved projects.
     fn switch(&mut self, to: Switch) {
-        if let Err(e) = self.replace(to.project, to.saved) {
+        let external = match to.folder {
+            Some(ref path) => match Book::existing(path) {
+                Ok(book) => Some(book),
+                Err(e) => {
+                    self.notice = e.to_string();
+                    return;
+                }
+            },
+            None => None,
+        };
+        if let Err(e) = self.replace_in(to.project, to.saved, external) {
             self.notice = e.to_string();
             return;
         }
@@ -500,9 +585,9 @@ impl App {
         if let Some(name) = as_new {
             let mut copy = self.project.clone();
             copy.rename(name.trim_end_matches(".ino"))?;
-            self.book.save(&copy, None)?;
+            self.project_book().save_with_store(&copy, None, &self.book)?;
             if self.saved
-                && let Ok(left) = self.book.left_alone(&self.clean)
+                && let Ok(left) = self.project_book().left_alone(&self.clean)
                 && !left.is_empty()
             {
                 notice = format!("Saved. Not copied from {}: {}", self.clean.name, session::list(&left));
@@ -515,15 +600,19 @@ impl App {
             self.editor.rename(&old, &new);
             self.panes.clear_selection();
             self.project = copy;
+            self.sketch_lock = self.project_book().lock_sketch(&self.project.name).ok();
         } else {
             if self.follow_disk()?.is_some() {
                 return Err(store::CHANGED.into());
             }
-            self.book.save(&self.project, self.saved.then_some(&self.clean))?;
+            self.project_book().save_with_store(&self.project, self.saved.then_some(&self.clean), &self.book)?;
+            if self.sketch_lock.is_none() {
+                self.sketch_lock = self.project_book().lock_sketch(&self.project.name).ok();
+            }
         }
         self.clean.clone_from(&self.project);
         self.saved = true;
-        self.disk = self.book.stamp(&self.project.name).ok();
+        self.disk = self.project_book().stamp(&self.project.name).ok();
         self.draft_due = None;
         self.notice = notice;
         self.keep_trust();

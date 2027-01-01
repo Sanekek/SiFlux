@@ -7,13 +7,16 @@ use crate::{
     project::{Project, store},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
 /// The project that was open last, and where the user was in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Session {
     project: String,
+    /// External sketchbook folder when the project lives outside the default sketchbook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
     /// Mark of the saved files. A draft only continues a project that is still the same.
     saved: String,
     /// Open files with the start and the end of what is selected.
@@ -190,11 +193,14 @@ impl App {
             return Ok(None);
         }
         let read = |e| format!("{} cannot be read any more. Save a copy. {e}", self.project.name);
-        let stamp = self.book.stamp(&self.project.name).map_err(read)?;
+        let stamp = self.project_book().stamp(&self.project.name).map_err(read)?;
         if self.disk == Some(stamp) {
             return Ok(None);
         }
-        let disk = self.book.open(&self.project.name).map_err(read)?;
+        let mut disk = self.project_book().open(&self.project.name).map_err(read)?;
+        if self.sketch_book.is_some() {
+            let _ = self.book.hydrate(&mut disk);
+        }
         let (next, names) = self.merged(&disk, false);
         if !names.is_empty() {
             return Ok(Some(Clash { disk, names, save: None, stamp }));
@@ -266,6 +272,7 @@ impl App {
         });
         self.book.save_session(Some(&Session {
             project: self.project.name.clone(),
+            folder: self.sketch_book.as_ref().and_then(|book| book.location().ok()),
             saved: store::mark(&self.clean)?,
             tabs: tabs.collect(),
             active: self.active.clone(),
@@ -275,22 +282,37 @@ impl App {
     }
     /// Open the last project again, with what the user had not saved.
     pub(super) fn resume(&mut self, session: Option<Session>, draft: Option<Project>) -> Result<()> {
+        let open_from = |folder: Option<&PathBuf>, name: &str| -> Result<(Option<store::Book>, Project)> {
+            match folder {
+                Some(path) => {
+                    let ext = store::Book::existing(path)?;
+                    let mut project = ext.open(name)?;
+                    let _ = self.book.hydrate(&mut project);
+                    Ok((Some(ext), project))
+                }
+                None => Ok((None, self.book.open(name)?)),
+            }
+        };
         let Some(draft) = draft else {
             let Some(session) = session else { return Ok(()) };
-            let project = self.book.open(&session.project);
-            let project = project.map_err(|e| format!("Could not open {} again. {e}", session.project))?;
-            self.replace(project, true)?;
+            let (ext, project) = open_from(session.folder.as_ref(), &session.project)
+                .map_err(|e| format!("Could not open {} again. {e}", session.project))?;
+            self.replace_in(project, true, ext)?;
             self.go_back(session);
             return self.save_session();
         };
         let session = session.filter(|session| session.project == draft.name);
         let saved = session.and_then(|session| {
-            let disk = self.book.open(&session.project).ok()?;
-            (store::mark(&disk).ok()? == session.saved).then_some((session, disk))
+            let (ext, disk) = open_from(session.folder.as_ref(), &session.project).ok()?;
+            (store::mark(&disk).ok()? == session.saved).then_some((session, ext, disk))
         });
         let chats = match saved {
-            Some((session, disk)) => {
-                self.disk = self.book.stamp(&draft.name).ok();
+            Some((session, ext, disk)) => {
+                let target = ext.as_ref().unwrap_or(&self.book);
+                let lock = target.lock_sketch(&draft.name).ok();
+                self.disk = target.stamp(&draft.name).ok();
+                self.sketch_book = ext.filter(|b| !b.same(&self.book));
+                self.sketch_lock = lock;
                 self.install(draft)?;
                 self.clean = disk;
                 self.saved = true;

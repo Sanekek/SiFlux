@@ -126,8 +126,9 @@ fn picker_empty_filter_cancel_and_read_failure_preserve_edits() {
 
 #[test]
 fn picker_switches_books_and_opens_only_an_unsaved_copy() {
-    let (_fixture, mut app, ctx) = desktop();
+    // Declare `other` before `app` so `app.sketch_book` drops before `other`'s temp dir is removed on Windows.
     let other = Fixture::new();
+    let (_fixture, mut app, ctx) = desktop();
     save_sketch(&other.book(), "Imported");
     save_sketch(&app.book, "Local");
     app.open_menu();
@@ -145,20 +146,31 @@ fn picker_switches_books_and_opens_only_an_unsaved_copy() {
         select(&mut app, Ok(Some(other.root())));
         let found = dialog_labels(&mut app, &ctx);
         assert!(found.contains("Imported"), "{found}");
-        assert!(Book::existing(&other.root()).is_err());
+        // Browsing another sketchbook does not lock it.
+        assert!(Book::existing(&other.root()).is_ok());
         if back {
             dialog_click(&mut app, &ctx, "← Sketchbook");
             let local = dialog_labels(&mut app, &ctx);
             assert!(local.contains("1 of 1"), "{local}");
-            assert!(Book::existing(&other.root()).is_ok());
         }
     }
     dialog_click(&mut app, &ctx, "Imported");
     dialog_click(&mut app, &ctx, "Imported");
-    assert!(app.dialog.is_none() && !app.saved);
+    assert!(app.dialog.is_none() && app.saved);
     assert_eq!(app.project.name, "Imported");
+    assert!(app.sketch_book.as_ref().is_some_and(|b| b.same(&other.book())));
     assert_eq!(app.book.names().unwrap(), ["Local"]);
     assert!(other.book().open("Imported").unwrap().same_work(&app.project));
+
+    // Picking a single sketch folder directly opens it in place without an extra list step.
+    save_sketch(&other.book(), "Direct");
+    app.open_menu();
+    dialog_labels(&mut app, &ctx);
+    select(&mut app, Ok(Some(other.root().join("Direct"))));
+    dialog_labels(&mut app, &ctx);
+    assert!(app.dialog.is_none() && app.saved);
+    assert_eq!(app.project.name, "Direct");
+    assert!(app.sketch_book.as_ref().is_some_and(|b| b.same(&other.book())));
 }
 
 #[test]

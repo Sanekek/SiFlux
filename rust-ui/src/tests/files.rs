@@ -11,8 +11,9 @@ fn circuit_context_menus_edit_only_the_clicked_target() {
     frame(&mut app, &ctx, vec![]);
     let original = app.project.graph.clone().unwrap();
     let pin = app.canvas.test_pins["uno.GND"];
+    let cut = crate::shortcuts::mac_or("Ctrl+X", "Cmd+X");
     let menu = right_click(&mut app, &ctx, pin);
-    assert!(menu.contains("Disconnect all from GND") && !menu.contains("Ctrl+X"), "{menu}");
+    assert!(menu.contains("Disconnect all from GND") && !menu.contains(cut), "{menu}");
     assert_eq!(app.project.graph.as_ref(), Some(&original));
     frame(&mut app, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert_eq!(app.project.graph.as_ref(), Some(&original));
@@ -22,7 +23,7 @@ fn circuit_context_menus_edit_only_the_clicked_target() {
     expected["wires"].as_array_mut().unwrap().retain(|w| w[0] != "uno.GND" && w[1] != "uno.GND");
     assert_ne!(original, expected);
     assert_eq!(app.project.graph.as_ref(), Some(&expected));
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(app.project.graph.as_ref(), Some(&original));
 
     let part = app.canvas.test_pins["pull.1"].lerp(app.canvas.test_pins["pull.2"], 0.5);
@@ -53,7 +54,7 @@ fn the_menu_of_an_empty_place_is_about_the_whole_circuit() {
     for label in ["Add part…", "Paste", "Undo", "Redo", "Select all", "Tidy up circuit", "Show whole circuit"] {
         assert!(menu.lines().any(|s| s == label), "missing {label} in {menu}");
     }
-    assert!(!menu.contains("Ctrl+X") && !menu.contains("Rotate"), "{menu}");
+    assert!(!menu.contains(crate::shortcuts::mac_or("Ctrl+X", "Cmd+X")) && !menu.contains("Rotate"), "{menu}");
     dialog_click(&mut app, &ctx, "Select all");
     // The menu of a selected part is about all of them.
     right_click(&mut app, &ctx, part);
@@ -198,14 +199,14 @@ fn files_ctrl_toggles_and_shift_extends_in_tree_order_without_switching_views() 
     app.panes.files();
     frame(&mut app, &ctx, vec![]);
     click(&mut app, &ctx, pos2(90., 122.));
-    select_file(&mut app, &ctx, 200., Modifiers::CTRL);
+    select_file(&mut app, &ctx, 200., Modifiers::COMMAND);
     assert!(!app.wiring);
     assert_eq!(copied_names(&mut app, &ctx, 122.), "Untitled.ino\ncircuit.json");
     select_file(&mut app, &ctx, 148., Modifiers::SHIFT);
     assert_eq!(copied_names(&mut app, &ctx, 174.), "AGENTS.md\nextra.h\ncircuit.json");
-    select_file(&mut app, &ctx, 174., Modifiers::CTRL);
+    select_file(&mut app, &ctx, 174., Modifiers::COMMAND);
     assert_eq!(copied_names(&mut app, &ctx, 148.), "AGENTS.md\ncircuit.json");
-    select_file(&mut app, &ctx, 122., Modifiers::CTRL | Modifiers::SHIFT);
+    select_file(&mut app, &ctx, 122., Modifiers::COMMAND | Modifiers::SHIFT);
     assert_eq!(copied_names(&mut app, &ctx, 122.), "Untitled.ino\nAGENTS.md\nextra.h\ncircuit.json");
     assert_eq!(app.active, "Untitled.ino");
     click(&mut app, &ctx, pos2(90., 200.));
@@ -446,7 +447,7 @@ fn keys_act_on_the_file_that_was_clicked() {
     press(&mut app, key(Key::Delete, Modifiers::NONE));
     assert_eq!(app.notice, "Untitled.ino must stay as it is.");
     click(&mut app, &ctx, a);
-    select_file(&mut app, &ctx, 226., Modifiers::CTRL);
+    select_file(&mut app, &ctx, 226., Modifiers::COMMAND);
     let files = app.project.files.clone();
     press(&mut app, key(Key::Delete, Modifiers::NONE));
     assert_eq!((app.notice.as_str(), app.project.files == files), ("Select one file for this.", true));
@@ -523,7 +524,7 @@ fn the_row_with_a_menu_is_the_brightest() {
         assert_eq!(fill(&mut app, 192.), open);
     }
     // A menu for several files leaves all of them bright.
-    select_file(&mut app, &ctx, 218., Modifiers::CTRL);
+    select_file(&mut app, &ctx, 218., Modifiers::COMMAND);
     file_menu(&mut app, &ctx, 218.);
     assert_eq!((fill(&mut app, 218.), fill(&mut app, 192.)), (bright, open));
 }
@@ -605,8 +606,9 @@ fn the_menu_of_a_tab_closes_the_right_ones() {
         frame(app, &ctx, vec![]);
         menu
     };
+    let close = crate::shortcuts::mac_or("Ctrl+W", "Cmd+W");
     let menu = choose(&mut app, "src/lock/b.h", "Close");
-    assert!(!menu.contains("Ctrl+W"), "the keys close the open tab: {menu}");
+    assert!(!menu.contains(close), "the keys close the open tab: {menu}");
     assert_eq!((app.panes.tabs.len(), app.active.as_str()), (3, "Untitled.ino"));
     app.active = "src/c.h".into();
     choose(&mut app, "src/lock/a.h", "Close to the right");
@@ -622,7 +624,7 @@ fn the_menu_of_a_tab_closes_the_right_ones() {
     right_click(&mut app, &ctx, tab_at(&ctx, "Untitled.ino"));
     assert_eq!(clipboard_click(&mut app, &ctx, "Copy relative path"), "Untitled.ino");
     let menu = choose(&mut app, "Untitled.ino", "Close");
-    assert!(menu.contains("Ctrl+W") && app.active.is_empty(), "{menu}");
+    assert!(menu.contains(close) && app.active.is_empty(), "{menu}");
     assert_eq!(app.project.files.len(), 5, "the files stay in the project");
 }
 

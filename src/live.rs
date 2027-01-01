@@ -162,13 +162,11 @@ fn private_root() -> Result<PathBuf> {
 
 fn validate_root(root: PathBuf) -> Result<PathBuf> {
     if !root.is_absolute() || root.components().any(|p| p == std::path::Component::ParentDir) {
-        return Err("expected an absolute private tool directory".into());
+        return Err("expected an absolute tool directory without traversal".into());
     }
-    check_unlinked(&root)?;
-    if !Dir::open(&root)?.is_private()? {
-        return Err("use an absolute private, owned tool directory without links".into());
-    }
-    Ok(root)
+    let resolved = fs::canonicalize(&root)?;
+    let _dir = Dir::open(&resolved)?;
+    Ok(resolved)
 }
 
 /// Where Arduino CLI finds the core and the compiler for a board.

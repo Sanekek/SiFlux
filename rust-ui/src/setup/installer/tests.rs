@@ -298,7 +298,7 @@ fn a_broken_compiler_blocks_the_other_parts() {
 }
 
 #[test]
-fn setup_waits_for_no_one_and_follows_no_links() {
+fn setup_waits_for_no_one_and_allows_linked_parents() {
     let base = Fixture::new();
     let root = base.path().join("Uno");
     let parent = Dir::open(base.path()).unwrap();
@@ -308,13 +308,17 @@ fn setup_waits_for_no_one_and_follows_no_links() {
     drop((lock, parent));
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
         std::os::unix::fs::symlink(base.path().join("missing"), &root).unwrap();
         assert!(setup(&root, &supply(), &Shared::default()).unwrap_err().to_string().contains("already exists"));
         fs::remove_file(&root).unwrap();
+        let target_parent = base.path().join("real");
+        fs::create_dir(&target_parent).unwrap();
+        fs::set_permissions(&target_parent, PermissionsExt::from_mode(0o755)).unwrap();
         let link = base.path().join("link");
-        std::os::unix::fs::symlink(base.path(), &link).unwrap();
-        assert!(setup(&link.join("Uno"), &supply(), &Shared::default()).is_err());
-        assert_eq!(names(base.path()), ["link"]);
+        std::os::unix::fs::symlink(&target_parent, &link).unwrap();
+        setup(&link.join("Uno"), &supply(), &Shared::default()).unwrap();
+        inspect(&target_parent.join("Uno")).unwrap();
     }
 }
 

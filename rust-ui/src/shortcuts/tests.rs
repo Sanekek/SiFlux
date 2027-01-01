@@ -111,7 +111,7 @@ fn a_mistake_keeps_the_standard_keys_and_says_what_to_do() {
         ("Save = Shift+J", "Line 1: Shift+J is for typing. Add "),
         ("Save = Alt+Enter", "Line 1: Alt+Enter always does the same. Choose other keys."),
         ("Rotate a part = F", "Line 1: F is for the plotter. Choose another key."),
-        ("Rotate a part = Tab", "Line 1: Tab always does the same. Choose another key."),
+        ("Rotate a part = Tab", "Line 1: Tab always does the same. Choose other keys."),
         ("Save = Ctrl+K\nsave = Ctrl+J", "Line 2: “save” is there twice. Remove one."),
     ] {
         let read = Shortcuts::read(line);

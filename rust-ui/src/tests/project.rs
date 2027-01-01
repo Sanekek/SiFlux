@@ -498,3 +498,34 @@ fn config_sketchbook_round_trip() {
     crate::app::config::save_sketchbook_to(&cfg_path, &target).unwrap();
     assert_eq!(crate::app::config::load_from(&cfg_path).unwrap().sketchbook, Some(target));
 }
+
+#[test]
+fn relaxed_sketch_names_and_case_insensitive_ino_open_and_save() {
+    let fixture = Fixture::new();
+    let book = fixture.book();
+    for (folder, ino) in
+        [("My Blink", "My Blink.ino"), ("_01_test", "_01_test.ino"), ("my_sketch", "My_Sketch.ino")]
+    {
+        let dir = fixture.root().join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(ino), "void setup() {}\nvoid loop() {}\n").unwrap();
+        let mut opened = book.open(folder).unwrap();
+        assert_eq!(opened.main(), ino);
+        let base = opened.clone();
+        opened.files.insert(ino.into(), "// updated\nvoid setup() {}\nvoid loop() {}\n".into());
+        book.save(&opened, Some(&base)).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(ino)).unwrap(), "// updated\nvoid setup() {}\nvoid loop() {}\n");
+    }
+}
+
+#[test]
+fn build_opt_header_warns_instead_of_refusing_build() {
+    let mut project = Project::new("Sketch");
+    project.files.insert("build_opt.h".into(), "-DCUSTOM_FLAG=1\n".into());
+    let esp32 = embedded_lab::desktop::find_board("esp32s3").unwrap();
+    let uno = embedded_lab::desktop::find_board("uno").unwrap();
+    assert!(project.has_build_flag_warnings(esp32));
+    assert!(!project.has_build_flag_warnings(uno));
+    let snapshot = project.snapshot(esp32, false).unwrap();
+    assert!(snapshot.warnings.iter().any(|w| w.contains("build_opt.h")));
+}

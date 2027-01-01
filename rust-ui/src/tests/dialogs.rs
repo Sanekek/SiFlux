@@ -356,10 +356,13 @@ fn shortcuts_follow_their_file() {
         whole_frame(app, &ctx, vec![key(name, ctrl)]);
         app.palette.take().is_some()
     };
+    let go = Shortcut::GoToFile.standard().to_string();
+    let primary = crate::shortcuts::mac_or("Ctrl", "Cmd");
+    let custom = format!("{primary}+J");
     assert!(palette(&mut app, Key::P) && !palette(&mut app, Key::J));
     app.dialog = Some(Dialog::Shortcuts(Default::default()));
     let shown = dialog_labels(&mut app, &ctx);
-    for text in ["General", "Go to a file", "Ctrl+P", "Wiring", "Space+drag", "Change keys…", "Reset"] {
+    for text in ["General", "Go to a file", go.as_str(), "Wiring", "Space+drag", "Change keys…", "Reset"] {
         assert!(shown.contains(text), "{text}: {shown}");
     }
     // Nothing differs yet.
@@ -369,11 +372,11 @@ fn shortcuts_follow_their_file() {
     // The first time it gets a file that lists everything.
     assert_eq!(app.book.shortcuts_to_edit().unwrap(), app.book.location().unwrap().join("shortcuts.txt"));
     assert_private(&file);
-    let mine = "Go to a file = Ctrl+J\nSave = Ctrl+Hello";
-    fs::write(&file, mine).unwrap();
+    let mine = format!("Go to a file = {custom}\nSave = {primary}+Hello");
+    fs::write(&file, &mine).unwrap();
     assert_eq!(app.book.shortcuts_to_edit().map(|_| fs::read_to_string(&file).unwrap()).unwrap(), mine);
     let shown = whole_frame(&mut app, &ctx, vec![Event::WindowFocused(true)]);
-    assert!(shown.contains("Ctrl+J") && !shown.contains("Ctrl+P"), "{shown}");
+    assert!(shown.contains(&custom) && !shown.contains(&go), "{shown}");
     assert!(shown.contains("Line 2: there is no key “Hello”."), "{shown}");
     app.dialog = None;
     assert!(palette(&mut app, Key::J) && !palette(&mut app, Key::P));
@@ -382,10 +385,10 @@ fn shortcuts_follow_their_file() {
     dialog_click(&mut app, &ctx, "Reset");
     assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("Ctrl+P") && !shown.contains("Hello") && !shown.contains("Ctrl+J"), "{shown}");
+    assert!(shown.contains(&go) && !shown.contains("Hello") && !shown.contains(&custom), "{shown}");
     dialog_click(&mut app, &ctx, "Undo reset");
     assert_eq!(fs::read_to_string(&file).unwrap(), mine);
-    assert!(dialog_labels(&mut app, &ctx).contains("Ctrl+J"));
+    assert!(dialog_labels(&mut app, &ctx).contains(&custom));
 
     // An edit after the reset is not lost to Undo.
     dialog_click(&mut app, &ctx, "Reset");
@@ -410,7 +413,8 @@ fn a_shortcut_file_that_cannot_be_read_leaves_the_standard_keys() {
     assert_eq!(app.notice, "shortcuts.txt has a mistake. See Help → Keyboard shortcuts.");
     app.dialog = Some(Dialog::Shortcuts(Default::default()));
     let shown = dialog_labels(&mut app, &ctx);
-    assert!(shown.contains("SiFlux can't read shortcuts.txt") && shown.contains("Ctrl+P"), "{shown}");
+    let go = Shortcut::GoToFile.standard().to_string();
+    assert!(shown.contains("SiFlux can't read shortcuts.txt") && shown.contains(&go), "{shown}");
     // A reset replaces it. Nothing readable was there to bring back.
     dialog_click(&mut app, &ctx, "Reset");
     assert_eq!(fs::read_to_string(&file).unwrap(), crate::shortcuts::standard_file());

@@ -197,10 +197,10 @@ fn keys_undo_and_redo_wiring_of_assistants() {
     app.receive_agent(&resistor("r1", "470").to_string()).unwrap();
     let changed = app.project.clone();
     frame(&mut app, &ctx, vec![]);
-    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Z, Modifiers::COMMAND)]);
     assert_eq!(wiring(&app.project), wiring(&base));
     assert!(!app.canvas.marked());
-    frame(&mut app, &ctx, vec![key(Key::Y, Modifiers::CTRL)]);
+    frame(&mut app, &ctx, vec![key(Key::Y, Modifiers::COMMAND)]);
     assert_eq!(app.project, changed);
     assert!(app.trusts());
 }

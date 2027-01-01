@@ -64,7 +64,7 @@ Contributors and coding agents start with [AGENTS.md](AGENTS.md).
 
 ## License
 
-Copyright (C) 2026 Shtaruolis Oleksandr
+Copyright (C) 2026-2027 Shtaruolis Oleksandr
 
 SiFlux is free software: you can redistribute it and/or modify it under the terms
 of the GNU General Public License as published by the Free Software Foundation,

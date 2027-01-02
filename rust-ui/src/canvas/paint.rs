@@ -538,6 +538,8 @@ impl Canvas {
         let ghosts = overlay.is_some_and(|layer| layer.removed);
         // Two circuits side by side show only their differences.
         let compared = overlay.is_some_and(|layer| !layer.working);
+        let now = p.ctx().input(|i| i.time);
+        let show_checks = live.is_none() && !compared && !ghosts && self.checks.active;
         let trace = &self.trace;
         let dimmed = (0.45 * trace.veil()).max(DARK * trace.shade());
         let dim = |color: Color32| color.lerp_to_gamma(PAPER, dimmed);
@@ -577,6 +579,7 @@ impl Canvas {
                 }
                 let points: Vec<_> = path.iter().map(|&pt| view.point(pt)).collect();
                 let mut color = self.colors.pins[&pair[0]].color();
+                let wire_pulse = show_checks.then(|| self.checks.wire_pulse(now, index)).flatten();
                 let crosses = compared || routes.crosses.get(index).copied().unwrap_or(true);
                 let gap = crate::canvas::route::CROSSING_GAP * z;
                 if !highlight || marked {
@@ -591,8 +594,18 @@ impl Canvas {
                         p.add(Shape::line(points.clone(), Stroke::new(4.8 * z, review::ADDED)));
                     } else if pending {
                         p.add(Shape::line(points.clone(), Stroke::new(4. * z, color.gamma_multiply(0.35))));
+                    } else if let Some((tint, strength)) = wire_pulse {
+                        p.add(Shape::line(
+                            points.clone(),
+                            Stroke::new(3.8 * z, dim(tint).gamma_multiply(0.32 * strength)),
+                        ));
+                        color = color.lerp_to_gamma(tint, strength);
                     }
-                    p.add(Shape::line(points, Stroke::new(2. * z, dim(color))));
+                    let stroke_w = match wire_pulse {
+                        Some((_, strength)) => (2.0 + 0.7 * strength) * z,
+                        None => 2. * z,
+                    };
+                    p.add(Shape::line(points, Stroke::new(stroke_w, dim(color))));
                 }
                 for light in lights {
                     // It first comes up over the wires that it crosses, then the gaps beside it open.
@@ -617,6 +630,7 @@ impl Canvas {
                 continue;
             }
             let mut color = self.colors.pins[pin].color();
+            let mark_pulse = show_checks.then(|| self.checks.mark_pulse(now, pin)).flatten();
             if ghosts {
                 mark.draw(p, view, Stroke::new(4.8 * z, review::REMOVED));
                 mark.draw(p, view, Stroke::new(2. * z, PAPER));
@@ -625,10 +639,17 @@ impl Canvas {
                 mark.draw(p, view, Stroke::new(4.8 * z, review::ADDED));
             } else if self.pending.as_ref() == Some(pin) {
                 mark.draw(p, view, Stroke::new(4. * z, color.gamma_multiply(0.35)));
+            } else if let Some((tint, strength)) = mark_pulse {
+                mark.draw(p, view, Stroke::new(3.8 * z, dim(tint).gamma_multiply(0.32 * strength)));
+                color = color.lerp_to_gamma(tint, strength);
             }
             let glow = trace.glow(pin);
             let color = lit(color, glow);
-            mark.draw(p, view, Stroke::new((2. + 1.2 * glow) * z, color));
+            let stroke_w = match mark_pulse {
+                Some((_, strength)) => 2.0 + 0.7 * strength,
+                None => 2.,
+            };
+            mark.draw(p, view, Stroke::new((stroke_w + 1.2 * glow) * z, color));
             if readable {
                 mark.draw_name(p, view, color);
             }
@@ -715,13 +736,14 @@ impl Canvas {
             }
             let pointed = self.pointed.as_ref() == Some(id);
             // How blue its lines and texts are.
-            let blue = if selected {
+            let blue: f32 = if selected {
                 1.
             } else if pointed {
                 0.5
             } else {
                 0.
             };
+            let part_pulse = show_checks.then(|| self.checks.part_pulse(now, id)).flatten();
             // Parts without any wire stay in the background until someone turns to them.
             let loose = id != "uno"
                 && !compared
@@ -729,7 +751,8 @@ impl Canvas {
                     .pins
                     .iter()
                     .any(|(pin, _)| self.colors.pins.contains_key(pin) || self.pending.as_ref() == Some(pin));
-            let _background = loose.then(|| Dark::new(p, LOOSE + (1. - LOOSE) * blue));
+            let loose_lift = blue.max(if part_pulse.is_some() { 0.65 } else { 0. });
+            let _background = loose.then(|| Dark::new(p, LOOSE + (1. - LOOSE) * loose_lift));
             let part_shade = trace.shade_of(id);
             let shaded = Dark::of(p, part_shade);
             if let Some(layer) = overlay {
@@ -769,10 +792,16 @@ impl Canvas {
                 let edge = Stroke::new(1.6 * z, TEAL.gamma_multiply(0.7 * called));
                 p.rect(r, 4. * z, TEAL.gamma_multiply(0.1 * called), edge, StrokeKind::Middle);
             }
-            let line = |color: Color32| color.lerp_to_gamma(SELECTED_SYMBOL, blue);
-            let name_ink = NAME.lerp_to_gamma(SELECTED_INK, blue);
-            let pin_ink = PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.22), blue);
-            let detail_ink = DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue);
+            let apply_pulse = |color: Color32, pulse: Option<(Color32, f32)>| match pulse {
+                Some((tint, strength)) => color.lerp_to_gamma(tint, strength),
+                None => color,
+            };
+            let line = |color: Color32| apply_pulse(color.lerp_to_gamma(SELECTED_SYMBOL, blue), part_pulse);
+            let name_ink = apply_pulse(NAME.lerp_to_gamma(SELECTED_INK, blue), part_pulse);
+            let pin_ink =
+                apply_pulse(PIN.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.22), blue), part_pulse);
+            let detail_ink =
+                apply_pulse(DETAIL.lerp_to_gamma(SELECTED_INK.lerp_to_gamma(PAPER, 0.25), blue), part_pulse);
             if selected {
                 let edge = Stroke::new((1.5 * z).max(1.5), SELECTED);
                 let fill = SELECTED_FILL.gamma_multiply(0.4);
@@ -796,6 +825,7 @@ impl Canvas {
                 state = symbol::State { tint: state.tint, grid: state.grid, ..shown };
             }
             state.ink = line(state.ink);
+            state.tint = apply_pulse(state.tint, part_pulse);
             let uno = id == "uno";
             let compact = uno && (diagram.compact || self.info["graph"]["version"] == 2);
             if compact {
@@ -857,6 +887,9 @@ impl Canvas {
                 let chosen = self.pending.as_ref() == Some(name);
                 let connected = !chosen && joined.contains(name.as_str());
                 let added = compact && self.pin_accent.as_ref().is_some_and(|(pin, _)| pin == name);
+                let pin_pulse = show_checks.then(|| self.checks.pin_pulse(now, name)).flatten();
+                // Avoid double-blending when the parent part already applies `part_pulse` via `line`/`detail_ink`.
+                let extra_pin_pulse = if part_pulse.is_some() { None } else { pin_pulse };
                 let color = if kind == "Junction"
                     && !ghosts
                     && let Some(net) = self.colors.pins.get(name)
@@ -865,11 +898,24 @@ impl Canvas {
                 } else {
                     line(rgb(0xd3d6da))
                 };
+                let color = apply_pulse(color, extra_pin_pulse);
                 if uno {
-                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, line(rgb(0xdadddf))));
+                    let stub = apply_pulse(line(rgb(0xdadddf)), extra_pin_pulse);
+                    let stub_w = match pin_pulse {
+                        Some((_, strength)) => (2.0 + 0.5 * strength) * z,
+                        None => 2. * z,
+                    };
+                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(stub_w, stub));
                 }
+                if let Some((tint, strength)) = pin_pulse {
+                    p.circle_filled(pt, 5.8 * z, tint.gamma_multiply(0.32 * strength));
+                }
+                let dot_r = match pin_pulse {
+                    Some((_, strength)) => (3.6 + 0.8 * strength) * z,
+                    None => 3.6 * z,
+                };
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
-                    p.circle_filled(pt, 3.6 * z, color);
+                    p.circle_filled(pt, dot_r, color);
                 } else {
                     p.circle(pt, 2.9 * z, PAPER, Stroke::new(1.4 * z, color));
                 }
@@ -913,9 +959,10 @@ impl Canvas {
                     let ink = if added {
                         TEAL
                     } else if uno {
-                        if supply::RAILS.contains(&label) { name_ink } else { pin_ink }
+                        let base = if supply::RAILS.contains(&label) { name_ink } else { pin_ink };
+                        apply_pulse(base, extra_pin_pulse)
                     } else {
-                        detail_ink
+                        apply_pulse(detail_ink, extra_pin_pulse)
                     };
                     // Long GPIO names need to follow a quarter-turned board.
                     if let Some(label) = name.strip_prefix("uno.")

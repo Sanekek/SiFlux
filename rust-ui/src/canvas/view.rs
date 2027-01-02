@@ -223,7 +223,7 @@ impl Canvas {
         if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
             return "Right-click the board to add pins · Click two terminals to wire them".into();
         }
-        embedded_lab::desktop::summarize_issues(&embedded_lab::desktop::issues(&self.info))
+        String::new()
     }
     pub(super) fn model_notes(&self) -> Vec<&'static str> {
         let kinds: BTreeSet<_> = self.info["components"]
@@ -445,6 +445,17 @@ impl Canvas {
             }
             self.pin_accent = Some((pin, ui.input(|i| i.time) + 1.5));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(1500));
+        }
+        if let Some(area) = self.checks.take_focus_area() {
+            self.live.auto_fit = false;
+            let padded = area.expand2(vec2(90., 70.));
+            let fit_z = (bounds.width() * 0.72 / padded.width().max(1.))
+                .min(bounds.height() * 0.72 / padded.height().max(1.))
+                .clamp(0.35, 1.35);
+            z = fit_z;
+            self.zoom = z / fit;
+            self.pan = (center - area.center()) * z;
+            self.camera.clear();
         }
         if let Some(at) = self.inspector.locate.take() {
             self.live.auto_fit = false;

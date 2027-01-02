@@ -11,6 +11,7 @@ mod apart;
 mod arrange;
 mod board;
 mod buzzer;
+mod checks;
 mod circuit;
 mod control;
 mod edit;
@@ -117,6 +118,7 @@ struct Step {
 #[derive(Default)]
 pub struct Canvas {
     info: Value,
+    checks: checks::Checks,
     circuit: circuit::Circuit,
     live: live::State,
     inspector: live::Inspector,

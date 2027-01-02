@@ -37,7 +37,17 @@ impl Canvas {
         let diagram = Diagram::new(&info["graph"], &info);
         let routes = Routes::new(&diagram);
         let colors = paint::WireColors::default().updated(&info);
-        Self { inspector: live::Inspector::new(&info), info, colors, diagram, routes, ..Default::default() }
+        let mut checks = checks::Checks::default();
+        checks.refresh(&info, &diagram, None);
+        Self {
+            inspector: live::Inspector::new(&info),
+            info,
+            checks,
+            colors,
+            diagram,
+            routes,
+            ..Default::default()
+        }
     }
     /// The color of the wires on a pin of the board, such as D2, as printed there.
     pub fn wire_color(&self, pin: &str) -> Option<Color32> {
@@ -96,6 +106,7 @@ impl Canvas {
         self.diagram = diagram;
         self.colors = self.colors.updated(&info);
         self.inspector.refresh(&info);
+        self.checks.refresh(&info, &self.diagram, self.circuit.fresh_check());
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
         // Undo can empty the place of the last part.

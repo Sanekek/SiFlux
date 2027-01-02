@@ -802,7 +802,10 @@ impl App {
             self.monitor.destination =
                 if self.on_board { Destination::Board(tty.map(str::to_owned)) } else { Destination::Simulator };
         }
-        if !self.monitor.show {
+        let circuit_open = self.monitor.show && self.monitor.tab == CIRCUIT && self.project.graph.is_some();
+        if self.project.graph.is_some() {
+            self.canvas.calculate(ctx, circuit_open);
+        } else {
             self.canvas.hide_circuit();
         }
         if self.monitor.show {
@@ -810,8 +813,6 @@ impl App {
             let mut inline_action = crate::device::upload::InlineAction::None;
             let sketch = self.project.main();
             let locked = self.monitor.busy();
-            let open = self.monitor.tab == CIRCUIT;
-            self.canvas.calculate(ctx, open && self.project.graph.is_some());
             let mut question = None;
             let panel = TopBottomPanel::bottom("output")
                 .resizable(true)

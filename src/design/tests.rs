@@ -388,6 +388,35 @@ fn diagnostics_omit_jargon_and_group_unwired_pins_by_part() {
     assert!(summary.ends_with("(+2 more)"), "{summary}");
 }
 
+#[test]
+fn unwired_parts_do_not_hide_digital_issues_on_wired_parts_and_multiple_issues_collect() {
+    // Exact diode-without-resistor + unrelated unwired parts scenario.
+    let mut g = graph(
+        UNO,
+        &[("D1", "Diode"), ("R1", "Resistor"), ("MATRIX1", "LED matrix")],
+        json!([["uno.D0", "D1.A"], ["D1.K", "uno.GND"]]),
+    );
+    let info = check(&g).unwrap();
+    assert_eq!(info["ready"], false);
+    let list = issues(&info);
+    assert!(
+        list.iter()
+            .any(|i| i.severity == IssueSeverity::Warning && i.title.contains("D1 needs a series resistor")),
+        "expected D1 warning alongside unwired parts, got: {list:?}"
+    );
+    assert_eq!(list.iter().filter(|i| i.severity == IssueSeverity::Incomplete).count(), 2);
+
+    // Two wired outputs both missing resistors are reported together instead of one at a time.
+    g = graph(
+        UNO,
+        &[("L1", "LED"), ("L2", "Diode")],
+        json!([["uno.D2", "L1.A"], ["L1.K", "uno.GND"], ["uno.D3", "L2.A"], ["L2.K", "uno.GND"]]),
+    );
+    let list = issues(&check(&g).unwrap());
+    assert!(list.iter().any(|i| i.title.contains("L1 needs a series resistor")), "{list:?}");
+    assert!(list.iter().any(|i| i.title.contains("L2 needs a series resistor")), "{list:?}");
+}
+
 fn graph(kind: &str, parts: &[(&str, &str)], wires: Value) -> Value {
     let mut part_map = json!({"uno": kind});
     let mut layout = json!({"uno": [0, 0]});

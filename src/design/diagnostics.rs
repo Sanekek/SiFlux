@@ -213,3 +213,32 @@ pub(super) fn collect_static_issues(
     issues.extend(unwired_issues(parts, endpoints));
     issues
 }
+
+/// Builds a scratch copy containing only the board and completely wired parts, so digital checks
+/// still run on finished parts while other parts on the canvas are still unwired.
+pub(super) fn wired_subset(design: &Design, nets: &Nets, endpoints: &BTreeSet<String>) -> Option<(Design, Nets)> {
+    let incomplete: BTreeSet<&str> = endpoints.iter().map(|pin| owner(pin)).collect();
+    let keep: BTreeSet<&str> =
+        design.parts.keys().map(String::as_str).filter(|id| *id == "uno" || !incomplete.contains(id)).collect();
+    let has_active = keep.iter().any(|&id| {
+        id != "uno" && !matches!(design.parts.get(id).map(|k| component(k).0), Some("Ground" | "Junction"))
+    });
+    if !has_active {
+        return None;
+    }
+    let mut subset = design.only(&keep);
+    subset.wires = design
+        .wires
+        .iter()
+        .filter(|pair| keep.contains(owner(&pair[0])) && keep.contains(owner(&pair[1])))
+        .cloned()
+        .collect();
+    let mut subset_nets = vec![];
+    for net in nets {
+        let filtered: BTreeSet<String> = net.iter().filter(|pin| keep.contains(owner(pin))).cloned().collect();
+        if filtered.len() >= 2 {
+            subset_nets.push(filtered);
+        }
+    }
+    Some((subset, subset_nets))
+}

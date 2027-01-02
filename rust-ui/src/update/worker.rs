@@ -8,7 +8,7 @@ use crate::http::{self, Address, Budget};
 use eframe::egui::Context;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -249,7 +249,7 @@ pub fn cleanup_old_binary() {
 
 #[cfg(windows)]
 fn old_exe_path(exe: &Path) -> PathBuf {
-    let mut name = exe.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
     name.push(".old");
     exe.with_file_name(name)
 }
@@ -474,7 +474,7 @@ fn replace_file(new_file: &Path, target: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         fs::rename(new_file, target).map_err(|e| {
-            if e.kind() == io::ErrorKind::CrossesDevices {
+            if e.kind() == std::io::ErrorKind::CrossesDevices {
                 format!("Cannot swap executable across filesystems: {e}")
             } else {
                 format!("Cannot replace executable: {e}")

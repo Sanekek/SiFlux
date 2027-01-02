@@ -2,10 +2,11 @@
 
 use super::{
     AssetFlavor, BuildInfo, CHECKSUMS_ASSET, Channel, InstallKind, REPO, ReleaseInfo, find_update_with_extra,
-    format_sha256, parse_sha256sums,
+    format_sha256, has_dev_release, macos_app_bundle, parse_sha256sums,
 };
 use crate::http::{self, Address, Budget};
 use eframe::egui::Context;
+use embedded_lab::platform;
 use ring::digest;
 use std::{
     fs::{self, File},
@@ -13,12 +14,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
@@ -55,6 +58,7 @@ pub struct Manager {
     pub state: State,
     pub build: BuildInfo,
     pub install_kind: Option<InstallKind>,
+    install_kind_checked: bool,
     startup_due: Option<Instant>,
     rx: Option<Receiver<Event>>,
     stop: Arc<AtomicBool>,
@@ -69,7 +73,6 @@ impl Default for Manager {
 impl Manager {
     pub fn new() -> Self {
         let build = BuildInfo::current();
-        let install_kind = InstallKind::detect();
         // Never hit the network automatically during `cargo test`.
         let startup_due = (!cfg!(test)).then(|| Instant::now() + STARTUP_DELAY);
         Self {
@@ -78,11 +81,20 @@ impl Manager {
             skipped_tag: None,
             state: State::Idle,
             build,
-            install_kind,
+            install_kind: None,
+            install_kind_checked: false,
             startup_due,
             rx: None,
             stop: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn ensure_install_kind(&mut self) -> Option<&InstallKind> {
+        if !self.install_kind_checked {
+            self.install_kind = InstallKind::detect();
+            self.install_kind_checked = true;
+        }
+        self.install_kind.as_ref()
     }
 
     pub fn can_self_update(&self) -> bool {
@@ -91,6 +103,10 @@ impl Manager {
 
     pub fn busy(&self) -> bool {
         matches!(self.state, State::Checking { .. } | State::Installing { .. })
+    }
+
+    pub fn ready_to_restart(&self) -> bool {
+        matches!(self.state, State::ReadyToRestart(_))
     }
 
     /// Short clickable label for the bottom status bar, or `None` when nothing should be shown.
@@ -120,6 +136,9 @@ impl Manager {
 
     /// Reset cached check result (for example, after switching release channel).
     pub fn reset_for_channel_change(&mut self, ctx: &Context, auto_recheck: bool) {
+        if self.ready_to_restart() {
+            return;
+        }
         self.cancel();
         self.state = State::Idle;
         if auto_recheck && self.auto_check && !cfg!(test) {
@@ -129,7 +148,7 @@ impl Manager {
 
     /// Trigger a background check against GitHub Releases.
     pub fn start_check(&mut self, ctx: &Context, manual: bool) {
-        if self.busy() {
+        if self.busy() || self.ready_to_restart() {
             return;
         }
         self.startup_due = None;
@@ -141,12 +160,16 @@ impl Manager {
 
         let channel = self.channel;
         let current = self.build.clone();
-        let flavor = self.install_kind.as_ref().and_then(AssetFlavor::for_current_host);
+        let flavor = self.ensure_install_kind().and_then(AssetFlavor::for_current_host);
         let ctx = ctx.clone();
 
         thread::spawn(move || {
             let result = fetch_releases_json(&stop).and_then(|json| {
-                let extra = if channel == Channel::Dev { fetch_dev_release_json(&stop) } else { None };
+                let extra = if channel == Channel::Dev && !has_dev_release(&json) {
+                    fetch_dev_release_json(&stop)
+                } else {
+                    None
+                };
                 find_update_with_extra(&json, extra.as_deref(), channel, &current, flavor)
             });
             let _ = tx.send(Event::Checked { manual, result });
@@ -156,10 +179,10 @@ impl Manager {
 
     /// Download, verify SHA-256, and atomically swap the binary in place.
     pub fn start_install(&mut self, ctx: &Context, release: ReleaseInfo) {
-        if self.busy() {
+        if self.busy() || self.ready_to_restart() {
             return;
         }
-        let Some(kind) = self.install_kind.clone() else {
+        let Some(kind) = self.ensure_install_kind().cloned() else {
             self.state = State::Error("Cannot locate the running SiFlux executable.".into());
             return;
         };
@@ -330,7 +353,7 @@ fn download_to_file(
         {
             return Err("Release file exceeds maximum allowed size.".into());
         }
-        let mut file = File::create(dest).map_err(|e| format!("Cannot create staging file: {e}"))?;
+        let mut file = platform::create_file(dest).map_err(|e| format!("Cannot create staging file: {e}"))?;
         let mut hasher = digest::Context::new(&digest::SHA256);
         let mut buf = [0u8; 32 * 1024];
         let mut downloaded: u64 = 0;
@@ -378,11 +401,22 @@ fn perform_install(
         .as_deref()
         .ok_or_else(|| format!("Release is missing {CHECKSUMS_ASSET}; refusing unverified install."))?;
 
-    let target_path = match kind {
-        InstallKind::AppImage(p) | InstallKind::SelfManaged(p) => p,
-        InstallKind::PackageManaged(_) => return Err("Cannot self-update a package-managed install.".into()),
+    let target_bundle = if cfg!(target_os = "macos")
+        && let InstallKind::SelfManaged(exe) = kind
+    {
+        macos_app_bundle(exe)
+    } else {
+        None
     };
-    let parent = target_path.parent().ok_or("Cannot determine install directory.")?;
+    let parent = match (&target_bundle, kind) {
+        (Some(bundle), _) => bundle.parent().ok_or("Cannot determine install directory.")?,
+        (None, InstallKind::AppImage(p) | InstallKind::SelfManaged(p)) => {
+            p.parent().ok_or("Cannot determine install directory.")?
+        }
+        (None, InstallKind::PackageManaged(_)) => {
+            return Err("Cannot self-update a package-managed install.".into());
+        }
+    };
 
     let _ = tx.send(Event::Progress { stage: "Downloading checksums…".into(), downloaded: 0, total: None });
     ctx.request_repaint();
@@ -391,66 +425,97 @@ fn perform_install(
     let expected_sha = parse_sha256sums(&sums_text, asset_name)
         .ok_or_else(|| format!("Checksum for {asset_name} not found in {CHECKSUMS_ASSET}."))?;
 
-    let stage_dir = parent.join(format!(".siflux-update-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&stage_dir);
-    fs::create_dir_all(&stage_dir).map_err(|e| format!("Cannot create staging folder: {e}"))?;
-
-    let cleanup = || {
-        let _ = fs::remove_dir_all(&stage_dir);
-    };
-
-    let archive_path = stage_dir.join(asset_name);
+    let stage = StageGuard::new(parent)?;
+    let archive_path = stage.path().join("download.bin");
     let _ = tx.send(Event::Progress { stage: "Downloading update…".into(), downloaded: 0, total: None });
     ctx.request_repaint();
-    let (downloaded, actual_sha) = match download_to_file(asset_url, &archive_path, MAX_ASSET_BYTES, stop, tx, ctx)
-    {
-        Ok(d) => d,
-        Err(e) => {
-            cleanup();
-            return Err(e);
-        }
-    };
+    let (downloaded, actual_sha) = download_to_file(asset_url, &archive_path, MAX_ASSET_BYTES, stop, tx, ctx)?;
 
     let _ = tx.send(Event::Progress { stage: "Verifying SHA-256…".into(), downloaded, total: Some(downloaded) });
     ctx.request_repaint();
     if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-        cleanup();
         return Err("SHA-256 verification failed. The download may be corrupted.".into());
     }
 
     let _ = tx.send(Event::Progress { stage: "Installing update…".into(), downloaded, total: Some(downloaded) });
     ctx.request_repaint();
 
-    let swapped = match kind {
-        InstallKind::AppImage(appimage_path) => set_executable(&archive_path).and_then(|()| {
+    match kind {
+        InstallKind::AppImage(appimage_path) => {
+            set_executable(&archive_path)?;
             if stop.load(Ordering::Relaxed) {
                 return Err("Update canceled.".into());
             }
             replace_file(&archive_path, appimage_path)
-        }),
+        }
         InstallKind::SelfManaged(exe_path) => {
-            let unpacked = stage_dir.join("unpacked");
-            fs::create_dir_all(&unpacked)
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    let file = File::open(&archive_path).map_err(|e| e.to_string())?;
-                    crate::setup::unpack::unpack(asset_name, &file, &unpacked, true, stop)
-                        .map_err(|e| e.to_string())
-                })
-                .and_then(|()| locate_binary(&unpacked))
-                .and_then(|new_bin| {
-                    set_executable(&new_bin)?;
-                    if stop.load(Ordering::Relaxed) {
-                        return Err("Update canceled.".into());
-                    }
-                    replace_file(&new_bin, exe_path)
-                })
+            let unpacked = stage.path().join("unpacked");
+            platform::create_dir(&unpacked).map_err(|e| e.to_string())?;
+            let file = File::open(&archive_path).map_err(|e| e.to_string())?;
+            crate::setup::unpack::unpack(asset_name, &file, &unpacked, true, stop).map_err(|e| e.to_string())?;
+            let new_app = unpacked.join("SiFlux.app");
+            if let Some(bundle_target) = target_bundle
+                && new_app.is_dir()
+            {
+                let new_bin = new_app.join("Contents/MacOS/siflux");
+                if !new_bin.is_file() {
+                    return Err("Updated executable was not found inside the release archive.".into());
+                }
+                set_executable(&new_bin)?;
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Update canceled.".into());
+                }
+                let backup = stage.path().join("previous.app");
+                replace_bundle(&new_app, &bundle_target, &backup)
+            } else {
+                let new_bin = locate_binary(&unpacked)?;
+                set_executable(&new_bin)?;
+                if stop.load(Ordering::Relaxed) {
+                    return Err("Update canceled.".into());
+                }
+                replace_file(&new_bin, exe_path)
+            }
         }
         InstallKind::PackageManaged(_) => unreachable!(),
-    };
+    }
+}
 
-    cleanup();
-    swapped
+pub(super) struct StageGuard(PathBuf);
+
+impl StageGuard {
+    pub(super) fn new(parent: &Path) -> Result<Self, String> {
+        let pid = std::process::id();
+        for _ in 0..32 {
+            let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            let candidate = parent.join(format!(".siflux-update-{pid}-{seq}-{nanos:x}"));
+            match platform::create_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Cannot create staging folder: {e}")),
+            }
+        }
+        Err("Cannot create a unique staging folder.".into())
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn replace_bundle(new_app: &Path, target_app: &Path, backup_app: &Path) -> Result<(), String> {
+    fs::rename(target_app, backup_app).map_err(|e| format!("Cannot move current app bundle aside: {e}"))?;
+    if let Err(e) = fs::rename(new_app, target_app) {
+        let _ = fs::rename(backup_app, target_app);
+        return Err(format!("Cannot place updated app bundle: {e}"));
+    }
+    Ok(())
 }
 
 fn locate_binary(unpacked_dir: &Path) -> Result<PathBuf, String> {
@@ -471,7 +536,8 @@ fn set_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        platform::open_file(path)
+            .and_then(|f| f.set_permissions(fs::Permissions::from_mode(0o755)))
             .map_err(|e| format!("Cannot mark update executable: {e}"))?;
     }
     #[cfg(not(unix))]

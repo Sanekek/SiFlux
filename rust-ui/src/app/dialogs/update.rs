@@ -117,6 +117,7 @@ impl App {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let closed = draw_header(ui, &self.updater.build.version);
 
+        self.updater.ensure_install_kind();
         let releases_url = format!("https://github.com/{REPO}/releases");
         let build = self.updater.build.clone();
         let channel = self.updater.channel;
@@ -124,6 +125,8 @@ impl App {
         let pkg = package_label(self.updater.install_kind.as_ref());
         let state = self.updater.state.clone();
         let busy = self.updater.busy();
+        let ready_to_restart = self.updater.ready_to_restart();
+        let active_work = self.upload_busy() || self.monitor.busy();
 
         let mut close_now = false;
         let mut switch_channel = None;
@@ -206,7 +209,7 @@ impl App {
                         }
 
                         ui.label(RichText::new("Channel").size(12.).color(DETAIL));
-                        if let Some(ch) = channel_toggle(ui, channel, !busy) {
+                        if let Some(ch) = channel_toggle(ui, channel, !busy && !ready_to_restart) {
                             switch_channel = Some(ch);
                         }
                         ui.end_row();
@@ -266,6 +269,17 @@ impl App {
                 ui.painter().rect_filled(filled, 2., fill_color);
                 ui.label(RichText::new(stage).size(11.5).color(DETAIL));
             }
+
+            if ready_to_restart && active_work {
+                ui.add(
+                    Label::new(
+                        RichText::new("Finish or stop the active upload or run before restarting.")
+                            .size(11.5)
+                            .color(AMBER),
+                    )
+                    .wrap(),
+                );
+            }
         });
 
         if let Some(ch) = switch_channel {
@@ -277,7 +291,7 @@ impl App {
         }
 
         let target_url = match &state {
-            State::Available(rel) if !rel.html_url.is_empty() => rel.html_url.as_str(),
+            State::Available(rel) if rel.html_url.starts_with("https://") => rel.html_url.as_str(),
             _ => releases_url.as_str(),
         };
 
@@ -310,7 +324,7 @@ impl App {
                         }
                     }
                     State::ReadyToRestart(_) => {
-                        if action_button(ui, "Restart now", true, true).clicked() {
+                        if action_button(ui, "Restart now", true, !active_work).clicked() {
                             self.restart = true;
                             close_now = true;
                         }

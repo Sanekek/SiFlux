@@ -279,18 +279,24 @@ impl App {
         } else {
             "Stable tracks tagged releases. Dev includes pre-releases."
         };
+        let channel_enabled = !self.updater.busy() && !self.updater.ready_to_restart();
         let (place, _) =
             row(ui, "Release channel", channel_detail, "You can switch between Stable and Dev at any time.");
         let at = Align2::RIGHT_CENTER.anchor_size(place.right_center(), vec2(118., 22.));
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
-            if let Some(ch) = super::update::channel_toggle(ui, choices.update_channel, true) {
+            if let Some(ch) = super::update::channel_toggle(ui, choices.update_channel, channel_enabled) {
                 choices.update_channel = ch;
             }
         });
         let detail =
             format!("Current build: {} ({})", self.updater.build.version, self.updater.build.channel.label());
-        if button(ui, "Updates", &detail, "Check now") {
-            self.updater.start_check(ui.ctx(), true);
+        let label = if self.updater.ready_to_restart() { "Restart…" } else { "Check now" };
+        if button(ui, "Updates", &detail, label) {
+            self.leave_preferences();
+            self.updater.ensure_install_kind();
+            if !self.updater.ready_to_restart() {
+                self.updater.start_check(ui.ctx(), true);
+            }
             return Some(|_| Dialog::Update);
         }
         None

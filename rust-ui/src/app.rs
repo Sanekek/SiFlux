@@ -270,12 +270,17 @@ impl App {
         Ok(app)
     }
     pub fn open_updates(&mut self, ctx: &Context, check: bool) {
+        self.updater.ensure_install_kind();
         self.dialog = Some(Dialog::Update);
-        if check && !self.updater.busy() {
+        if check && !self.updater.busy() && !self.updater.ready_to_restart() {
             self.updater.start_check(ctx, true);
         }
     }
     pub fn restart(&mut self) {
+        if self.upload_busy() {
+            self.notice = "Stop the active upload before restarting.".into();
+            return;
+        }
         if !self.finish_fields() {
             return;
         }

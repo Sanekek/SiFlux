@@ -221,3 +221,126 @@ fn sha256sums_parsing_and_verification() {
     assert!(!verify_sha256(b"tampered", &parsed));
     assert!(parse_sha256sums(&sums, "missing.zip").is_none());
 }
+
+#[test]
+fn dev_channel_selection_is_order_independent() {
+    let stable = r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"published_at":"2026-05-10T00:00:00Z","html_url":"https://example/020","assets":[]}"#;
+    let old_rc = r#"{"tag_name":"v0.1.9-rc.1","draft":false,"prerelease":true,"published_at":"2026-05-05T00:00:00Z","html_url":"https://example/019rc","assets":[]}"#;
+    let new_rc = r#"{"tag_name":"v0.2.1-rc.1","draft":false,"prerelease":true,"published_at":"2026-05-10T00:00:00Z","html_url":"https://example/021rc","assets":[]}"#;
+    let rolling_older = r#"{"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"published_at":"2026-05-01T00:00:00Z","html_url":"https://example/dev","assets":[]}"#;
+    let rolling_newer = r#"{"tag_name":"dev","body":"Source code (commit `fedcba7654321`).","draft":false,"prerelease":true,"published_at":"2026-05-12T00:00:00Z","html_url":"https://example/dev","assets":[]}"#;
+
+    let perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let curr = build("v0.2.0", "1111111", Channel::Stable);
+
+    // An older prerelease (v0.1.9-rc.1) must never beat v0.2.0 or hide rolling `dev` in any order.
+    let items = [stable, old_rc, rolling_older];
+    for order in perms {
+        let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
+        let found = find_update(&json, Channel::Dev, &curr, None)
+            .unwrap()
+            .expect("rolling dev must be offered regardless of API order");
+        assert_eq!(found.tag, "dev", "order={order:?}");
+    }
+
+    // A prerelease strictly newer than stable and newer than rolling `dev` wins in every order.
+    let items = [stable, new_rc, rolling_older];
+    for order in perms {
+        let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
+        let found = find_update(&json, Channel::Dev, &curr, None).unwrap().expect("new rc must win");
+        assert_eq!(found.tag, "v0.2.1-rc.1", "order={order:?}");
+    }
+
+    // When rolling `dev` is newer than the prerelease, rolling `dev` wins in every order.
+    let items = [stable, new_rc, rolling_newer];
+    for order in perms {
+        let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
+        let found = find_update(&json, Channel::Dev, &curr, None).unwrap().expect("newer dev must win");
+        assert_eq!(found.tag, "dev", "order={order:?}");
+    }
+}
+
+#[test]
+fn stage_guard_creates_unique_private_dirs_and_cleans_up() {
+    let base = std::env::temp_dir().join(format!("siflux-stage-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let (p1, p2) = {
+        let g1 = worker::StageGuard::new(&base).unwrap();
+        let g2 = worker::StageGuard::new(&base).unwrap();
+        assert_ne!(g1.path(), g2.path());
+        assert!(g1.path().is_dir() && g2.path().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m1 = std::fs::metadata(g1.path()).unwrap().permissions().mode() & 0o777;
+            let m2 = std::fs::metadata(g2.path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(m1, 0o700);
+            assert_eq!(m2, 0o700);
+        }
+        (g1.path().to_path_buf(), g2.path().to_path_buf())
+    };
+    assert!(!p1.exists() && !p2.exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn macos_bundle_detection_and_atomic_swap_with_rollback() {
+    assert_eq!(
+        macos_app_bundle(Path::new("/Applications/SiFlux.app/Contents/MacOS/siflux")),
+        Some(PathBuf::from("/Applications/SiFlux.app"))
+    );
+    assert_eq!(macos_app_bundle(Path::new("/usr/local/bin/siflux")), None);
+    assert_eq!(macos_app_bundle(Path::new("/Applications/SiFlux/Contents/MacOS/siflux")), None);
+
+    let base = std::env::temp_dir().join(format!("siflux-bundle-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let target = base.join("SiFlux.app");
+    let new_app = base.join("new/SiFlux.app");
+    let backup = base.join("backup.app");
+    std::fs::create_dir_all(target.join("Contents/MacOS")).unwrap();
+    std::fs::write(target.join("Contents/Info.plist"), "old-plist").unwrap();
+    std::fs::write(target.join("Contents/MacOS/siflux"), "old-bin").unwrap();
+
+    // Missing `new_app` fails and rolls back the original bundle.
+    assert!(worker::replace_bundle(&new_app, &target, &backup).is_err());
+    assert_eq!(std::fs::read_to_string(target.join("Contents/Info.plist")).unwrap(), "old-plist");
+    assert!(!backup.exists());
+
+    // Valid `new_app` swaps both binary and Info.plist cleanly.
+    std::fs::create_dir_all(new_app.join("Contents/MacOS")).unwrap();
+    std::fs::write(new_app.join("Contents/Info.plist"), "new-plist").unwrap();
+    std::fs::write(new_app.join("Contents/MacOS/siflux"), "new-bin").unwrap();
+    worker::replace_bundle(&new_app, &target, &backup).unwrap();
+    assert_eq!(std::fs::read_to_string(target.join("Contents/Info.plist")).unwrap(), "new-plist");
+    assert_eq!(std::fs::read_to_string(target.join("Contents/MacOS/siflux")).unwrap(), "new-bin");
+    assert!(backup.join("Contents/Info.plist").is_file());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn manager_detects_install_kind_lazily_and_preserves_ready_to_restart() {
+    let mut manager = Manager::new();
+    assert!(manager.install_kind.is_none());
+
+    let rel = ReleaseInfo {
+        tag: "v0.2.0".into(),
+        body: String::new(),
+        html_url: "https://example/020".into(),
+        prerelease: false,
+        commit: None,
+        asset_name: None,
+        asset_url: None,
+        checksums_url: None,
+    };
+    manager.state = State::ReadyToRestart(rel.clone());
+    let ctx = eframe::egui::Context::default();
+    manager.start_check(&ctx, true);
+    assert_eq!(manager.state, State::ReadyToRestart(rel.clone()));
+    manager.start_install(&ctx, rel.clone());
+    assert_eq!(manager.state, State::ReadyToRestart(rel.clone()));
+    manager.reset_for_channel_change(&ctx, true);
+    assert_eq!(manager.state, State::ReadyToRestart(rel));
+}

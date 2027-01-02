@@ -5,7 +5,7 @@ use ring::digest;
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
-    env, fs,
+    env,
     path::{Path, PathBuf},
 };
 
@@ -73,10 +73,39 @@ impl InstallKind {
 
     pub fn detect() -> Option<Self> {
         let exe = env::current_exe().ok()?;
-        let appimage = env::var_os("APPIMAGE").filter(|s| !s.is_empty()).map(PathBuf::from);
-        let probe_dir = appimage.as_deref().unwrap_or(&exe).parent()?;
-        let writable = is_dir_writable(probe_dir);
+        let appimage = env::var_os("APPIMAGE")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file());
+        let probe_dir = if let Some(path) = appimage.as_deref() {
+            path.parent()?.to_path_buf()
+        } else if cfg!(target_os = "macos")
+            && let Some(bundle) = macos_app_bundle(&exe)
+        {
+            bundle.parent()?.to_path_buf()
+        } else {
+            exe.parent()?.to_path_buf()
+        };
+        let writable = embedded_lab::platform::dir_writable(&probe_dir);
         Some(classify_install_kind(&exe, appimage.as_deref(), writable))
+    }
+}
+
+/// If `exe` is `<dir>/<Name>.app/Contents/MacOS/<binary>`, returns `<dir>/<Name>.app`.
+pub fn macos_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    if bundle_dir.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app")) {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
     }
 }
 
@@ -101,17 +130,6 @@ fn is_system_managed_path(path: &Path) -> bool {
         || s.starts_with("/opt/")
         || s.starts_with("/snap/")
         || s.starts_with("/app/")
-}
-
-fn is_dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".siflux-update-probe-{}", std::process::id()));
-    match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
 }
 
 /// Target platform + package flavor expected in GitHub Release assets.
@@ -300,6 +318,11 @@ pub fn find_update(
     find_update_with_extra(releases_json, None, channel, current, flavor)
 }
 
+pub(crate) fn has_dev_release(releases_json: &str) -> bool {
+    serde_json::from_str::<Vec<GhRelease>>(releases_json)
+        .is_ok_and(|rels| rels.iter().any(|r| !r.draft && r.tag_name.trim().eq_ignore_ascii_case("dev")))
+}
+
 /// Same as [`find_update`], optionally merging a separately fetched single-release JSON payload
 /// (such as `/releases/tags/dev` so a long-lived rolling `dev` release never falls off the list).
 pub fn find_update_with_extra(
@@ -318,7 +341,11 @@ pub fn find_update_with_extra(
         releases.push(extra_rel);
     }
 
-    let mut best: Option<(Option<SemVer>, usize, GhRelease)> = None;
+    // Track SemVer releases (total order) and rolling `dev` releases separately so selection
+    // is transitive and independent of the order returned by the GitHub API.
+    let mut best_semver: Option<(SemVer, GhRelease)> = None;
+    let mut best_rolling: Option<(usize, GhRelease)> = None;
+
     for (idx, rel) in releases.into_iter().enumerate() {
         if rel.draft {
             continue;
@@ -326,24 +353,35 @@ pub fn find_update_with_extra(
         if channel == Channel::Stable && rel.prerelease {
             continue;
         }
-        let parsed = SemVer::parse(&rel.tag_name);
-        // Rolling `dev` or `dev-<sha>` tags are eligible only on the Dev channel.
-        if parsed.is_none() && (channel != Channel::Dev || !is_dev_tag(&rel.tag_name)) {
-            continue;
-        }
-        let better = match &best {
-            None => true,
-            Some((best_ver, best_idx, best_rel)) => {
-                is_better_candidate(&parsed, idx, &rel, best_ver, *best_idx, best_rel)
+        if let Some(ver) = SemVer::parse(&rel.tag_name) {
+            if best_semver.as_ref().is_none_or(|(best_ver, _)| ver > *best_ver) {
+                best_semver = Some((ver, rel));
             }
-        };
-        if better {
-            best = Some((parsed, idx, rel));
+        } else if channel == Channel::Dev && is_dev_tag(&rel.tag_name) {
+            let better = best_rolling.as_ref().is_none_or(|(best_idx, best_rel)| {
+                let (cand_ts, best_ts) = (release_timestamp(&rel), release_timestamp(best_rel));
+                if !cand_ts.is_empty() && !best_ts.is_empty() && cand_ts != best_ts {
+                    cand_ts > best_ts
+                } else {
+                    idx < *best_idx
+                }
+            });
+            if better {
+                best_rolling = Some((idx, rel));
+            }
         }
     }
 
-    let Some((_, _, chosen)) = best else {
-        return Ok(None);
+    let chosen = match (best_semver, best_rolling) {
+        (Some((_, sem)), None) => sem,
+        (None, Some((_, dev))) => dev,
+        (Some((_, sem)), Some((_, dev))) => {
+            // On Channel::Dev, rolling `dev` is preferred over stable `vX.Y.Z` releases;
+            // a tagged SemVer prerelease `vX.Y.Z-*` only beats `dev` when its timestamp is strictly newer.
+            let (sem_ts, dev_ts) = (release_timestamp(&sem), release_timestamp(&dev));
+            if sem.prerelease && !sem_ts.is_empty() && !dev_ts.is_empty() && sem_ts > dev_ts { sem } else { dev }
+        }
+        (None, None) => return Ok(None),
     };
 
     if !is_release_applicable(&chosen, channel, current) {
@@ -374,43 +412,6 @@ fn release_timestamp(rel: &GhRelease) -> &str {
         .filter(|s| !s.is_empty())
         .max()
         .unwrap_or_else(|| rel.published_at.trim())
-}
-
-fn is_better_candidate(
-    cand_ver: &Option<SemVer>,
-    cand_idx: usize,
-    cand_rel: &GhRelease,
-    best_ver: &Option<SemVer>,
-    best_idx: usize,
-    best_rel: &GhRelease,
-) -> bool {
-    match (cand_ver, best_ver) {
-        (Some(a), Some(b)) => a > b,
-        // On Channel::Dev, rolling `dev` is the primary target over stable `vX.Y.Z` releases;
-        // a tagged SemVer prerelease `vX.Y.Z-*` only beats it when its timestamp is strictly newer.
-        (None, Some(_)) => {
-            if !best_rel.prerelease {
-                return true;
-            }
-            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
-            cand_ts.is_empty() || best_ts.is_empty() || cand_ts >= best_ts
-        }
-        (Some(_), None) => {
-            if !cand_rel.prerelease {
-                return false;
-            }
-            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
-            !cand_ts.is_empty() && !best_ts.is_empty() && cand_ts > best_ts
-        }
-        (None, None) => {
-            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
-            if !cand_ts.is_empty() && !best_ts.is_empty() && cand_ts != best_ts {
-                cand_ts > best_ts
-            } else {
-                cand_idx < best_idx
-            }
-        }
-    }
 }
 
 fn is_dev_tag(tag: &str) -> bool {

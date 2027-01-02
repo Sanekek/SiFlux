@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Optional archive version label (defaults to dev-<short-sha>)
+        description: Optional archive version label (defaults to dev)
         required: false
         type: string
 permissions:
@@ -174,7 +174,7 @@ jobs:
   publish:
     name: publish release
     needs: build
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master' }}
+    if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -229,8 +229,17 @@ jobs:
               --repository "$REPOSITORY" \
               --output "$RUNNER_TEMP/release-notes.md"
             if gh release view dev >/dev/null 2>&1; then
+              # Upload archives before SHA256SUMS.txt, and update the tag/notes last so clients
+              # never observe new checksums or commit metadata ahead of the matching binaries.
+              assets=()
+              for f in dist/*; do
+                if [ "$(basename "$f")" != "SHA256SUMS.txt" ]; then
+                  assets+=("$f")
+                fi
+              done
+              gh release upload dev "${assets[@]}" --clobber
+              gh release upload dev dist/SHA256SUMS.txt --clobber
               gh api -X PATCH "repos/${REPOSITORY}/git/refs/tags/dev" -f sha="$COMMIT" -F force=true
-              gh release upload dev dist/* --clobber
               gh release edit dev \
                 --target "$COMMIT" \
                 --title "SiFlux Dev (${SHORT_SHA})" \

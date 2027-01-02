@@ -81,9 +81,10 @@ pub struct Preferences {
     /// Check GitHub Releases in the background on startup.
     #[serde(default = "enabled")]
     auto_check_updates: bool,
-    /// Which release channel to check (stable or dev).
+    /// Which release channel to check (stable or dev). `None` in older preference
+    /// files preserves the running build's own channel.
     #[serde(default)]
-    update_channel: crate::update::Channel,
+    update_channel: Option<crate::update::Channel>,
     /// Optional release tag dismissed from the bottom status bar.
     #[serde(default)]
     skipped_update: Option<String>,
@@ -247,7 +248,7 @@ impl App {
                 helper: self.language.enabled,
             },
             auto_check_updates: self.updater.auto_check,
-            update_channel: self.updater.channel,
+            update_channel: Some(self.updater.channel),
             skipped_update: self.updater.skipped_tag.clone(),
         })
     }
@@ -293,7 +294,9 @@ impl App {
         self.editor.font_size = prefs.code.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self.editor.tab_width = prefs.code.tab_width.clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end());
         self.updater.auto_check = prefs.auto_check_updates;
-        self.updater.channel = prefs.update_channel;
+        if let Some(channel) = prefs.update_channel {
+            self.updater.channel = channel;
+        }
         self.updater.skipped_tag = prefs.skipped_update;
         Ok(())
     }

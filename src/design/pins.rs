@@ -521,12 +521,12 @@ pub fn i2c_pins(kind: &str) -> Option<[(u8, &'static str); 2]> {
 }
 
 /// What to do about SDA (0) or SCL (1) of a part that is not on its pin.
-pub(super) fn i2c_only(board: &str, pins: [(u8, &str); 2], line: usize, signal: &str) -> String {
+pub(super) fn i2c_only(pins: [(u8, &str); 2], line: usize, signal: &str) -> Issue {
     let [(_, data), (_, clock)] = pins;
-    format!(
-        "Board {board}, {}: I2C works on {data} (SDA) and {clock} (SCL) of this board only. Fix: connect {signal} directly to {}.",
-        owner(signal),
-        pins[line].1
+    Issue::warning(
+        vec![signal.to_owned()],
+        format!("{signal} must use {} for I2C", pins[line].1),
+        format!("Connect {signal} directly to {} (I2C uses {data} for SDA and {clock} for SCL).", pins[line].1),
     )
 }
 

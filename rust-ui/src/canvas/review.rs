@@ -210,9 +210,19 @@ impl Review {
             if self.after.info["ready"] == true {
                 ui.strong("Simulation pin plan");
                 ui.colored_label(MUTED, self.after.pin_plan());
-            } else if let Some(issue) = self.after.info["issue"].as_str().filter(|issue| !issue.is_empty()) {
-                ui.strong("Check wiring");
-                ui.colored_label(MUTED, issue);
+            } else {
+                let issues = embedded_lab::desktop::issues(&self.after.info);
+                if !issues.is_empty() {
+                    ui.strong("Check wiring");
+                    for issue in &issues {
+                        let color = match issue.severity {
+                            embedded_lab::desktop::IssueSeverity::Error => REMOVED,
+                            embedded_lab::desktop::IssueSeverity::Warning => AMBER,
+                            embedded_lab::desktop::IssueSeverity::Incomplete => MUTED,
+                        };
+                        ui.colored_label(color, issue.summary());
+                    }
+                }
             }
             if self.sketch {
                 ui.add_space(10.);

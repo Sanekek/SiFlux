@@ -14,12 +14,16 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    pub(in crate::design) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, String> {
+    pub(in crate::design) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, Issue> {
         let gpios: Vec<_> = graph.esp_adc.iter().copied().collect();
         let selected: BTreeSet<_> = gpios.iter().map(|n| format!("uno.GPIO{n}")).collect();
         for pin in &selected {
             if !nets.iter().any(|net| net.contains(pin)) {
-                return Err(format!("Wire {pin} or turn off ADC mode"));
+                return Err(Issue::incomplete(
+                    vec![pin.clone()],
+                    format!("{} is unwired", pin_name(&graph.parts["uno"], pin)),
+                    "Connect this pin or turn off ADC mode.",
+                ));
             }
         }
         let mut mask = ((1u32 << gpios.len()) - 1) as u16;
@@ -42,7 +46,12 @@ impl Plan {
                 if net.iter().any(|p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p))) {
                     for p in net {
                         if p.starts_with("uno.D") || (p.starts_with("uno.GPIO") && !selected.contains(p)) {
-                            return Err(format!("Separate {p} from the ADC network"));
+                            let label = pin_name(&graph.parts["uno"], p);
+                            return Err(Issue::warning(
+                                vec![p.clone()],
+                                format!("{label} cannot share an ADC network"),
+                                format!("Separate {label} from the ADC network."),
+                            ));
                         }
                         let id = owner(p);
                         let kind = graph.parts.get(id).map(|kind| component(kind).0).unwrap_or_default();
@@ -50,11 +59,13 @@ impl Plan {
                         if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
                             && let Some(pins) = i2c_pins(&graph.parts["uno"])
                         {
-                            return Err(i2c_only(&board_context(&graph.parts["uno"]), pins, at, p));
+                            return Err(i2c_only(pins, at, p));
                         }
                         if timed(kind) {
-                            return Err(format!(
-                                "Wire {id} ({kind}) to digital pins. Fix: move it from the analog input to a pin whose name starts with D."
+                            return Err(Issue::warning(
+                                vec![id.to_owned()],
+                                format!("{kind} {id} needs digital pins"),
+                                "Move it from the analog input to a digital pin.",
                             ));
                         }
                         if id != "uno" {
@@ -69,7 +80,10 @@ impl Plan {
         }
         let mut controls = BTreeMap::new();
         for id in &ids {
-            let kind = graph.parts.remove(id).ok_or("Missing ADC component")?;
+            let kind = graph
+                .parts
+                .remove(id)
+                .ok_or_else(|| Issue::error(vec![id.clone()], format!("Missing ADC component {id}"), ""))?;
             match component(&kind).0 {
                 kind if handle(kind).is_some() => {
                     controls.insert(id.clone(), kind.to_owned());
@@ -77,15 +91,21 @@ impl Plan {
                 "Resistor" | "Capacitor" | "Inductor" | "Diode" | "Schottky diode" | "Zener diode"
                 | "Junction" | "Battery" | "Fuse" => (),
                 other => {
-                    return Err(format!(
-                        "{other} does not work in an ADC network. Fix: remove it, or look at it in the Circuit tab only."
+                    return Err(Issue::warning(
+                        vec![id.clone()],
+                        format!("{other} {id} is not supported in an ADC network"),
+                        "Remove it from the ADC network, or inspect it in the Circuit tab.",
                     ));
                 }
             }
         }
         let inputs = split_off(nets, |p| p.starts_with("uno.A") || selected.contains(p) || ids.contains(owner(p)));
         if inputs.len() > 24 || controls.len() > 12 {
-            return Err("Live ADC supports 24 nets and 12 controls".into());
+            return Err(Issue::warning(
+                vec![],
+                "ADC network exceeds simulator limit",
+                "Live ADC supports at most 24 nets and 12 controls.",
+            ));
         }
         let reference_mv = if low_voltage(&graph.parts["uno"]) { 3300 } else { 5000 };
         Ok(Some(Self { gpios, reference_mv, mask, ids, controls, nets: inputs }))
@@ -184,7 +204,7 @@ mod tests {
 
     fn plan(g: &Value) -> Plan {
         let report = describe(g.to_string().as_bytes()).unwrap();
-        assert_eq!(report["ready"], true, "{}", report["issue"]);
+        assert_eq!(report["ready"], true, "{}", report["issues"]);
         serde_json::from_value(report["interactive"]["adc"].clone()).unwrap()
     }
 

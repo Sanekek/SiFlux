@@ -60,18 +60,18 @@ fn analog_examples_match_the_avr_board() {
         let low = embedded_lab::desktop::low_voltage(&embedded_lab::desktop::wiring_kind(board.id).unwrap());
         assert_eq!(app.board(), if low { named("uno") } else { board });
         let info = app.project.check().unwrap().unwrap();
-        assert_eq!(info["interactive"]["devices"]["MATRIX1"]["grid"], "1x4", "{board}: {}", info["issue"]);
+        assert_eq!(info["interactive"]["devices"]["MATRIX1"]["grid"], "1x4", "{board}: {}", info["issues"]);
         // This one works everywhere, on other pins and with less voltage.
         app.new_project("Sketch");
         app.select_board(board).unwrap();
         app.new_project("OLED");
         assert_eq!(app.board(), board);
         let info = app.project.check().unwrap().unwrap();
-        assert_eq!(info["interactive"]["devices"]["OLED1"]["oled"], "0x3C", "{board}: {}", info["issue"]);
+        assert_eq!(info["interactive"]["devices"]["OLED1"]["oled"], "0x3C", "{board}: {}", info["issues"]);
         app.new_project("LCD");
         assert_eq!(app.board(), if low { named("uno") } else { board });
         let info = app.project.check().unwrap().unwrap();
-        assert_eq!(info["interactive"]["devices"]["LCD1"]["lcd"], "0x27", "{board}: {}", info["issue"]);
+        assert_eq!(info["interactive"]["devices"]["LCD1"]["lcd"], "0x27", "{board}: {}", info["issues"]);
     }
     app.new_project("Light");
     assert_eq!(app.board().id, "mega2560");
@@ -107,7 +107,7 @@ fn esp_analog_examples_follow_every_profile_and_solve_standalone() {
         for &(key, _) in crate::project::ESP_ANALOG_EXAMPLES {
             let mut project = Project::new_for(key, Some(board));
             let checked = project.check().unwrap().unwrap();
-            assert_eq!(checked["ready"], true, "{board} {key}: {}", checked["issue"]);
+            assert_eq!(checked["ready"], true, "{board} {key}: {}", checked["issues"]);
             assert_eq!(checked["graph"]["parts"]["uno"], format!("ESP {board}"));
             assert_eq!(checked["interactive"]["adc"]["gpios"], json!([pin]));
             assert!(checked["interactive"]["inputs"].as_object().unwrap().is_empty());
@@ -207,7 +207,7 @@ fn esp_adc_pin_mode_round_trip() {
         frame(&mut app, &ctx, vec![]);
         dialog_click(&mut app, &ctx, action);
         let info = app.project.check().unwrap().unwrap();
-        assert_eq!(info["ready"], true, "{}", info["issue"]);
+        assert_eq!(info["ready"], true, "{}", info["issues"]);
         if action.starts_with("Use digital") {
             assert!(info["interactive"].get("adc").is_none());
             assert_eq!(info["interactive"]["inputs"]["RV1"]["pin"], 36);

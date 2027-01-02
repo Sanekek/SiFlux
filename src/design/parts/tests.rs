@@ -18,14 +18,14 @@ fn check(graph: &Value) -> Value {
 
 fn plan(graph: &Value) -> Value {
     let report = check(graph);
-    assert_eq!(report["ready"], true, "{}", report["issue"]);
+    assert_eq!(report["ready"], true, "{}", summarize_issues(&issues(&report)));
     report["interactive"].clone()
 }
 
 fn issue(graph: &Value) -> String {
     let report = check(graph);
     assert_eq!(report["ready"], false, "{}", report["interactive"]);
-    report["issue"].as_str().unwrap().to_owned()
+    summarize_issues(&issues(&report))
 }
 
 fn level(start: i16) -> Value {
@@ -134,7 +134,7 @@ fn slide_switch_works_across_the_supply_or_from_one_side() {
     assert!(issue(&open).contains("s.1 or s.2"));
     // Moving between supply and ground never joins them, but a short on either side is reported.
     let short = circuit(&[("s", "Slide switch")], &["uno.5V - s.C", "s.1 - uno.D2", "s.2 - uno.GND"]);
-    assert!(issue(&short).contains("switches closed"));
+    assert!(issue(&short).contains("when switches close"));
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn sensors_drive_digital_pins_themselves() {
         graph["parts"]["r"] = json!("Resistor");
         graph["layout"]["r"] = json!([0, 0]);
         graph["wires"].as_array_mut().unwrap().extend([json!(["r.1", "s.OUT"]), json!(["r.2", "uno.5V"])]);
-        assert!(issue(&graph).contains("without a pull-up"), "{kind}");
+        assert!(issue(&graph).contains("should not use a pull resistor"), "{kind}");
     }
 }
 
@@ -216,7 +216,7 @@ fn rgb_led_uses_one_pin_and_resistor_per_color() {
     let bare = circuit(&[("led", "RGB LED")], &["uno.D9 - led.R", "led.K - uno.GND"]);
     assert!(issue(&bare).contains("series resistor"));
     let dark = circuit(&[("led", "RGB LED")], &["led.K - uno.GND"]);
-    assert!(issue(&dark).contains("led.R, led.G or led.B"));
+    assert!(issue(&dark).contains("led.R, led.G, or led.B"));
 }
 
 const SERVO: [&str; 3] = ["uno.5V - arm.VCC", "uno.D9 - arm.SIG", "arm.GND - uno.GND"];
@@ -252,11 +252,11 @@ fn servos_and_distance_sensors_get_their_own_pins() {
 fn wrong_wires_of_servos_and_distance_sensors_are_explained() {
     let servo = |wires: [&str; 3]| issue(&circuit(&[("arm", "Servo")], &wires));
     let weak = servo(["uno.3V3 - arm.VCC", SERVO[1], SERVO[2]]);
-    assert!(weak.contains("Wire arm.VCC to 5V"), "{weak}");
+    assert!(weak.contains("Connect arm.VCC to 5V"), "{weak}");
     let analog = servo([SERVO[0], "uno.A0 - arm.SIG", SERVO[2]]);
-    assert!(analog.contains("Wire arm (Servo) to digital pins"), "{analog}");
+    assert!(analog.contains("Servo arm needs digital pins"), "{analog}");
     let high = servo([SERVO[0], SERVO[1], "arm.GND - uno.D4"]);
-    assert!(high.contains("Wire arm.GND to board GND"), "{high}");
+    assert!(high.contains("arm.GND is not connected to GND"), "{high}");
 
     let eye = |wires: [&str; 4]| issue(&circuit(&[("eye", "Distance sensor")], &wires));
     let shared = eye([EYE[0], EYE[1], "uno.D7 - eye.ECHO", EYE[3]]);
@@ -266,11 +266,11 @@ fn wrong_wires_of_servos_and_distance_sensors_are_explained() {
     let missing = issue(&circuit(&[("eye", "Distance sensor")], &EYE[..3]));
     assert!(missing.contains("eye.GND"), "{missing}");
     let behind = relay(&[("arm", "Servo")], &["uno.5V - k.COM", "k.NO - arm.VCC", SERVO[1], SERVO[2]]);
-    assert!(issue(&behind).contains("from the switched side"));
+    assert!(issue(&behind).contains("switched side of a relay"));
 
     let mut esp = circuit(&[("arm", "Servo")], &["uno.3V3 - arm.VCC", "uno.GPIO4 - arm.SIG", "arm.GND - uno.GND"]);
     esp["parts"]["uno"] = json!(wiring_kind("esp32"));
-    assert!(issue(&esp).contains("ESP32 simulator has no exact pulses for a servo"));
+    assert!(issue(&esp).contains("ESP32 simulator cannot time a servo"));
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn led_matrices_share_clock_and_data_but_not_cs() {
     // The resistor of an LED on the same pin is not one in the signal.
     let led = [("a", "LED matrix"), ("r", "Resistor"), ("l", "LED")];
     let led = issue(&circuit(&led, &[&MATRIX[..], &["uno.D13 - r.1", "r.2 - l.A", "l.K - uno.GND"]].concat()));
-    assert!(led.contains("D13 shared by a.CLK and l"), "{led}");
+    assert!(led.contains("D13 is shared by a.CLK and l"), "{led}");
 }
 
 #[test]
@@ -349,9 +349,9 @@ fn led_matrices_need_five_volts_and_an_avr_board() {
         issue(&circuit(&[("a", "LED matrix")], &wires))
     };
     let weak = with("VCC", "uno.3V3 - a.VCC");
-    assert!(weak.contains("Wire a.VCC to 5V"), "{weak}");
+    assert!(weak.contains("Connect a.VCC to 5V"), "{weak}");
     let analog = with("CS", "uno.A0 - a.CS");
-    assert!(analog.contains("Wire a (LED matrix) to digital pins"), "{analog}");
+    assert!(analog.contains("LED matrix a needs digital pins"), "{analog}");
     let missing = issue(&circuit(&[("a", "LED matrix")], &MATRIX[..4]));
     assert!(missing.contains("a.VCC"), "{missing}");
 
@@ -365,7 +365,7 @@ fn led_matrices_need_five_volts_and_an_avr_board() {
     let mut esp = circuit(&[("a", "LED matrix"), ("b", "Battery")], &[&pins[..], &supply].concat());
     esp["parts"]["uno"] = json!(wiring_kind("esp32"));
     let esp = issue(&esp);
-    assert!(esp.contains("ESP32 simulator has no exact pulses for an LED matrix"), "{esp}");
+    assert!(esp.contains("ESP32 simulator cannot time an LED matrix"), "{esp}");
 }
 
 const OLED_WIRES: [&str; 4] = ["uno.A4 - a.SDA", "uno.A5 - a.SCL", "a.GND - uno.GND", "uno.5V - a.VCC"];
@@ -409,7 +409,7 @@ fn oled_displays_work_on_the_i2c_pins() {
 
 #[test]
 fn oled_displays_say_where_they_belong() {
-    let place = "I2C works on A4 (SDA) and A5 (SCL) of this board only. Fix: connect a.SDA directly to A4.";
+    let place = "Connect a.SDA directly to A4 (I2C uses A4 for SDA and A5 for SCL).";
     for wrong in ["uno.D2 - a.SDA", "uno.A0 - a.SDA"] {
         let text = issue(&oled("SDA", wrong));
         assert!(text.contains(place), "{text}");
@@ -421,16 +421,16 @@ fn oled_displays_say_where_they_belong() {
         let mut graph = circuit(&[("a", OLED), ("r", "Resistor")], &wires);
         graph["parts"]["uno"] = json!(wiring_kind(board));
         let text = issue(&graph);
-        let place = if board == "mega2560" { "connect a.SDA directly to D20" } else { place };
+        let place = if board == "mega2560" { "Connect a.SDA directly to D20" } else { place };
         assert!(text.contains(place), "{board} {pin}: {text}");
     }
     let supply = issue(&oled("VCC", "uno.D7 - a.VCC"));
-    assert!(supply.contains("Wire a.VCC to a supply"), "{supply}");
+    assert!(supply.contains("a.VCC is not connected to a supply"), "{supply}");
     let mut esp =
         circuit(&[("a", OLED)], &["uno.GPIO21 - a.SDA", "uno.GPIO22 - a.SCL", "uno.3V3 - a.VCC", OLED_WIRES[2]]);
     esp["parts"]["uno"] = json!(wiring_kind("esp32"));
     let esp = issue(&esp);
-    assert!(esp.contains("ESP32 simulator has nothing on its I2C bus"), "{esp}");
+    assert!(esp.contains("ESP32 simulator does not support I2C"), "{esp}");
 }
 
 #[test]
@@ -450,13 +450,17 @@ fn an_i2c_bus_has_room_for_more() {
     let knob = |pin: &str| with(&[("p", "Potentiometer")], &["p.1 - uno.5V", "p.2 - uno.GND", pin]);
     assert_eq!(plan(&knob("p.W - uno.A0"))["adc"]["mask"], 1);
     let shared = issue(&knob("p.W - uno.A4"));
-    let apart = "pin A4: A4 shared by a.SDA and p · use separate pins. Fix: connect p to another pin.";
+    let apart = "A4 is shared by a.SDA and p · Connect p to another pin.";
     assert!(shared.contains(apart), "{shared}");
     let light = with(
         &[("p", "Photoresistor"), ("r", "Resistor")],
         &["p.1 - uno.5V", "p.2 - uno.A4", "r.1 - uno.A4", "r.2 - uno.GND"],
     );
     assert!(issue(&light).contains(apart), "{}", issue(&light));
+    // Sharing A4 between an I2C display and an LED targets uno.A4 rather than its uno.D18 alias.
+    let shared_led = with(&[("l", "LED"), ("r", "Resistor")], &["uno.A4 - r.1", "r.2 - l.A", "l.K - uno.GND"]);
+    let shared_issues = issues(&check(&shared_led));
+    assert_eq!(shared_issues[0].targets[0], "uno.A4", "{shared_issues:?}");
 }
 
 #[test]
@@ -473,24 +477,24 @@ fn lcd_displays_need_five_volts_and_their_own_address() {
         assert_eq!(describe(graph.to_string().as_bytes()).is_ok(), fine, "{address}");
     }
     let place = issue(&lcd("SDA", "uno.D2 - a.SDA"));
-    assert!(place.contains("Fix: connect a.SDA directly to A4."), "{place}");
+    assert!(place.contains("Connect a.SDA directly to A4"), "{place}");
     let supply = issue(&lcd("VCC", "uno.3V3 - a.VCC"));
-    assert!(supply.contains("connect a.VCC to 5V"), "{supply}");
+    assert!(supply.contains("Connect a.VCC to 5V"), "{supply}");
     let mut low = lcd("VCC", "uno.3V3 - a.VCC");
     low["parts"]["uno"] = json!(wiring_kind("pro328-8"));
-    assert!(issue(&low).contains("An LCD display needs 5 V"));
+    assert!(issue(&low).contains("LCD display a needs 5 V"));
     let mut esp =
         circuit(&[("a", LCD)], &["uno.GPIO21 - a.SDA", "uno.GPIO22 - a.SCL", "uno.3V3 - a.VCC", OLED_WIRES[2]]);
     esp["parts"]["uno"] = json!(wiring_kind("esp32"));
     let esp = issue(&esp);
-    assert!(esp.contains("choose an AVR board to simulate an LCD display"), "{esp}");
+    assert!(esp.contains("Choose an AVR board to simulate it"), "{esp}");
 
     let second = ["a.SDA - b.SDA", "a.SCL - b.SCL", "uno.GND - b.GND", "a.VCC - b.VCC"];
     let mut both = circuit(&[("a", OLED), ("b", LCD)], &[&OLED_WIRES, &second[..]].concat());
     assert_eq!(plan(&both)["devices"]["b"], json!({"SCL":19,"SDA":18,"lcd":"0x27"}));
     both["properties"] = json!({"b":{"address":"0x3C"}});
     let same = issue(&both);
-    assert!(same.contains("a and b both have the I2C address 0x3C"), "{same}");
+    assert!(same.contains("a and b share I2C address 0x3C"), "{same}");
 }
 
 const RELAY: [&str; 3] = ["uno.5V - k.VCC", "uno.D7 - k.IN", "k.GND - uno.GND"];
@@ -532,16 +536,23 @@ fn relay_loads_are_checked_in_every_state() {
     let short = relay(&[], &["uno.5V - k.COM", "k.NO - uno.GND"]);
     let text = issue(&short);
     assert!(text.contains("Short circuit when k switches on"), "{text}");
+    let short_z = circuit(
+        &[("z1", "Relay")],
+        &["uno.5V - z1.VCC", "uno.D7 - z1.IN", "z1.GND - uno.GND", "uno.5V - z1.COM", "z1.NO - uno.GND"],
+    );
+    let z_issues = issues(&check(&short_z));
+    assert_eq!(z_issues[0].targets, ["uno.5V"]);
+    assert!(!z_issues[0].title.contains("uno.5V"), "{z_issues:?}");
     let short = relay(&[], &["uno.5V - k.COM", "k.NC - uno.GND"]);
     assert!(issue(&short).contains("Short circuit with the relays off"));
     let bare = relay(&[("l", "LED")], &["uno.5V - k.COM", "k.NO - l.A", "l.K - uno.GND"]);
-    assert!(issue(&bare).contains("add a series resistor"));
+    assert!(issue(&bare).contains("Add a series resistor"));
     let pin = relay(&[("r", "Resistor")], &["uno.D3 - k.COM", "k.NO - r.1", "r.2 - uno.GND"]);
-    assert!(issue(&pin).contains("Separate uno.D3 from the switched side"));
+    assert!(issue(&pin).contains("D3 cannot share the switched side"));
     let button = relay(&[("s", "Switch")], &["uno.5V - k.COM", "k.NO - s.A", "s.B - uno.GND"]);
-    assert!(issue(&button).contains("off the switched side"));
+    assert!(issue(&button).contains("switched side of a relay"));
     let direct = circuit(&[("m", "DC motor")], &["uno.D3 - m.+", "m.- - uno.GND"]);
-    assert!(issue(&direct).contains("cannot power a motor"));
+    assert!(issue(&direct).contains("cannot be powered by a digital pin"));
     let mut zener = circuit(&[("z", "Zener diode"), ("r", "Resistor")], &["uno.D3 - r.1", "r.2 - z.K"]);
     zener["wires"].as_array_mut().unwrap().push(json!(["z.A", "uno.GND"]));
     assert!(issue(&zener).contains("Zener"));
@@ -686,5 +697,5 @@ fn analog_inputs_accept_the_new_sensors() {
     assert!(read(&[("s", 950)]).unwrap_err().contains("between 10 and 90"));
     assert!(read(&[("sw", 500)]).is_err());
     let relay = circuit(&[("k", "Relay")], &["uno.A0 - k.IN", "uno.5V - k.VCC", "k.GND - uno.GND"]);
-    assert!(issue(&relay).contains("Relay does not work in an ADC network"));
+    assert!(issue(&relay).contains("Relay k is not supported in an ADC network"));
 }

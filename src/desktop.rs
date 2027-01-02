@@ -8,11 +8,11 @@ use crate::boards;
 pub use crate::boards::{Board, Choice, Family, Setting, added};
 pub use crate::design::{
     Address, ESP_ADC2_FIRMWARE_RESTRICTED, EspAdc, EspAdcCapability, EspAdcFirmware, EspGpioDirection, Grid,
-    Handle, MAX_EDITS, Place, Rows, SIDE, Start, UNCHANGED, analog, analog_only, analog_range, apply_patch,
-    board_pin, check_reply_syntax, describe, esp_adc, esp_adc_capability, esp_adc_pin, esp_gpio_direction,
-    flash_pin, handle, i2c_address, i2c_pins, load, low_voltage, own_pin_numbers, part_active, part_offset,
-    part_terminals, part_value, pin_name, pin_note, printed_name, project, simulated_serial, unit, wiring_board,
-    wiring_family, wiring_kind, wiring_pin,
+    Handle, Issue, IssueSeverity, MAX_EDITS, Place, Rows, SIDE, Start, UNCHANGED, analog, analog_only,
+    analog_range, apply_patch, board_pin, check_reply_syntax, describe, esp_adc, esp_adc_capability, esp_adc_pin,
+    esp_gpio_direction, flash_pin, handle, i2c_address, i2c_pins, issues, load, low_voltage, own_pin_numbers,
+    part_active, part_offset, part_terminals, part_value, pin_name, pin_note, printed_name, project,
+    simulated_serial, summarize_issues, unit, wiring_board, wiring_family, wiring_kind, wiring_pin,
 };
 pub use crate::live::debug;
 pub use crate::live::display;
@@ -377,7 +377,8 @@ pub fn check_file_paths<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<
 fn validated_panel(data: &Value) -> Result<Panel> {
     let mut checked = crate::design::describe(&serde_json::to_vec(data)?)?;
     if checked["ready"] != true {
-        return Err(checked["issue"].to_string().into());
+        let message = crate::design::summarize_issues(&crate::design::issues(&checked));
+        return Err(if message.is_empty() { "Circuit is not ready to simulate.".into() } else { message.into() });
     }
     Ok(serde_json::from_value(checked["interactive"].take())?)
 }

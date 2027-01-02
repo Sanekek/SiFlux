@@ -17,7 +17,7 @@ const SIDE: f32 = 132.;
 const ROW: f32 = 53.;
 /// Every section fits, so the window keeps its size.
 const HEIGHT: f32 = 8. * ROW + 8.;
-const SECTIONS: [&str; 4] = ["Editor", "Assistant", "Boards", "Developer"];
+const SECTIONS: [&str; 5] = ["Editor", "Assistant", "Boards", "Updates", "Developer"];
 
 #[derive(Default)]
 pub struct Window {
@@ -101,6 +101,7 @@ impl App {
                 switch(ui, "Ask before upload and serial", "Shows the port and what will be written.", hint, on);
                 None
             }
+            3 => self.updates_choices(ui, &mut choices),
             _ => {
                 switch(ui, "Dev menu", "Sample windows and Restart app.", "", &mut choices.dev);
                 None
@@ -112,9 +113,13 @@ impl App {
                 ui.painter().layout(window.error.clone(), FontId::monospace(12.), AMBER, content.width() - 28.);
             ui.painter().galley(at - vec2(0., text.size().y), text, AMBER);
         }
-        if choices != self.choices() {
+        let old_choices = self.choices();
+        if choices != old_choices {
             let saved = self.save_choices(choices);
             window.error = saved.err().map(|e| format!("Could not save this. {e}")).unwrap_or_default();
+            if window.error.is_empty() && choices.update_channel != old_choices.update_channel {
+                self.updater.reset_for_channel_change(ui.ctx());
+            }
         }
         if let Some(open) = next {
             self.dialog = Some(open(Dialog::Preferences(std::mem::take(window))));
@@ -257,6 +262,38 @@ impl App {
                 .then_some((|back| Dialog::ExternalApps(External::over(back))) as fn(Dialog) -> Dialog)
         })
         .inner
+    }
+
+    fn updates_choices(&mut self, ui: &mut Ui, choices: &mut Choices) -> Option<fn(Dialog) -> Dialog> {
+        let hint =
+            "Checks GitHub Releases in the background shortly after startup. Never installs without your click.";
+        switch(
+            ui,
+            "Check for updates automatically",
+            "Shows a link in the bottom bar when a new build is ready.",
+            hint,
+            &mut choices.auto_check_updates,
+        );
+        let channel_detail = if choices.update_channel == crate::update::Channel::Dev {
+            "Dev builds are pre-releases and may be unstable."
+        } else {
+            "Stable tracks tagged releases. Dev includes pre-releases."
+        };
+        let (place, _) =
+            row(ui, "Release channel", channel_detail, "You can switch between Stable and Dev at any time.");
+        let at = Align2::RIGHT_CENTER.anchor_size(place.right_center(), vec2(118., 22.));
+        ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
+            if let Some(ch) = super::update::channel_toggle(ui, choices.update_channel, true) {
+                choices.update_channel = ch;
+            }
+        });
+        let detail =
+            format!("Current build: {} ({})", self.updater.build.version, self.updater.build.channel.label());
+        if button(ui, "Updates", &detail, "Check now") {
+            self.updater.start_check(ui.ctx(), true);
+            return Some(|_| Dialog::Update);
+        }
+        None
     }
 }
 

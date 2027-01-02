@@ -12,7 +12,7 @@ everything. Windows and macOS lack a few features, see
 | `src/` | `embedded-lab` | `boards` ([boards](docs/boards.md)), `design`, `live` ([simulation](docs/simulation.md)), `desktop` (`ports`: [hardware](docs/hardware.md)), `language`, `library`, `process`, `platform` |
 | `avr/` | `siflux-avr` | Dependency-free AVR simulator ([avr](docs/avr.md)) |
 | `wires/` | `siflux-wires` | Dependency-free schematic wire router ([design](docs/design.md#wires)) |
-| `rust-ui/src/` | `siflux` | `app`, `shell`, `editor`, `canvas` ([design](docs/design.md)), `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant` ([assistant](docs/assistant.md)), `markdown`, `device` ([hardware](docs/hardware.md)), `setup` ([setup](docs/setup.md)), `licenses`, `tests` |
+| `rust-ui/src/` | `siflux` | `app`, `shell`, `editor`, `canvas` ([design](docs/design.md)), `run`, `project`, `libraries`, `more_boards`, `debugger`, `assistant` ([assistant](docs/assistant.md)), `markdown`, `device` ([hardware](docs/hardware.md)), `setup` ([setup](docs/setup.md)), `update` ([updates](docs/desktop.md#updates)), `licenses`, `tests` |
 | `tools/` | — | Pinned downloads, ESP32 simulator installer, QEMU additions, license texts |
 | `tests/` | — | Rust and Python tests |
 | `fixtures/` | — | Sample sketches and circuits |
@@ -98,6 +98,7 @@ matching check in [docs/testing.md](docs/testing.md) (docs:
   instead of `AGENTS.md`. `tools/check_docs.py` enforces these budgets. Keep
   generated/binary/fixture noise out of search via `.ignore`.
 - UI changes follow [design](docs/design.md) and `rust-ui/src/theme.rs`.
+- Release packaging (`release.yml`, `package_release.py`) and `rust-ui/src/update.rs` share `SIFLUX_BUILD_*` env vars, `SHA256SUMS.txt` verification, and exact asset names; keep them in sync ([updates](docs/desktop.md#updates)).
 
 ## Safety
 

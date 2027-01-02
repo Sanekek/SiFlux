@@ -21,6 +21,7 @@ mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod update;
 
 use app::{App, FileClipboard, dialogs::Dialog};
 use eframe::egui::ViewportBuilder;
@@ -55,6 +56,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn desktop(launch: Option<std::path::PathBuf>) -> eframe::Result {
+    update::cleanup_old_binary();
     let (book, sketch_launch) = match launch {
         Some(path) => match project::store::detect_folder(&path) {
             Ok(project::store::FolderKind::Book(book)) => (Ok(book), None),

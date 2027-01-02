@@ -78,6 +78,15 @@ pub struct Preferences {
     keep_thinking: bool,
     #[serde(default)]
     code: CodePrefs,
+    /// Check GitHub Releases in the background on startup.
+    #[serde(default = "enabled")]
+    auto_check_updates: bool,
+    /// Which release channel to check (stable or dev).
+    #[serde(default)]
+    update_channel: crate::update::Channel,
+    /// Optional release tag dismissed from the bottom status bar.
+    #[serde(default)]
+    skipped_update: Option<String>,
 }
 
 fn enabled() -> bool {
@@ -111,6 +120,8 @@ pub struct Choices {
     pub auto: bool,
     pub helper: bool,
     pub confirm_hardware: bool,
+    pub auto_check_updates: bool,
+    pub update_channel: crate::update::Channel,
     pub dev: bool,
 }
 
@@ -125,6 +136,8 @@ impl App {
             auto: self.agent.auto.on,
             helper: self.language.enabled,
             confirm_hardware: self.confirm_hardware,
+            auto_check_updates: self.updater.auto_check,
+            update_channel: self.updater.channel,
             dev: self.dev,
         }
     }
@@ -139,10 +152,14 @@ impl App {
             auto,
             helper,
             confirm_hardware,
+            auto_check_updates,
+            update_channel,
             dev,
         } = choices;
         (self.ai_disabled, self.save_chats, self.confirm_hardware, self.dev) =
             (!ai, save_chats, confirm_hardware, dev);
+        self.updater.auto_check = auto_check_updates;
+        self.updater.channel = update_channel;
         self.agent.keep_thinking = keep_thinking;
         self.agent.set_hides_secrets(hides_secrets);
         self.agent.set_calculates(calculates);
@@ -229,6 +246,9 @@ impl App {
                 tab_width: self.editor.tab_width,
                 helper: self.language.enabled,
             },
+            auto_check_updates: self.updater.auto_check,
+            update_channel: self.updater.channel,
+            skipped_update: self.updater.skipped_tag.clone(),
         })
     }
 
@@ -272,6 +292,9 @@ impl App {
         self.language.enabled = prefs.code.helper;
         self.editor.font_size = prefs.code.font_size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
         self.editor.tab_width = prefs.code.tab_width.clamp(*TAB_WIDTHS.start(), *TAB_WIDTHS.end());
+        self.updater.auto_check = prefs.auto_check_updates;
+        self.updater.channel = prefs.update_channel;
+        self.updater.skipped_tag = prefs.skipped_update;
         Ok(())
     }
 }

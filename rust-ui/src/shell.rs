@@ -724,17 +724,31 @@ impl App {
         let line = if self.editor.notice.is_empty() { &self.notice } else { &self.editor.notice };
         ui.interact(status, ui.id().with("status"), Sense::hover()).on_hover_text(line);
         let undo = self.can_undo().then(|| small("Undo", SIM));
-        let beside = undo.as_ref().map_or(0., |label| label.size().x + 12.);
+        let update_text = self.updater.banner_label();
+        let update = update_text.as_deref().map(|text| small(text, SIM));
+        let beside = undo.as_ref().map_or(0., |label| label.size().x + 12.)
+            + update.as_ref().map_or(0., |label| label.size().x + 16.);
         let font = FontId::monospace(12.);
-        let line = if undo.is_some() { &fit_label(&p, line, &font, status.width() - beside) } else { line };
+        let line =
+            if beside > 0. { &fit_label(&p, line, &font, (status.width() - beside).max(40.)) } else { line };
         let notice = small(line, MUTED);
         let width = notice.size().x + beside;
         let at = status.left_center() - vec2(0., notice.size().y / 2.);
+        let mut cursor_x = at.x + notice.size().x;
         p.galley(at, notice, MUTED);
-        if let Some(label) = undo
-            && link(ui, &p, at + vec2(width - label.size().x, 0.), "Undo", SIM, "Undo this")
-        {
-            self.undo();
+        if let Some(label) = undo {
+            cursor_x += 12.;
+            if link(ui, &p, pos2(cursor_x, at.y), "Undo", SIM, "Undo this") {
+                self.undo();
+            }
+            cursor_x += label.size().x;
+        }
+        if let (Some(text), Some(label)) = (update_text, update) {
+            cursor_x += 16.;
+            if link(ui, &p, pos2(cursor_x, at.y), &text, SIM, "Open Updates") {
+                self.open_updates(ui.ctx(), false);
+            }
+            let _ = label;
         }
         const GAP: f32 = 50.;
         let (apps, color) =

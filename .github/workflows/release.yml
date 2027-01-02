@@ -1,6 +1,8 @@
 name: Release
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -11,6 +13,9 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
 defaults:
   run:
     shell: bash
@@ -33,7 +38,39 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release
-          save-if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          save-if: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master' }}
+      - name: Resolve release version and channel
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${COMMIT:0:7}"
+          if [ "$REF_TYPE" = tag ]; then
+            ARCHIVE_VERSION="$REF_NAME"
+            BUILD_VERSION="$REF_NAME"
+            if [[ "$REF_NAME" == *-* ]]; then
+              CHANNEL="dev"
+            else
+              CHANNEL="stable"
+            fi
+          elif [ -n "$INPUT_VERSION" ]; then
+            ARCHIVE_VERSION="$INPUT_VERSION"
+            BUILD_VERSION="$INPUT_VERSION"
+            CHANNEL="dev"
+          else
+            # Rolling dev release on master uses archive tag "dev" so asset names stay stable for in-app updates.
+            ARCHIVE_VERSION="dev"
+            BUILD_VERSION="dev-${SHORT_SHA}"
+            CHANNEL="dev"
+          fi
+          {
+            echo "RELEASE_VERSION=$ARCHIVE_VERSION"
+            echo "SIFLUX_BUILD_VERSION=$BUILD_VERSION"
+            echo "SIFLUX_BUILD_COMMIT=$SHORT_SHA"
+            echo "SIFLUX_BUILD_CHANNEL=$CHANNEL"
+          } >> "$GITHUB_ENV"
       - name: Fetch locked crates
         run: |
           rustc -Vv
@@ -50,22 +87,11 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           BINARY: ${{ matrix.binary }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
           COMMIT: ${{ github.sha }}
         run: |
-          if [ "$REF_TYPE" = tag ]; then
-            VERSION="$REF_NAME"
-          elif [ -n "$INPUT_VERSION" ]; then
-            VERSION="$INPUT_VERSION"
-          else
-            VERSION="dev-${COMMIT:0:7}"
-          fi
-          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
           python3 .github/scripts/package_release.py package \
             --target "$TARGET" \
-            --version "$VERSION" \
+            --version "$RELEASE_VERSION" \
             --binary "$BINARY" \
             --repo-root . \
             --commit "$COMMIT" \
@@ -146,9 +172,9 @@ jobs:
           retention-days: 14
 
   publish:
-    name: publish draft release
+    name: publish release
     needs: build
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -165,29 +191,57 @@ jobs:
           pattern: siflux-*
           path: dist
           merge-multiple: true
-      - name: Generate checksums and draft release
+      - name: Generate checksums and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
         run: |
           python3 .github/scripts/package_release.py checksums \
             --dist-dir dist \
             --output dist/SHA256SUMS.txt
-          python3 .github/scripts/package_release.py notes \
-            --version "$TAG" \
-            --commit "$COMMIT" \
-            --repository "$REPOSITORY" \
-            --output "$RUNNER_TEMP/release-notes.md"
-          args=(
-            "$TAG"
-            dist/*
-            --draft
-            --title "SiFlux $TAG"
-            --notes-file "$RUNNER_TEMP/release-notes.md"
-          )
-          if [[ "$TAG" == *-* ]]; then
-            args+=(--prerelease)
+          if [ "$REF_TYPE" = tag ]; then
+            TAG="$REF_NAME"
+            python3 .github/scripts/package_release.py notes \
+              --version "$TAG" \
+              --commit "$COMMIT" \
+              --repository "$REPOSITORY" \
+              --output "$RUNNER_TEMP/release-notes.md"
+            args=(
+              "$TAG"
+              dist/*
+              --draft
+              --title "SiFlux $TAG"
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+            )
+            if [[ "$TAG" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "${args[@]}"
+          else
+            # Rolling dev pre-release built automatically from master.
+            SHORT_SHA="${COMMIT:0:7}"
+            python3 .github/scripts/package_release.py notes \
+              --version "dev" \
+              --commit "$COMMIT" \
+              --repository "$REPOSITORY" \
+              --output "$RUNNER_TEMP/release-notes.md"
+            if gh release view dev >/dev/null 2>&1; then
+              gh release upload dev dist/* --clobber
+              gh release edit dev \
+                --target "$COMMIT" \
+                --title "SiFlux Dev (${SHORT_SHA})" \
+                --notes-file "$RUNNER_TEMP/release-notes.md" \
+                --prerelease \
+                --latest=false
+            else
+              gh release create dev dist/* \
+                --target "$COMMIT" \
+                --title "SiFlux Dev (${SHORT_SHA})" \
+                --notes-file "$RUNNER_TEMP/release-notes.md" \
+                --prerelease \
+                --latest=false
+            fi
           fi
-          gh release create "${args[@]}"

@@ -7,7 +7,7 @@ mod parts;
 mod pins;
 mod proposal;
 pub use diagnostics::{Issue, IssueSeverity, issues, summarize_issues};
-use diagnostics::{collect_static_issues, supply_conflicts, wiring_issues};
+use diagnostics::{collect_static_issues, supply_conflicts, wired_subset, wiring_issues};
 pub use grid::{Grid, Place, Rows, SIDE};
 use parts::*;
 pub use parts::{Handle, Start, handle, part_active, unit};
@@ -401,14 +401,14 @@ impl Design {
     }
 
     // Compare complete nets, so a stray branch cannot silently disappear.
-    fn interactive(&self, nets: &Nets) -> Result<Value, Issue> {
+    fn interactive(&self, nets: &Nets) -> Result<Value, Vec<Issue>> {
         // Allow observing a standalone board without external components.
         if self.esp_adc.is_empty() && self.parts.len() == 1 && self.wires.is_empty() {
             return Ok(json!({"inputs":{}, "outputs":{}}));
         }
         let mut digital = self.clone();
         let mut wires = nets.clone();
-        let loads = load::Plan::partition(&mut digital, &mut wires)?;
+        let loads = load::Plan::partition(&mut digital, &mut wires).map_err(|e| vec![e])?;
         // The usual I2C pins of many boards are analog inputs too.
         let aliases = adc_pins(wiring_board(&self.parts["uno"]).unwrap_or_default());
         for net in &mut wires {
@@ -422,20 +422,20 @@ impl Design {
                         *id != "uno" && !matches!(kind, OLED | LCD | "Resistor" | "Junction")
                     };
                     if let Some(id) = net.iter().map(|pin| owner(pin)).find(shares) {
-                        return Err(Issue::warning(
+                        return Err(vec![Issue::warning(
                             vec![format!("uno.A{n}"), id.to_owned()],
                             format!("A{n} is shared by {line} and {id}"),
                             format!("Connect {id} to another pin."),
-                        ));
+                        )]);
                     }
                     net.insert(format!("uno.D{digital}"));
                 }
             }
         }
-        let adc = analog::adc::Plan::partition(&mut digital, &mut wires)?;
+        let adc = analog::adc::Plan::partition(&mut digital, &mut wires).map_err(|e| vec![e])?;
         let mut plan = digital.channels(&wires, adc)?;
         if let Some(loads) = loads {
-            loads.check(self)?;
+            loads.check(self).map_err(|e| vec![e])?;
             plan["loads"] = json!(loads);
         }
         Ok(plan)
@@ -447,40 +447,46 @@ impl Design {
         line.is_some_and(|line| I2C.contains(&line))
     }
 
-    fn channels(&self, nets: &Nets, adc: Option<analog::adc::Plan>) -> Result<Value, Issue> {
+    fn channels(&self, nets: &Nets, adc: Option<analog::adc::Plan>) -> Result<Value, Vec<Issue>> {
         let board_kind = self.parts["uno"].as_str();
         let choices = pin_choices(board_kind);
         let outputs_choices = output_pin_choices(board_kind);
+        let mut problems = vec![];
         // First, as no other change helps.
         for (id, part) in &self.parts {
             let kind = component(part).0;
             if matches!(kind, OLED | LCD) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
-                return Err(Issue::warning(
+                problems.push(Issue::warning(
                     vec![id.clone()],
                     format!("ESP32 simulator does not support I2C for {kind} {id}"),
                     "Choose an AVR board to simulate it, or test on hardware.",
                 ));
+                continue;
             }
             if timed(kind) && wiring_board(board_kind).and_then(esp_gpio).is_some() {
                 let name = match kind {
                     "LED matrix" => "an LED matrix".into(),
                     _ => format!("a {}", kind.to_lowercase()),
                 };
-                return Err(Issue::warning(
+                problems.push(Issue::warning(
                     vec![id.clone()],
                     format!("ESP32 simulator cannot time {name} ({id})"),
                     "Choose an AVR board to simulate it, or test on hardware.",
                 ));
+                continue;
             }
             if matches!(kind, "LED matrix" | LCD) && low_voltage(board_kind) {
-                return Err(Issue::warning(
+                problems.push(Issue::warning(
                     vec![id.clone()],
                     format!("{kind} {id} needs 5 V"),
                     "Switch to a 5 V board.",
                 ));
             }
         }
-        let mut nodes = self.digital_nets(nets)?;
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let mut nodes = self.digital_nets(nets).map_err(|e| vec![e])?;
         let same = |a: &str, b: &str| connected(&nodes, a, b);
         let ground = "uno.GND";
         let mut expected = vec![];
@@ -502,28 +508,28 @@ impl Design {
                         _ => 5000,
                     };
                     if supply != mv {
-                        return Err(Issue::warning(
+                        return Err(vec![Issue::warning(
                             vec![id.clone()],
                             format!("Battery {id} must be {rating} for digital pull-ups"),
                             format!("Set {id} to {mv} mV or use the board supply."),
-                        ));
+                        )]);
                     }
                     let minus = format!("{id}.-");
                     if !same(&minus, ground) {
-                        return Err(Issue::warning(
+                        return Err(vec![Issue::warning(
                             vec![minus.clone()],
                             format!("{minus} is not connected to GND"),
                             "Connect the battery negative terminal to board GND.",
-                        ));
+                        )]);
                     }
                     join(&mut expected, minus, ground.into());
                     let plus = format!("{id}.+");
                     if same(&plus, "uno.3V3") || sources.iter().any(|rail| same(&plus, rail)) {
-                        return Err(Issue::error(
+                        return Err(vec![Issue::error(
                             vec![plus.clone()],
                             format!("Supply short on {plus}"),
                             "Keep battery positive separate from other supplies.",
-                        ));
+                        )]);
                     }
                     sources.push(plus);
                 }
@@ -580,282 +586,299 @@ impl Design {
         let mut addresses = BTreeMap::new();
         // Resistors between a pin and a line that several displays can share.
         let mut series: Vec<(String, String)> = vec![];
-        for Channel { key, id, kind, signal: signal_label, common: common_label, input } in
-            self.digital_parts(&nodes)?
-        {
-            let mut signal = format!("{id}.{signal_label}");
-            let mut common = format!("{id}.{common_label}");
-            // Parts that always drive the pin, between a supply terminal and the common one.
-            let driven = match kind {
-                "Potentiometer" => Some("1"),
-                "Slide switch" if common_label == BOTH => Some("1"),
-                "Distance sensor" if input => Some("VCC"),
-                kind if powered_sensor(kind) => Some("VCC"),
-                _ => None,
-            };
-            if common_label == BOTH {
-                common = format!("{id}.2");
-            }
-            // Which way a part switches when it is turned on. A closed contact pulls the pin to its common side.
-            let mut starts_closed = self.starts_on(id);
-            let mut reversed = common_label == "1" && kind == "Slide switch";
-            if let Some(end) = driven {
-                let mut end = format!("{id}.{end}");
-                if matches!(kind, "Potentiometer" | "Slide switch") && same(&end, ground) {
-                    std::mem::swap(&mut common, &mut end);
-                    reversed = kind == "Slide switch";
-                    // Below the middle, a wiper that moves from 1 to 2 is closer to ground.
-                    if kind == "Potentiometer" {
-                        starts_closed = matches!(
-                            (self.control(id), handle(kind)),
-                            (Some(Start::Level { start, .. }), Some(Handle::Level { middle, .. })) if start < middle
-                        );
-                    }
+        let (channels, part_issues) = self.digital_parts(&nodes);
+        problems.extend(part_issues);
+        for Channel { key, id, kind, signal: signal_label, common: common_label, input } in channels {
+            let check_channel = || -> Result<(), Issue> {
+                let mut signal = format!("{id}.{signal_label}");
+                let mut common = format!("{id}.{common_label}");
+                // Parts that always drive the pin, between a supply terminal and the common one.
+                let driven = match kind {
+                    "Potentiometer" => Some("1"),
+                    "Slide switch" if common_label == BOTH => Some("1"),
+                    "Distance sensor" if input => Some("VCC"),
+                    kind if powered_sensor(kind) => Some("VCC"),
+                    _ => None,
+                };
+                if common_label == BOTH {
+                    common = format!("{id}.2");
                 }
-                join(&mut expected, end.clone(), supply(&end)?);
-            } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
-                std::mem::swap(&mut signal, &mut common)
-            }
-            if matches!(kind, "Servo" | "LED matrix" | LCD) {
-                let vcc = format!("{id}.VCC");
-                join(&mut expected, vcc.clone(), supply(&vcc)?);
-            }
-            if matches!(kind, "Relay" | OLED) {
-                let vcc = format!("{id}.VCC");
-                let rail = any_supply(&vcc).ok_or_else(|| {
-                    Issue::warning(
-                        vec![vcc.clone()],
-                        format!("{vcc} is not connected to a supply"),
-                        format!("Connect {vcc} to {rail_label} and {id}.GND to GND."),
-                    )
-                })?;
-                join(&mut expected, vcc, rail);
-            }
-            starts_closed ^= reversed;
-            let input_pin = if input { find_gpio(&nodes, prefix, &signal) } else { None };
-            let pin_target = input_pin.map(|pin| format!("uno.{prefix}{pin}"));
-            let active_high = match driven {
-                Some(_) => matches!(kind, "Motion sensor" | "Touch sensor" | "Water sensor"),
-                None => (contact(kind) || kind == "Slide switch") && supply(&common).is_ok(),
-            };
-            if active_high && driven.is_none() {
-                join(&mut expected, common.clone(), supply(&common)?);
-            } else {
-                if !same(&common, ground) {
-                    let fix = if driven.is_some() || !input {
-                        format!("Connect {common} to GND.")
-                    } else {
-                        format!(
-                            "Connect {common} to GND for active-low wiring, or to {rail_label} for active-high wiring."
+                // Which way a part switches when it is turned on. A closed contact pulls the pin to its common side.
+                let mut starts_closed = self.starts_on(id);
+                let mut reversed = common_label == "1" && kind == "Slide switch";
+                if let Some(end) = driven {
+                    let mut end = format!("{id}.{end}");
+                    if matches!(kind, "Potentiometer" | "Slide switch") && same(&end, ground) {
+                        std::mem::swap(&mut common, &mut end);
+                        reversed = kind == "Slide switch";
+                        // Below the middle, a wiper that moves from 1 to 2 is closer to ground.
+                        if kind == "Potentiometer" {
+                            starts_closed = matches!(
+                                (self.control(id), handle(kind)),
+                                (Some(Start::Level { start, .. }), Some(Handle::Level { middle, .. })) if start < middle
+                            );
+                        }
+                    }
+                    join(&mut expected, end.clone(), supply(&end)?);
+                } else if input && (same(&signal, ground) || supply(&signal).is_ok()) {
+                    std::mem::swap(&mut signal, &mut common)
+                }
+                if matches!(kind, "Servo" | "LED matrix" | LCD) {
+                    let vcc = format!("{id}.VCC");
+                    join(&mut expected, vcc.clone(), supply(&vcc)?);
+                }
+                if matches!(kind, "Relay" | OLED) {
+                    let vcc = format!("{id}.VCC");
+                    let rail = any_supply(&vcc).ok_or_else(|| {
+                        Issue::warning(
+                            vec![vcc.clone()],
+                            format!("{vcc} is not connected to a supply"),
+                            format!("Connect {vcc} to {rail_label} and {id}.GND to GND."),
                         )
-                    };
-                    return Err(Issue::warning(
-                        vec![common.clone()],
-                        format!("{common} is not connected to GND"),
-                        fix,
-                    ));
+                    })?;
+                    join(&mut expected, vcc, rail);
                 }
-                join(&mut expected, common, ground.into());
-            }
-            let attached = resistors
-                .iter()
-                .filter_map(|&r| {
-                    let x = format!("{r}.1");
-                    let y = format!("{r}.2");
-                    if same(&x, &signal) {
-                        Some((r, x, y))
-                    } else if same(&y, &signal) {
-                        Some((r, y, x))
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>();
-            if driven.is_some() && !attached.is_empty() {
-                return Err(Issue::warning(
-                    vec![signal.clone()],
-                    format!("{signal} should not use a pull resistor"),
-                    format!(
-                        "Connect {signal} directly to a digital pin and the other terminals across {rail_label} and GND."
-                    ),
-                ));
-            }
-            if input && attached.len() > 1 {
-                let target = if active_high { "GND" } else { rail_label };
-                let list = attached.iter().map(|(r, _, _)| r.as_str()).collect::<Vec<_>>().join(", ");
-                let mut targets = vec![pin_target.unwrap_or_else(|| signal.clone())];
-                targets.extend(attached.iter().map(|(r, _, _)| (*r).to_owned()));
-                return Err(Issue::warning(
-                    targets,
-                    format!("Conflicting pull resistors ({list}) on {signal}"),
-                    format!("Use INPUT and keep one resistor from {signal} to {target}."),
-                ));
-            }
-            let line = bus_line(kind, signal_label);
-            if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
-                && let Some(pins) = i2c
-                && !same(&signal, &format!("uno.{prefix}{}", pins[at].0))
-            {
-                return Err(i2c_only(pins, at, &signal));
-            }
-            if matches!(kind, OLED | LCD | "LED matrix") {
-                for (r, near, far) in &attached {
-                    // Sketches drive these lines, so more pull-ups do no harm.
-                    if let Some(rail) = any_supply(far) {
-                        resistors.remove(r);
-                        join(&mut expected, near.clone(), signal.clone());
-                        join(&mut expected, far.clone(), rail);
-                    }
-                }
-            }
-            // A part that is on a pin already leaves the resistor there to an LED.
-            let wired = timed(kind) && find_gpio(&nodes, prefix, &signal).is_some();
-            let resistor = attached.into_iter().find(|(r, ..)| !wired && resistors.contains(r));
-            let pull = resistor.is_some() || driven.is_some();
-            if let Some((r, near, far)) = resistor {
-                resistors.remove(r);
-                join(&mut expected, near.clone(), signal.clone());
-                if input {
-                    let targets = vec![pin_target.unwrap_or_else(|| signal.clone()), r.to_owned()];
-                    if active_high {
-                        if !same(&far, ground) {
-                            return Err(Issue::warning(
-                                targets,
-                                format!("Conflicting pull resistor {r} on {signal}"),
-                                format!("Connect {far} to GND for a pull-down and use INPUT."),
-                            ));
-                        }
-                        join(&mut expected, far, ground.into());
-                    } else {
-                        if same(&far, ground) {
-                            return Err(Issue::warning(
-                                targets,
-                                format!("Conflicting pull resistor {r} on {signal} pulls to GND"),
-                                format!("Connect {far} to {rail_label} and use INPUT."),
-                            ));
-                        }
-                        let far_supply = supply(&far).map_err(|_| {
-                            Issue::warning(
-                                targets,
-                                format!("Pull resistor {r} on {signal} must connect {far} to {rail_label}"),
-                                format!("Connect {far} to {rail_label} and use INPUT for active-low wiring."),
-                            )
-                        })?;
-                        join(&mut expected, far.clone(), far_supply);
-                    }
+                starts_closed ^= reversed;
+                let input_pin = if input { find_gpio(&nodes, prefix, &signal) } else { None };
+                let pin_target = input_pin.map(|pin| format!("uno.{prefix}{pin}"));
+                let active_high = match driven {
+                    Some(_) => matches!(kind, "Motion sensor" | "Touch sensor" | "Water sensor"),
+                    None => (contact(kind) || kind == "Slide switch") && supply(&common).is_ok(),
+                };
+                if active_high && driven.is_none() {
+                    join(&mut expected, common.clone(), supply(&common)?);
                 } else {
-                    if line.is_some() {
-                        series.push((near, far.clone()));
+                    if !same(&common, ground) {
+                        let fix = if driven.is_some() || !input {
+                            format!("Connect {common} to GND.")
+                        } else {
+                            format!(
+                                "Connect {common} to GND for active-low wiring, or to {rail_label} for active-high wiring."
+                            )
+                        };
+                        return Err(Issue::warning(
+                            vec![common.clone()],
+                            format!("{common} is not connected to GND"),
+                            fix,
+                        ));
                     }
-                    signal = far;
+                    join(&mut expected, common, ground.into());
                 }
-            } else if let Some((near, far)) = series.iter().find(|(near, _)| line.is_some() && same(near, &signal))
-            {
-                join(&mut expected, near.clone(), signal);
-                signal = far.clone();
-            } else if !input && !timed(kind) && !matches!(kind, "Buzzer" | "Relay") {
-                return Err(Issue::warning(
-                    vec![signal.clone()],
-                    format!("{id} needs a series resistor"),
-                    format!("Connect {signal} through a resistor to an output-capable pin ({outputs_choices})."),
-                ));
-            }
-            let pin = gpio(&signal, &key, line)?;
-            let pin_id = format!("uno.{prefix}{pin}");
-            let pin_name = pin_name(board_kind, &pin_id);
-            if let Some((_, outputs_mask)) = esp {
-                if !input && outputs_mask & (1 << pin) == 0 {
-                    return Err(Issue::warning(
-                        vec![pin_id],
-                        format!("{pin_name} is input-only"),
-                        format!(
-                            "Choose an output-capable pin ({outputs_choices}), or move an input to {pin_name}."
-                        ),
-                    ));
-                }
-                if input && !pull && (34..=39).contains(&pin) && outputs_mask & (1 << pin) == 0 {
-                    let pull_to = if active_high { "GND" } else { "3V3" };
-                    return Err(Issue::warning(
-                        vec![pin_id],
-                        format!("{pin_name} needs an external pull resistor"),
-                        format!(
-                            "This input-only pin has no internal pull; wire a resistor from {pin_name} to {pull_to} and use INPUT."
-                        ),
-                    ));
-                }
-            } else if active_high && !pull {
-                return Err(Issue::warning(
-                    vec![pin_id],
-                    format!("{pin_name} needs a pull-down resistor to GND"),
-                    format!(
-                        "AVR has no internal pull-down; wire a resistor from {pin_name} to GND and use INPUT."
-                    ),
-                ));
-            }
-            join(&mut expected, signal, format!("uno.{prefix}{pin}"));
-            if timed(kind) {
-                let device = devices.entry(id).or_default();
-                match self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1) {
-                    Some(Property::Grid(grid)) => _ = device.insert("grid".into(), json!(grid)),
-                    Some(Property::Address(address)) => {
-                        // Displays of one kind show the same, but others would mix up their commands.
-                        if let Some((other, _)) =
-                            addresses.insert(address.0, (id, kind)).filter(|(_, k)| *k != kind)
-                        {
-                            return Err(Issue::warning(
-                                vec![other.to_owned(), id.clone()],
-                                format!("{other} and {id} share I2C address {address}"),
-                                "Give one of them a different I2C address.",
-                            ));
+                let attached = resistors
+                    .iter()
+                    .filter_map(|&r| {
+                        let x = format!("{r}.1");
+                        let y = format!("{r}.2");
+                        if same(&x, &signal) {
+                            Some((r, x, y))
+                        } else if same(&y, &signal) {
+                            Some((r, y, x))
+                        } else {
+                            None
                         }
-                        device.insert(if kind == LCD { "lcd" } else { "oled" }.into(), json!(address));
+                    })
+                    .collect::<Vec<_>>();
+                if driven.is_some() && !attached.is_empty() {
+                    return Err(Issue::warning(
+                        vec![signal.clone()],
+                        format!("{signal} should not use a pull resistor"),
+                        format!(
+                            "Connect {signal} directly to a digital pin and the other terminals across {rail_label} and GND."
+                        ),
+                    ));
+                }
+                if input && attached.len() > 1 {
+                    let target = if active_high { "GND" } else { rail_label };
+                    let list = attached.iter().map(|(r, _, _)| r.as_str()).collect::<Vec<_>>().join(", ");
+                    let mut targets = vec![pin_target.unwrap_or_else(|| signal.clone())];
+                    targets.extend(attached.iter().map(|(r, _, _)| (*r).to_owned()));
+                    return Err(Issue::warning(
+                        targets,
+                        format!("Conflicting pull resistors ({list}) on {signal}"),
+                        format!("Use INPUT and keep one resistor from {signal} to {target}."),
+                    ));
+                }
+                let line = bus_line(kind, signal_label);
+                if let Some(at) = I2C.iter().position(|i2c| Some(*i2c) == line)
+                    && let Some(pins) = i2c
+                    && !same(&signal, &format!("uno.{prefix}{}", pins[at].0))
+                {
+                    return Err(i2c_only(pins, at, &signal));
+                }
+                if matches!(kind, OLED | LCD | "LED matrix") {
+                    for (r, near, far) in &attached {
+                        // Sketches drive these lines, so more pull-ups do no harm.
+                        if let Some(rail) = any_supply(far) {
+                            resistors.remove(r);
+                            join(&mut expected, near.clone(), signal.clone());
+                            join(&mut expected, far.clone(), rail);
+                        }
                     }
-                    _ => (),
                 }
-                device.insert(signal_label.into(), json!(pin));
-                if let Some(Start::Level { start, .. }) = self.control(id) {
-                    device.insert("start".into(), json!(start));
-                }
-            } else if input {
-                let momentary = handle(kind) == Some(Handle::Toggle { momentary: true });
-                let mut contact = json!({"pin":pin,"pull":pull,"toggle":!momentary});
-                for (flag, on) in [
-                    ("active_high", active_high),
-                    ("driven", driven.is_some()),
-                    ("closed", starts_closed),
-                    ("reversed", reversed),
-                ] {
-                    if on {
-                        contact[flag] = json!(true);
+                // A part that is on a pin already leaves the resistor there to an LED.
+                let wired = timed(kind) && find_gpio(&nodes, prefix, &signal).is_some();
+                let resistor = attached.into_iter().find(|(r, ..)| !wired && resistors.contains(r));
+                let pull = resistor.is_some() || driven.is_some();
+                if let Some((r, near, far)) = resistor {
+                    resistors.remove(r);
+                    join(&mut expected, near.clone(), signal.clone());
+                    if input {
+                        let targets = vec![pin_target.unwrap_or_else(|| signal.clone()), r.to_owned()];
+                        if active_high {
+                            if !same(&far, ground) {
+                                return Err(Issue::warning(
+                                    targets,
+                                    format!("Conflicting pull resistor {r} on {signal}"),
+                                    format!("Connect {far} to GND for a pull-down and use INPUT."),
+                                ));
+                            }
+                            join(&mut expected, far, ground.into());
+                        } else {
+                            if same(&far, ground) {
+                                return Err(Issue::warning(
+                                    targets,
+                                    format!("Conflicting pull resistor {r} on {signal} pulls to GND"),
+                                    format!("Connect {far} to {rail_label} and use INPUT."),
+                                ));
+                            }
+                            let far_supply = supply(&far).map_err(|_| {
+                                Issue::warning(
+                                    targets,
+                                    format!("Pull resistor {r} on {signal} must connect {far} to {rail_label}"),
+                                    format!("Connect {far} to {rail_label} and use INPUT for active-low wiring."),
+                                )
+                            })?;
+                            join(&mut expected, far.clone(), far_supply);
+                        }
+                    } else {
+                        if line.is_some() {
+                            series.push((near, far.clone()));
+                        }
+                        signal = far;
                     }
+                } else if let Some((near, far)) =
+                    series.iter().find(|(near, _)| line.is_some() && same(near, &signal))
+                {
+                    join(&mut expected, near.clone(), signal);
+                    signal = far.clone();
+                } else if !input && !timed(kind) && !matches!(kind, "Buzzer" | "Relay") {
+                    return Err(Issue::warning(
+                        vec![signal.clone()],
+                        format!("{id} needs a series resistor"),
+                        format!(
+                            "Connect {signal} through a resistor to an output-capable pin ({outputs_choices})."
+                        ),
+                    ));
                 }
-                inputs.insert(key, contact);
-            } else {
-                outputs.insert(key, pin);
+                let pin = gpio(&signal, &key, line)?;
+                let pin_id = format!("uno.{prefix}{pin}");
+                let pin_name = pin_name(board_kind, &pin_id);
+                if let Some((_, outputs_mask)) = esp {
+                    if !input && outputs_mask & (1 << pin) == 0 {
+                        return Err(Issue::warning(
+                            vec![pin_id],
+                            format!("{pin_name} is input-only"),
+                            format!(
+                                "Choose an output-capable pin ({outputs_choices}), or move an input to {pin_name}."
+                            ),
+                        ));
+                    }
+                    if input && !pull && (34..=39).contains(&pin) && outputs_mask & (1 << pin) == 0 {
+                        let pull_to = if active_high { "GND" } else { "3V3" };
+                        return Err(Issue::warning(
+                            vec![pin_id],
+                            format!("{pin_name} needs an external pull resistor"),
+                            format!(
+                                "This input-only pin has no internal pull; wire a resistor from {pin_name} to {pull_to} and use INPUT."
+                            ),
+                        ));
+                    }
+                } else if active_high && !pull {
+                    return Err(Issue::warning(
+                        vec![pin_id],
+                        format!("{pin_name} needs a pull-down resistor to GND"),
+                        format!(
+                            "AVR has no internal pull-down; wire a resistor from {pin_name} to GND and use INPUT."
+                        ),
+                    ));
+                }
+                join(&mut expected, signal, format!("uno.{prefix}{pin}"));
+                if timed(kind) {
+                    let device = devices.entry(id).or_default();
+                    match self.properties.get(id).cloned().or_else(|| component(&self.parts[id]).1) {
+                        Some(Property::Grid(grid)) => _ = device.insert("grid".into(), json!(grid)),
+                        Some(Property::Address(address)) => {
+                            // Displays of one kind show the same, but others would mix up their commands.
+                            if let Some((other, _)) =
+                                addresses.insert(address.0, (id, kind)).filter(|(_, k)| *k != kind)
+                            {
+                                return Err(Issue::warning(
+                                    vec![other.to_owned(), id.clone()],
+                                    format!("{other} and {id} share I2C address {address}"),
+                                    "Give one of them a different I2C address.",
+                                ));
+                            }
+                            device.insert(if kind == LCD { "lcd" } else { "oled" }.into(), json!(address));
+                        }
+                        _ => (),
+                    }
+                    device.insert(signal_label.into(), json!(pin));
+                    if let Some(Start::Level { start, .. }) = self.control(id) {
+                        device.insert("start".into(), json!(start));
+                    }
+                } else if input {
+                    let momentary = handle(kind) == Some(Handle::Toggle { momentary: true });
+                    let mut contact = json!({"pin":pin,"pull":pull,"toggle":!momentary});
+                    for (flag, on) in [
+                        ("active_high", active_high),
+                        ("driven", driven.is_some()),
+                        ("closed", starts_closed),
+                        ("reversed", reversed),
+                    ] {
+                        if on {
+                            contact[flag] = json!(true);
+                        }
+                    }
+                    inputs.insert(key, contact);
+                } else {
+                    outputs.insert(key, pin);
+                }
+                Ok(())
+            };
+            if let Err(issue) = check_channel() {
+                problems.push(issue);
             }
         }
+        if !problems.is_empty() {
+            return Err(problems);
+        }
         if adc.is_none() && inputs.is_empty() && outputs.is_empty() && devices.is_empty() {
-            return Err(Issue::warning(
+            return Err(vec![Issue::warning(
                 vec![],
                 "No digital input or output connected",
                 format!("Wire a button, switch, sensor, LED, or buzzer to a valid pin ({choices})."),
-            ));
+            )]);
         }
-        if let Some(id) = resistors.first() {
-            return Err(Issue::warning(
-                vec![(*id).to_owned()],
-                format!("Unused resistor {id}"),
-                format!("Connect {id} in series with an LED or as an input pull resistor, or remove it."),
-            ));
+        if !resistors.is_empty() {
+            return Err(resistors
+                .into_iter()
+                .map(|id| {
+                    Issue::warning(
+                        vec![id.to_owned()],
+                        format!("Unused resistor {id}"),
+                        format!("Connect {id} in series with an LED or as an input pull resistor, or remove it."),
+                    )
+                })
+                .collect());
         }
         expected.sort();
         nodes.sort();
         if nodes != expected {
-            return Err(Issue::warning(
+            return Err(vec![Issue::warning(
                 vec![],
                 "Unexpected branch or short in digital circuit",
                 "Use point-to-point nets so each digital pin reaches one component channel without extra branches.",
-            ));
+            )]);
         }
         let mut result = json!({"inputs":inputs,"outputs":outputs});
         if !devices.is_empty() {
@@ -868,8 +891,9 @@ impl Design {
     }
 
     /// The parts that a digital pin reads or drives, one entry per pin.
-    fn digital_parts<'a>(&'a self, nodes: &Nets) -> Result<Vec<Channel<'a>>, Issue> {
+    fn digital_parts<'a>(&'a self, nodes: &Nets) -> (Vec<Channel<'a>>, Vec<Issue>) {
         let mut channels = vec![];
+        let mut issues = vec![];
         for (id, part) in &self.parts {
             let kind = component(part).0;
             let wired = |terminal: &str| {
@@ -887,11 +911,12 @@ impl Design {
                         (true, false) => "1",
                         (false, true) => "2",
                         (false, false) => {
-                            return Err(Issue::incomplete(
+                            issues.push(Issue::incomplete(
                                 vec![format!("{id}.1"), format!("{id}.2")],
                                 format!("Switch {id} has neither side wired"),
                                 format!("Connect {id}.1 or {id}.2 to GND, or wire both across supply and GND."),
                             ));
+                            continue;
                         }
                     };
                     add(id.clone(), "C", common, true);
@@ -903,11 +928,12 @@ impl Design {
                 "RGB LED" => {
                     let colors: Vec<_> = ["R", "G", "B"].into_iter().filter(|color| wired(color)).collect();
                     if colors.is_empty() {
-                        return Err(Issue::incomplete(
+                        issues.push(Issue::incomplete(
                             vec![format!("{id}.R"), format!("{id}.G"), format!("{id}.B")],
                             format!("RGB LED {id} has no color pins wired"),
                             format!("Connect {id}.R, {id}.G, or {id}.B through a resistor to a digital pin."),
                         ));
+                        continue;
                     }
                     for color in colors {
                         add(format!("{id}.{color}"), color, "K", false);
@@ -926,7 +952,7 @@ impl Design {
                     add(format!("{id}.ECHO"), "ECHO", "GND", true);
                 }
                 "DC motor" => {
-                    return Err(Issue::warning(
+                    issues.push(Issue::warning(
                         vec![id.clone()],
                         format!("DC motor {id} cannot be powered by a digital pin"),
                         format!(
@@ -935,7 +961,7 @@ impl Design {
                     ));
                 }
                 "Zener diode" => {
-                    return Err(Issue::warning(
+                    issues.push(Issue::warning(
                         vec![id.clone()],
                         format!("Zener diode {id} is not supported in live digital simulation"),
                         format!(
@@ -946,7 +972,7 @@ impl Design {
                 _ => (),
             }
         }
-        Ok(channels)
+        (channels, issues)
     }
 
     fn validate(&mut self) -> crate::Result<Value> {
@@ -1114,12 +1140,20 @@ impl Design {
             if issues.is_empty() {
                 match self.interactive(&nets) {
                     Ok(plan) => Some(plan),
-                    Err(issue) => {
-                        issues.push(issue);
+                    Err(more) => {
+                        issues.extend(more);
                         None
                     }
                 }
             } else {
+                // Still validate completely wired parts even when other parts on the canvas are unwired.
+                let has_static_error = issues.iter().any(|issue| issue.severity == IssueSeverity::Error);
+                if !has_static_error
+                    && let Some((subset, subset_nets)) = wired_subset(self, &nets, &endpoints)
+                    && let Err(more) = subset.interactive(&subset_nets)
+                {
+                    issues.extend(more.into_iter().filter(|i| i.title != "No digital input or output connected"));
+                }
                 None
             }
         } else {

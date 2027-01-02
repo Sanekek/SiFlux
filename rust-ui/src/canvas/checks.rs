@@ -1,7 +1,10 @@
 //! Circuit diagnostics toolbar pill, filterable checks popover, and gentle canvas pulse state.
 use super::review::REMOVED;
 use super::*;
-use embedded_lab::desktop::{Issue, IssueSeverity};
+use embedded_lab::desktop::{
+    Issue, IssueSeverity,
+    analog::{Check, Finding, Problem, Severity},
+};
 use std::time::Duration;
 
 /// Clear, readable red and amber tints for error and warning blinking.
@@ -114,9 +117,93 @@ fn target_chip(info: &Value, targets: &[String]) -> String {
     }
 }
 
+/// Converts a non-note `Bench::check` finding into a unified `Issue`, attaching connected load parts
+/// from `check.lines` so pin overcurrent highlights both the pin, the wire, and the driven part.
+fn finding_to_issue(check: &Check, finding: &Finding) -> Option<Issue> {
+    let severity = match finding.severity {
+        Severity::Error => IssueSeverity::Error,
+        Severity::Warning => IssueSeverity::Warning,
+        Severity::Note => return None,
+    };
+    if finding.problem == Problem::Unwired {
+        return None;
+    }
+    let mut targets = vec![];
+    if !finding.subject.is_empty() && finding.subject != "uno" {
+        targets.push(finding.subject.clone());
+    }
+    if finding.problem == Problem::PinCurrent && finding.subject.starts_with("uno.") {
+        for line in &check.lines {
+            if line.pin.as_deref() == Some(finding.subject.as_str()) {
+                for part in &line.parts {
+                    let id = owner(part);
+                    if id != "uno" && !targets.iter().any(|t| t == id || owner(t) == id) {
+                        targets.push(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Some(Issue { severity, targets, title: finding.text.clone(), fix: finding.fix.clone() })
+}
+
+/// Merges `design::describe` issues with `Bench::check` electrical findings, dropping duplicates
+/// where both systems flag the same root cause.
+fn merge_issues(mut base: Vec<Issue>, bench: Option<&Check>) -> Vec<Issue> {
+    let Some(check) = bench else {
+        base.sort_by_key(|issue| std::cmp::Reverse(issue.severity));
+        return base;
+    };
+    let mut electrical = vec![];
+    for finding in &check.findings {
+        let Some(issue) = finding_to_issue(check, finding) else { continue };
+        let subject_owner = owner(&finding.subject);
+        let dup_short = matches!(finding.problem, Problem::Short | Problem::Unsolved)
+            && base.iter().any(|existing| {
+                existing.severity == IssueSeverity::Error
+                    && (finding.subject.is_empty()
+                        || finding.subject == "uno"
+                        || existing
+                            .targets
+                            .iter()
+                            .any(|t| t == &finding.subject || owner(t) == subject_owner || t.starts_with("uno.")))
+            });
+        let dup_reverse = finding.problem == Problem::ReverseVoltage
+            && base.iter().any(|existing| {
+                existing.severity == IssueSeverity::Error
+                    && existing.targets.iter().any(|t| owner(t) == subject_owner)
+            });
+        let dup_floating = finding.problem == Problem::Floating
+            && base.iter().any(|existing| {
+                existing.severity == IssueSeverity::Warning
+                    && existing.targets.iter().any(|t| t == &finding.subject)
+                    && existing.title.contains("pull")
+            });
+        if dup_short || dup_reverse || dup_floating {
+            continue;
+        }
+        // If electrical analysis flags overcurrent on a pin/part, drop the less-specific
+        // digital warning that only says "<part> needs a series resistor".
+        if matches!(finding.problem, Problem::PinCurrent | Problem::PartCurrent) {
+            base.retain(|existing| {
+                !(existing.severity == IssueSeverity::Warning
+                    && existing.title.ends_with("needs a series resistor")
+                    && existing.targets.iter().any(|t| {
+                        let id = owner(t);
+                        issue.targets.iter().any(|bt| owner(bt) == id)
+                    }))
+            });
+        }
+        electrical.push(issue);
+    }
+    base.extend(electrical);
+    base.sort_by_key(|issue| std::cmp::Reverse(issue.severity));
+    base
+}
+
 impl Checks {
-    pub fn refresh(&mut self, info: &Value, diagram: &Diagram) {
-        self.issues = embedded_lab::desktop::issues(info);
+    pub fn refresh(&mut self, info: &Value, diagram: &Diagram, bench: Option<&Check>) {
+        self.issues = merge_issues(embedded_lab::desktop::issues(info), bench);
         self.resolved_targets = self
             .issues
             .iter()

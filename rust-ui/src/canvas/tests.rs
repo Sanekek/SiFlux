@@ -130,7 +130,7 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
     let mut info = alias_canvas.info.clone();
     info["issues"] =
         json!([{"severity":"warning","targets":["uno.D14"],"title":"Alias warning","fix":"Check pin."}]);
-    alias_canvas.checks.refresh(&info, &alias_canvas.diagram);
+    alias_canvas.checks.refresh(&info, &alias_canvas.diagram, None);
     assert!(alias_canvas.checks.pin_pulse(0.5, "uno.A0").is_some());
     assert!(alias_canvas.checks.issue_for_pin("uno.A0").is_some());
 
@@ -182,6 +182,72 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
     rendered.checks.close(&ctx);
     assert!(!rendered.checks.open);
     assert!(!Popup::is_any_open(&ctx));
+}
+
+#[test]
+fn checks_merge_electrical_bench_findings_and_deduplicate_overlaps() {
+    // Bare diode on D0 alongside unwired R1 & MATRIX1: Bench::check upgrades D1 to a PinCurrent Error
+    // targeting both uno.D0 and D1 without duplicating "D1 needs a series resistor".
+    let bare_diode = json!({
+        "version":2,
+        "parts":{"uno":"Uno Rev3","D1":"Diode","R1":"Resistor","MATRIX1":"LED matrix"},
+        "layout":{"uno":[0,0],"D1":[220,0],"R1":[220,100],"MATRIX1":[360,0]},
+        "wires":[["uno.D0","D1.A"],["D1.K","uno.GND"]]
+    });
+    let mut canvas = Canvas::load(&bare_diode).unwrap();
+    // Before Bench::check arrives, wired-subgraph validation already catches D1.
+    assert_eq!(canvas.checks.counts(), (0, 1, 2));
+    assert!(canvas.checks.part_pulse(0.5, "D1").is_some());
+
+    // After Bench::check runs, the authoritative electrical Error replaces the generic warning
+    // and highlights D0, D1, and the connecting wire.
+    let bench = embedded_lab::desktop::analog::Bench::new(&serde_json::to_vec(&bare_diode).unwrap()).unwrap();
+    let check = bench.check(&BTreeMap::new()).unwrap();
+    canvas.checks.refresh(&canvas.info, &canvas.diagram, Some(&check));
+    assert_eq!(canvas.checks.counts(), (1, 0, 2), "{:?}", canvas.issues());
+    assert!(canvas.checks.pin_pulse(0.5, "uno.D0").is_some());
+    assert!(canvas.checks.part_pulse(0.5, "D1").is_some());
+    let d0_wire = canvas.diagram.wires.iter().position(|w| w.iter().any(|p| p == "uno.D0")).unwrap();
+    assert!(canvas.checks.wire_pulse(0.5, d0_wire).is_some());
+    assert!(canvas.checks.issue_for_part("D1").is_some());
+    assert!(canvas.checks.issue_for_part("MATRIX1").is_none());
+
+    // Overheating 10 ohm resistor directly across 5V and GND shows up via Bench::check (PartPower).
+    let hot_resistor = json!({
+        "version":2,
+        "parts":{"uno":"Uno Rev3","R1":"Resistor"},
+        "layout":{"uno":[0,0],"R1":[220,0]},
+        "properties":{"R1":{"ohms":10}},
+        "wires":[["uno.5V","R1.1"],["R1.2","uno.GND"]]
+    });
+    let mut hot_canvas = Canvas::load(&hot_resistor).unwrap();
+    let hot_bench =
+        embedded_lab::desktop::analog::Bench::new(&serde_json::to_vec(&hot_resistor).unwrap()).unwrap();
+    let hot_check = hot_bench.check(&BTreeMap::new()).unwrap();
+    hot_canvas.checks.refresh(&hot_canvas.info, &hot_canvas.diagram, Some(&hot_check));
+    assert!(
+        hot_canvas
+            .issues()
+            .iter()
+            .any(|i| i.severity == embedded_lab::desktop::IssueSeverity::Error
+                && i.targets.iter().any(|t| t == "R1")),
+        "{:?}",
+        hot_canvas.issues()
+    );
+    assert!(hot_canvas.checks.part_pulse(0.5, "R1").is_some());
+
+    // Direct 5V <-> GND short does not duplicate between design.rs and Bench::check.
+    let short = json!({
+        "version":2,
+        "parts":{"uno":"Uno Rev3"},
+        "layout":{"uno":[0,0]},
+        "wires":[["uno.5V","uno.GND"]]
+    });
+    let mut short_canvas = Canvas::load(&short).unwrap();
+    let short_bench = embedded_lab::desktop::analog::Bench::new(&serde_json::to_vec(&short).unwrap()).unwrap();
+    let short_check = short_bench.check(&BTreeMap::new()).unwrap();
+    short_canvas.checks.refresh(&short_canvas.info, &short_canvas.diagram, Some(&short_check));
+    assert_eq!(short_canvas.checks.counts(), (1, 0, 0), "{:?}", short_canvas.issues());
 }
 
 #[test]

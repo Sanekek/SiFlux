@@ -38,7 +38,7 @@ impl Canvas {
         let routes = Routes::new(&diagram);
         let colors = paint::WireColors::default().updated(&info);
         let mut checks = checks::Checks::default();
-        checks.refresh(&info, &diagram);
+        checks.refresh(&info, &diagram, None);
         Self {
             inspector: live::Inspector::new(&info),
             info,
@@ -106,7 +106,7 @@ impl Canvas {
         self.diagram = diagram;
         self.colors = self.colors.updated(&info);
         self.inspector.refresh(&info);
-        self.checks.refresh(&info, &self.diagram);
+        self.checks.refresh(&info, &self.diagram, self.circuit.fresh_check());
         self.info = info;
         self.selected.retain(|id| g["parts"].get(id).is_some());
         // Undo can empty the place of the last part.

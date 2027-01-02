@@ -142,36 +142,43 @@ impl Circuit {
         self.hovered.clear();
     }
 
-    fn calculate(&mut self, ctx: &Context, graph: &Value) {
+    /// Polls background electrical analysis. Returns true when a fresh `Check` result just arrived.
+    fn calculate(&mut self, ctx: &Context, graph: &Value) -> bool {
         let work = || (graph.to_string(), self.chosen.clone());
-        self.check.poll(ctx, || {
+        let check_arrived = self.check.poll(ctx, || {
             let (graph, chosen) = work();
             move || {
                 let bench = Bench::new(graph.as_bytes())?;
                 bench.check(&bench.fitting(chosen))
             }
         });
-        let arrived = self.values.poll(ctx, || {
-            let (graph, chosen) = work();
-            move || {
-                let bench = Bench::new(graph.as_bytes())?;
-                bench.values(&bench.fitting(chosen))
+        if self.open {
+            let arrived = self.values.poll(ctx, || {
+                let (graph, chosen) = work();
+                move || {
+                    let bench = Bench::new(graph.as_bytes())?;
+                    bench.values(&bench.fitting(chosen))
+                }
+            });
+            if arrived {
+                if let Some(values) = self.values.value() {
+                    // An edit can take away a pin or change what a part can do.
+                    self.chosen.retain(|key, setting| values.states.get(key) == Some(setting));
+                }
+                self.plot.restart();
             }
-        });
-        if arrived {
-            if let Some(values) = self.values.value() {
-                // An edit can take away a pin or change what a part can do.
-                self.chosen.retain(|key, setting| values.states.get(key) == Some(setting));
+            if self.over_time
+                && self.values.fresh()
+                && let Some(values) = self.values.value()
+            {
+                self.plot.calculate(ctx, graph, &values.states);
             }
-            self.plot.restart();
         }
-        if self.open
-            && self.over_time
-            && self.values.fresh()
-            && let Some(values) = self.values.value()
-        {
-            self.plot.calculate(ctx, graph, &values.states);
-        }
+        check_arrived
+    }
+
+    pub fn fresh_check(&self) -> Option<&Check> {
+        self.check.fresh().then(|| self.check.value()).flatten()
     }
 
     /// Something was selected in the drawing, so its row takes the place of the one before.
@@ -269,11 +276,11 @@ impl Canvas {
         self.info["graph"]["version"] == 2
     }
 
-    /// Keeps the Circuit tab up to date. `open` means that it is in view.
+    /// Keeps electrical checks (and the Circuit tab when open) up to date.
     pub fn calculate(&mut self, ctx: &Context, open: bool) {
         self.circuit.open = open && self.has_circuit();
-        if self.has_circuit() {
-            self.circuit.calculate(ctx, &self.info["graph"]);
+        if self.has_circuit() && self.circuit.calculate(ctx, &self.info["graph"]) {
+            self.checks.refresh(&self.info, &self.diagram, self.circuit.fresh_check());
         }
     }
 

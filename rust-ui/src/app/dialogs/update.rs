@@ -148,13 +148,16 @@ impl App {
                     );
                 }
                 State::Checking { .. } => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new(format!("Checking {} channel on GitHub…", channel.label()))
-                                .size(12.5)
-                                .color(MUTED),
-                        );
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 0.;
+                        ui.horizontal(|ui| {
+                            ui.add(Spinner::new().size(12.).color(TEAL));
+                            ui.label(
+                                RichText::new(format!("Checking {} channel on GitHub…", channel.label()))
+                                    .size(12.5)
+                                    .color(MUTED),
+                            );
+                        });
                     });
                 }
                 State::Available(rel) => {

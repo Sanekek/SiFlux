@@ -283,7 +283,7 @@ fn bundled_gpio_examples_validate_and_round_trip() {
         assert_eq!(crate::project::GPIO_EXAMPLES[index].0, key);
         let project = Project::new(key);
         let checked = project.check().unwrap().unwrap();
-        assert_eq!(checked["ready"], true, "{key}: {}", checked["issue"]);
+        assert_eq!(checked["ready"], true, "{key}: {}", checked["issues"]);
         assert_eq!(checked["interactive"], plan, "{key}");
         assert_eq!(
             embedded_lab::desktop::wiring_board(checked["graph"]["parts"]["uno"].as_str().unwrap()),
@@ -331,7 +331,7 @@ fn every_board_profile_project_round_trips() {
         }
         let checked = project.check().unwrap().unwrap();
         let simulates = embedded_lab::desktop::can_simulate(board.id);
-        assert_eq!(checked["ready"], simulates, "{board}: {}", checked["issue"]);
+        assert_eq!(checked["ready"], simulates, "{board}: {}", checked["issues"]);
         if simulates {
             assert_eq!(checked["interactive"]["outputs"]["led"], led, "{board}");
         }

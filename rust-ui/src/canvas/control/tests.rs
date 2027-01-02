@@ -138,7 +138,7 @@ fn a_run_starts_once_from_the_saved_states() {
             ["r.1","uno.5V"],["r.2","th.1"],["th.1","uno.A0"],["th.2","uno.GND"],
             ["ts.VCC","uno.5V"],["ts.OUT","uno.A1"],["ts.GND","uno.GND"]]});
     let canvas = Canvas::load(&graph).unwrap();
-    assert_eq!(canvas.info["ready"], true, "{}", canvas.info["issue"]);
+    assert_eq!(canvas.info["ready"], true, "{}", canvas.info["issues"]);
     let mut contacts = Contacts::default();
     contacts.place(&canvas.info);
     // The slide switch starts at 1, which is GND here.

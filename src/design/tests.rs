@@ -1,5 +1,9 @@
 use super::*;
 
+fn issue_text(info: &Value) -> String {
+    summarize_issues(&issues(info))
+}
+
 fn design() -> Value {
     json!({"version":2,"parts":{"uno":UNO,"s":"Pushbutton","b":"Buzzer"},
            "layout":{"uno":[0,0],"s":[20,40],"b":[100,100]},
@@ -32,7 +36,7 @@ fn digital_parts() -> Value {
 fn digital_library_models_share_ground_and_preserve_physical_nets() {
     let mut graph = digital_parts();
     let before = check(&graph).unwrap();
-    assert_eq!(before["ready"], true, "{}", before["issue"]);
+    assert_eq!(before["ready"], true, "{}", issue_text(&before));
     assert_eq!(
         before["interactive"],
         json!({"inputs":{
@@ -72,7 +76,7 @@ fn digital_models_fail_closed_on_invalid_branches_and_sources() {
     }
     let mut graph = digital_parts();
     graph["properties"] = json!({"b":{"millivolts":9000}});
-    assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("5 V"));
+    assert!(issue_text(&check(&graph).unwrap()).contains("5 V"));
     for (i, pair) in [(9, json!(["c.1", "pot.W"])), (9, json!(["c.1", "b.+"])), (10, json!(["c.2", "uno.D3"]))] {
         let mut graph = digital_parts();
         graph["wires"][i] = pair;
@@ -87,12 +91,14 @@ fn series_links_cannot_hide_dead_ends_or_supply_shorts() {
     graph["layout"]["j"] = json!([0, 0]);
     graph["wires"][11] = json!(["j.J", "l.1"]);
     graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "buzz.+"]));
-    assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("l.1"));
+    assert!(issue_text(&check(&graph).unwrap()).contains("l.1"));
     let mut graph = digital_parts();
     graph["wires"][11] = json!(["uno.5V", "l.1"]);
     graph["wires"][12] = json!(["Common.GND", "l.2"]);
     graph["wires"].as_array_mut().unwrap().push(json!(["uno.D4", "buzz.+"]));
-    assert!(check(&graph).unwrap()["issue"].as_str().unwrap().contains("Supply conflict"));
+    let short = issues(&check(&graph).unwrap());
+    assert_eq!(short[0].severity, IssueSeverity::Error);
+    assert!(short[0].title.contains("5V shorted to GND"), "{short:?}");
 }
 
 #[test]
@@ -244,15 +250,26 @@ fn stable_nets_and_conditional_conflicts() {
     let mut plan = design();
     let a = check(&plan).unwrap();
     assert_eq!(a["ready"], false);
-    assert!(a["issue"].as_str().unwrap().contains("switches closed"));
+    let a_issues = issues(&a);
+    assert_eq!(a_issues[0].severity, IssueSeverity::Error);
+    assert!(a_issues[0].title.contains("when switches close"), "{a_issues:?}");
     plan["layout"]["s"] = json!([-5, 0]);
     plan["wires"] = json!([["uno.GND", "s.B"], ["s.A", "uno.5V"], ["s.B", "b.-"]]);
     let b = check(&plan).unwrap();
     assert_eq!(a["connectivity_sha256"], b["connectivity_sha256"]);
     plan["wires"] = json!([["uno.5V", "b.+"], ["b.+", "uno.3V3"]]);
-    assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("5V, uno.3V3"));
+    let rail_issues = issues(&check(&plan).unwrap());
+    assert_eq!(rail_issues[0].severity, IssueSeverity::Error);
+    assert!(rail_issues[0].title.contains("5V shorted to 3V3"), "{rail_issues:?}");
+    assert_eq!(rail_issues[0].targets, ["uno.5V", "uno.3V3"]);
     plan["wires"] = json!([]);
-    assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("4 unwired"));
+    let unwired = issues(&check(&plan).unwrap());
+    assert_eq!(unwired.len(), 2, "{unwired:?}");
+    assert!(unwired.iter().all(|item| item.severity == IssueSeverity::Incomplete));
+    assert_eq!(unwired[0].title, "b has 2 unwired pins");
+    assert_eq!(unwired[0].targets, ["b.+", "b.-"]);
+    assert_eq!(unwired[1].title, "s has 2 unwired pins");
+    assert_eq!(unwired[1].targets, ["s.A", "s.B"]);
 }
 
 #[test]
@@ -324,11 +341,51 @@ fn static_checks_flag_shorts_and_polarity() {
     let mut plan = design();
     plan["parts"]["b"] = json!("LED");
     plan["wires"] = json!([["b.A", "uno.GND"], ["b.K", "uno.5V"]]);
-    assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("reverse-biased"));
+    let list = issues(&check(&plan).unwrap());
+    assert_eq!(list[0].severity, IssueSeverity::Error);
+    assert_eq!(list[0].targets, ["b"]);
+    assert!(list[0].title.contains("reverse-biased"), "{list:?}");
+    // Unwired part `s` is reported alongside the error, ordered below it.
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[1].severity, IssueSeverity::Incomplete);
+    assert_eq!(list[1].title, "s has 2 unwired pins");
+
     plan["wires"] = json!([["uno.D2", "uno.D3"]]);
-    assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("MCU pin short"));
+    let list = issues(&check(&plan).unwrap());
+    assert_eq!(list[0].severity, IssueSeverity::Error);
+    assert_eq!(list[0].targets, ["uno.D2", "uno.D3"]);
+    assert!(list[0].title.contains("Possible MCU pin short"), "{list:?}");
+
     plan["wires"] = json!([["b.A", "b.K"]]);
-    assert!(check(&plan).unwrap()["issue"].as_str().unwrap().contains("Shorted part: b (LED)"));
+    let list = issues(&check(&plan).unwrap());
+    assert_eq!(list[0].severity, IssueSeverity::Error);
+    assert_eq!(list[0].targets, ["b"]);
+    assert!(list[0].title.contains("LED b is shorted"), "{list:?}");
+
+    // A shorted LED on a shorted rail net should not also claim it is reverse-biased.
+    plan["wires"] = json!([["b.A", "b.K"], ["b.A", "uno.GND"], ["b.K", "uno.5V"]]);
+    let list = issues(&check(&plan).unwrap());
+    assert!(!list.iter().any(|item| item.title.contains("reverse-biased")), "{list:?}");
+}
+
+#[test]
+fn diagnostics_omit_jargon_and_group_unwired_pins_by_part() {
+    let mut g = graph(UNO, &[("MATRIX1", "LED matrix"), ("LED1", "LED")], json!([["LED1.A", "uno.D5"]]));
+    g["parts"]["R1"] = json!("Resistor");
+    g["layout"]["R1"] = json!([200, 100]);
+    let info = check(&g).unwrap();
+    let list = issues(&info);
+    assert_eq!(list.len(), 3, "{list:?}");
+    assert!(list.iter().all(|i| i.severity == IssueSeverity::Incomplete));
+    assert_eq!(list[0].title, "LED1.K is unwired");
+    assert_eq!(list[0].targets, ["LED1.K"]);
+    assert_eq!(list[1].title, "MATRIX1 has 5 unwired pins");
+    assert_eq!(list[1].targets, ["MATRIX1.CLK", "MATRIX1.CS", "MATRIX1.DIN", "MATRIX1.GND", "MATRIX1.VCC"]);
+    assert_eq!(list[2].title, "R1 has 2 unwired pins");
+    let summary = summarize_issues(&list);
+    assert!(!summary.contains("F5 digital"), "{summary}");
+    assert!(!summary.contains("(uno)"), "{summary}");
+    assert!(summary.ends_with("(+2 more)"), "{summary}");
 }
 
 fn graph(kind: &str, parts: &[(&str, &str)], wires: Value) -> Value {
@@ -414,7 +471,7 @@ fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
         for pin in [0, 5, 12, 16] {
             let result = check(&led_graph(&kind, pin)).unwrap();
             assert_eq!((&result["ready"], &result["interactive"]), (&json!(false), &Value::Null), "{kind}");
-            assert_eq!(result["issue"], "", "{kind} GPIO{pin}");
+            assert!(issues(&result).is_empty(), "{kind} GPIO{pin}");
         }
         for (pin, reason) in
             [(6, "The flash memory of"), (11, "The flash memory of"), (17, "Unknown pin uno.GPIO17")]
@@ -424,9 +481,10 @@ fn boards_without_a_simulator_have_no_plan_but_wiring_checks() {
         }
         let short = json!([["uno.GPIO4", "sw.A"], ["uno.GPIO5", "sw.A"], ["sw.B", "uno.GND"]]);
         let result = check(&graph(&kind, &[("sw", "Pushbutton")], short)).unwrap();
-        let issue = result["issue"].as_str().unwrap();
-        let pins = ["uno.GPIO4", "uno.GPIO5"].map(|pin| pin_name(&kind, pin)).join(", ");
-        assert!(issue.starts_with(&format!("Possible MCU pin short: {pins}")), "{issue}");
+        let list = issues(&result);
+        let pins = ["uno.GPIO4", "uno.GPIO5"].map(|pin| pin_name(&kind, pin)).join(" and ");
+        assert_eq!(list[0].severity, IssueSeverity::Error);
+        assert!(list[0].title.starts_with(&format!("Possible MCU pin short: {pins}")), "{list:?}");
     }
 }
 
@@ -442,13 +500,13 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
 
         let g = led_graph(&kind, lamp);
         let result = check(&g).unwrap();
-        assert_eq!(result["ready"], true, "{}", result["issue"]);
+        assert_eq!(result["ready"], true, "{}", issue_text(&result));
         assert_eq!(result["interactive"]["outputs"]["led"], lamp);
 
         for (component, pin, toggle) in [("Pushbutton", first, false), ("Switch", second, true)] {
             let g = contact_graph(&kind, component, pin, false, None);
             let result = check(&g).unwrap();
-            assert_eq!(result["ready"], true, "{}", result["issue"]);
+            assert_eq!(result["ready"], true, "{}", issue_text(&result));
             let contact = &result["interactive"]["inputs"]["sw"];
             assert_eq!(contact["pin"], pin);
             assert_eq!(contact["pull"], false);
@@ -458,7 +516,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
 
         let g = contact_graph(&kind, "Pushbutton", third, false, Some("pullup"));
         let result = check(&g).unwrap();
-        assert_eq!(result["ready"], true, "{}", result["issue"]);
+        assert_eq!(result["ready"], true, "{}", issue_text(&result));
         assert_eq!(result["interactive"]["inputs"]["sw"]["pull"], true);
         assert!(result["interactive"]["inputs"]["sw"].get("active_high").is_none());
 
@@ -466,23 +524,21 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
         let g = contact_graph(&kind, "Pushbutton", fourth, true, None);
         let result = check(&g).unwrap();
         if esp {
-            assert_eq!(result["ready"], true, "{}", result["issue"]);
+            assert_eq!(result["ready"], true, "{}", issue_text(&result));
             let contact = &result["interactive"]["inputs"]["sw"];
             assert_eq!(contact["pull"], false);
             assert_eq!(contact["active_high"], true);
         } else {
             assert_eq!(result["ready"], false);
             assert!(result["interactive"].is_null());
-            let issue = result["issue"].as_str().unwrap();
-            for expected in
-                [board.id, &label(fourth), "pull-down resistor to GND", "AVR has no internal pull-down"]
-            {
+            let issue = issue_text(&result);
+            for expected in [&label(fourth), "pull-down resistor to GND", "AVR has no internal pull-down"] {
                 assert!(issue.contains(expected), "{kind}: missing {expected:?} in {issue}");
             }
         }
         let g = contact_graph(&kind, "Pushbutton", fourth, true, Some("pulldown"));
         let result = check(&g).unwrap();
-        assert_eq!(result["ready"], true, "{}", result["issue"]);
+        assert_eq!(result["ready"], true, "{}", issue_text(&result));
         assert_eq!(result["interactive"]["inputs"]["sw"]["active_high"], true);
         assert_eq!(result["interactive"]["inputs"]["sw"]["pull"], true);
 
@@ -490,8 +546,10 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             let g = contact_graph(&kind, "Pushbutton", fourth, active_high, Some("opposing"));
             let result = check(&g).unwrap();
             assert_eq!(result["ready"], false, "{kind} active_high={active_high}");
-            let issue = result["issue"].as_str().unwrap();
-            assert!(issue.contains("Conflicting pull resistor") && issue.contains(&label(fourth)), "{issue}");
+            let list = issues(&result);
+            assert_eq!(list[0].severity, IssueSeverity::Warning);
+            assert!(list[0].title.contains("Conflicting pull resistor"), "{list:?}");
+            assert!(list[0].targets.iter().any(|t| t == &format!("uno.{}", label(fourth))), "{list:?}");
         }
 
         let rail = if low_voltage(&kind) { "3V3" } else { "5V" };
@@ -501,7 +559,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
             g["wires"][3][1] = json!(format!("uno.{target}"));
             let result = check(&g).unwrap();
             assert_eq!(result["ready"], false, "{kind}");
-            let issue = result["issue"].as_str().unwrap();
+            let issue = issue_text(&result);
             assert!(
                 issue.contains("Conflicting pull resistors") && issue.contains(&format!("from sw.A to {target}")),
                 "{issue}"
@@ -520,7 +578,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
         no_resistor["properties"] = json!({"led":{"color":"red"}});
         let result = check(&no_resistor).unwrap();
         assert_eq!(result["ready"], false, "{kind}");
-        assert!(result["issue"].as_str().unwrap().contains("series resistor"));
+        assert!(issue_text(&result).contains("series resistor"));
 
         let shared_pin = format!("uno.{}", label(first));
         let shared = graph(
@@ -530,7 +588,7 @@ fn all_profiles_validate_gpio_modes_conflicts_and_invalid_pins() {
         );
         let result = check(&shared).unwrap();
         assert_eq!(result["ready"], false, "{kind}");
-        assert!(result["issue"].as_str().unwrap().contains("shared by"));
+        assert!(issue_text(&result).contains("shared by"));
     }
 }
 
@@ -542,27 +600,27 @@ fn all_profiles_enforce_esp_input_only_and_external_pulls() {
         let label = format!("GPIO{pin}");
         let result = check(&led_graph(&kind, pin)).unwrap();
         assert_eq!(result["ready"], false, "{kind} {label}");
-        assert!(result["issue"].as_str().unwrap().contains("input only"));
+        assert!(issue_text(&result).contains("input-only"));
         for active_high in [false, true] {
             let result = check(&contact_graph(&kind, "Pushbutton", pin, active_high, None)).unwrap();
             if id == "esp32s2" {
-                assert_eq!(result["ready"], true, "{}", result["issue"]);
+                assert_eq!(result["ready"], true, "{}", issue_text(&result));
                 let contact = &result["interactive"]["inputs"]["sw"];
                 assert_eq!(contact["pull"], false);
                 assert_eq!(contact["active_high"] == true, active_high);
             } else {
                 assert_eq!(result["ready"], false, "{kind} {label}");
-                assert!(result["issue"].as_str().unwrap().contains("needs an external pull resistor"));
+                assert!(issue_text(&result).contains("needs an external pull resistor"));
             }
             let wrong = check(&contact_graph(&kind, "Pushbutton", pin, active_high, Some("opposing"))).unwrap();
-            let issue = wrong["issue"].as_str().unwrap();
+            let issue = issue_text(&wrong);
             assert!(
                 issue.contains(if active_high { "to GND for a pull-down" } else { "to 3V3 and use INPUT" }),
                 "{issue}"
             );
             let direction = if active_high { "pulldown" } else { "pullup" };
             let result = check(&contact_graph(&kind, "Pushbutton", pin, active_high, Some(direction))).unwrap();
-            assert_eq!(result["ready"], true, "{}", result["issue"]);
+            assert_eq!(result["ready"], true, "{}", issue_text(&result));
             assert_eq!(result["interactive"]["inputs"]["sw"]["pull"], true);
             assert_eq!(result["interactive"]["inputs"]["sw"]["active_high"] == true, active_high);
         }
@@ -598,18 +656,18 @@ fn esp_adc_pins_remain_digital_and_input_only_rules_still_apply() {
             assert!(!analog_only(&kind, &format!("uno.GPIO{pin}")));
             let input = contact_graph(&kind, "Pushbutton", pin, false, Some("pullup"));
             let result = check(&input).unwrap();
-            assert_eq!(result["ready"], true, "{id} GPIO{pin}: {}", result["issue"]);
+            assert_eq!(result["ready"], true, "{id} GPIO{pin}: {}", issue_text(&result));
             assert_eq!(result["interactive"]["inputs"]["sw"]["pin"], pin);
             let high = contact_graph(&kind, "Pushbutton", pin, true, Some("pulldown"));
             let result = check(&high).unwrap();
-            assert_eq!(result["ready"], true, "{id} GPIO{pin} active-high: {}", result["issue"]);
+            assert_eq!(result["ready"], true, "{id} GPIO{pin} active-high: {}", issue_text(&result));
             let result = check(&led_graph(&kind, pin)).unwrap();
             if outputs & (1u64 << pin) != 0 {
-                assert_eq!(result["ready"], true, "{id} GPIO{pin} output: {}", result["issue"]);
+                assert_eq!(result["ready"], true, "{id} GPIO{pin} output: {}", issue_text(&result));
                 assert_eq!(result["interactive"]["outputs"]["led"], pin);
             } else {
                 assert_eq!(result["ready"], false, "{id} GPIO{pin}");
-                assert!(result["issue"].as_str().unwrap().contains("input only"));
+                assert!(issue_text(&result).contains("input-only"));
             }
             assert_eq!(esp_adc(id, pin), Some(mapping));
         }
@@ -768,7 +826,7 @@ fn esp8266_wiring_explains_pins_that_are_missing_or_shorted() {
         let graph = json!({"version":2,"parts":{"uno":"ESP d1-mini","s":"Pushbutton"},
             "layout":{"uno":[0,0],"s":[300,0]},"wires":wires});
         describe(graph.to_string().as_bytes())
-            .map(|info| info["issue"].as_str().unwrap().to_owned())
+            .map(|info| issue_text(&info))
             .unwrap_or_else(|error| error.to_string())
     };
     assert_eq!(
@@ -777,7 +835,7 @@ fn esp8266_wiring_explains_pins_that_are_missing_or_shorted() {
          (GPIO 0–5, 12–16 or A0 for an analog input)."
     );
     let short = issue(json!([["uno.GPIO5", "s.A"], ["uno.GPIO4", "s.A"], ["s.B", "uno.GND"]]));
-    assert!(short.starts_with("Possible MCU pin short: D2 (GPIO4), D1 (GPIO5) on"), "{short}");
+    assert!(short.starts_with("Possible MCU pin short: D2 (GPIO4) and D1 (GPIO5)"), "{short}");
     assert_eq!(issue(json!([["uno.A0", "s.A"], ["s.B", "uno.GND"]])), "");
     assert!(issue(json!([["uno.A1", "s.A"]])).starts_with("Unknown pin uno.A1"));
 }

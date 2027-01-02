@@ -223,7 +223,7 @@ impl Canvas {
         if self.info["graph"]["version"] == 2 && self.diagram.parts.len() == 1 && self.diagram.wires.is_empty() {
             return "Right-click the board to add pins · Click two terminals to wire them".into();
         }
-        self.info["issue"].as_str().unwrap_or_default().into()
+        embedded_lab::desktop::summarize_issues(&embedded_lab::desktop::issues(&self.info))
     }
     pub(super) fn model_notes(&self) -> Vec<&'static str> {
         let kinds: BTreeSet<_> = self.info["components"]

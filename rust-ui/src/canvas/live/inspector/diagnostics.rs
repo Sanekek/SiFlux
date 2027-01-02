@@ -1,39 +1,29 @@
 //! Keep the engine's validation result authoritative. Additional observations
 //! are advisory and never decide whether firmware may run.
 use super::*;
+use embedded_lab::desktop::IssueSeverity;
 
 pub(super) struct Issue {
     message: String,
     target: Option<String>,
-    warning: bool,
+    severity: IssueSeverity,
+}
+
+fn known_target(info: &Value, target: &str) -> bool {
+    if let Some((id, pin)) = target.split_once('.') {
+        info["pins"][id].as_array().is_some_and(|pins| pins.iter().any(|v| v == pin))
+    } else {
+        target != "uno" && info["components"].get(target).is_some()
+    }
 }
 
 pub(super) fn inspect(info: &Value, rows: &[Row]) -> Vec<Issue> {
     let mut issues = vec![];
     let board = info["graph"]["parts"]["uno"].as_str().unwrap_or_default();
-    if let Some(reason) = info["issue"].as_str().filter(|s| !s.is_empty()) {
-        // Only link a complete endpoint, label or part ID found in the graph.
-        let tokens: Vec<_> = reason
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
-            .map(|s| s.trim_end_matches('.'))
-            .collect();
-        let target = tokens
-            .iter()
-            .find(|s| {
-                s.split_once('.').is_some_and(|(id, p)| {
-                    info["pins"][id].as_array().is_some_and(|pins| pins.iter().any(|v| v == p))
-                })
-            })
-            .map(|s| s.to_string())
-            .or_else(|| {
-                tokens.iter().find_map(|s| {
-                    rows.iter().find(|r| r.pin.strip_prefix("uno.") == Some(*s)).map(|r| r.pin.clone())
-                })
-            })
-            .or_else(|| {
-                tokens.iter().find(|&&s| s != "uno" && info["components"].get(s).is_some()).map(|s| s.to_string())
-            });
-        issues.push(Issue { message: reason.to_owned(), target, warning: false });
+    let engine_issues = embedded_lab::desktop::issues(info);
+    for item in &engine_issues {
+        let target = item.targets.iter().find(|target| known_target(info, target)).cloned();
+        issues.push(Issue { message: item.summary(), target, severity: item.severity });
     }
     for row in rows {
         let Some(label) = row.pin.strip_prefix("uno.") else { continue };
@@ -41,12 +31,16 @@ pub(super) fn inspect(info: &Value, rows: &[Row]) -> Vec<Issue> {
             continue;
         }
         let name = &row.name;
-        let mut warn =
-            |message: String| issues.push(Issue { message, target: Some(row.pin.clone()), warning: true });
+        let mut warn = |message: String| {
+            issues.push(Issue { message, target: Some(row.pin.clone()), severity: IssueSeverity::Warning });
+        };
         if label.starts_with('D') || label.starts_with("GPIO") {
             for end in &row.ends {
                 let id = part(end);
-                if info["components"][id]["kind"] == "LED"
+                let already_reported =
+                    engine_issues.iter().any(|item| item.targets.iter().any(|t| t == end || t == id));
+                if !already_reported
+                    && info["components"][id]["kind"] == "LED"
                     && end.ends_with(".A")
                     && rows.iter().any(|r| r.pin == "uno.GND" && r.ends.contains(&format!("{id}.K")))
                 {
@@ -124,8 +118,13 @@ pub(super) fn show(ui: &mut Ui, s: &Inspector, sample: Sample, stale: bool) -> O
                         Some(row) if pin.starts_with("uno.") => row.name.clone(),
                         _ => pin.to_owned(),
                     };
-                    let mut line = |text: &str, pin: Option<&str>, warning: bool| {
-                        ui.colored_label(if warning { GOLD } else { Color32::LIGHT_RED }, text);
+                    let mut line = |text: &str, pin: Option<&str>, severity: IssueSeverity| {
+                        let color = match severity {
+                            IssueSeverity::Error => Color32::LIGHT_RED,
+                            IssueSeverity::Warning => GOLD,
+                            IssueSeverity::Incomplete => MUTED,
+                        };
+                        ui.colored_label(color, text);
                         if let Some(pin) = pin
                             && ui.small_button(format!("Locate {}", name(pin))).clicked()
                         {
@@ -133,10 +132,10 @@ pub(super) fn show(ui: &mut Ui, s: &Inspector, sample: Sample, stale: bool) -> O
                         }
                     };
                     for issue in &s.issues {
-                        line(&issue.message, issue.target.as_deref(), issue.warning);
+                        line(&issue.message, issue.target.as_deref(), issue.severity);
                     }
                     for (r, message) in &mismatches {
-                        line(&format!("{} · {message}", r.name), Some(&r.pin), true);
+                        line(&format!("{} · {message}", r.name), Some(&r.pin), IssueSeverity::Warning);
                     }
                 });
         });
@@ -150,27 +149,31 @@ fn checks_link_only_to_known_targets_and_distinguish_advice() {
         "wires":[["uno.D5","red.A"],["red.K","uno.GND"]]});
     let canvas = Canvas::load(&graph).unwrap();
     let issues = &canvas.inspector.issues;
-    assert!(
-        issues
-            .iter()
-            .any(|d| d.warning && d.message.contains("series resistor") && d.target.as_deref() == Some("uno.D5"))
-    );
+    // The engine already reports the missing series resistor on red.A; do not duplicate it.
+    let series: Vec<_> = issues.iter().filter(|d| d.message.contains("series resistor")).collect();
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0].severity, IssueSeverity::Warning);
+    assert_eq!(series[0].target.as_deref(), Some("red.A"));
+    // On a board without digital simulation, the inspector still warns about a bare LED on its pin.
+    let esp8266 = json!({"version":2,"parts":{"uno":"ESP d1-mini","red":"LED"},
+        "layout":{"uno":[350,30],"red":[30,50]},
+        "wires":[["uno.GPIO5","red.A"],["red.K","uno.GND"]]});
+    let esp_canvas = Canvas::load(&esp8266).unwrap();
+    assert!(esp_canvas.inspector.issues.iter().any(|d| d.severity == IssueSeverity::Warning
+        && d.message.contains("series resistor")
+        && d.target.as_deref() == Some("uno.GPIO5")));
     let mut info = canvas.info.clone();
-    info["issue"] = json!("Floating red.A");
+    info["issues"] = json!([{"severity":"incomplete","targets":["red.A"],"title":"red.A is unwired"}]);
     assert_eq!(inspect(&info, &canvas.inspector.rows)[0].target.as_deref(), Some("red.A"));
-    info["issue"] = json!("Unknown endpoint nope.X");
+    info["issues"] = json!([{"severity":"warning","targets":["nope.X"],"title":"Unknown endpoint"}]);
     assert_eq!(inspect(&info, &canvas.inspector.rows)[0].target, None);
     let graph = json!({"version":2,"parts":{"uno":"Uno Rev3","pb":"Pushbutton"},
         "layout":{"uno":[350,30],"pb":[30,50]},
         "wires":[["uno.D0","pb.A"],["pb.B","uno.GND"]]});
     let canvas = Canvas::load(&graph).unwrap();
-    assert!(
-        canvas
-            .inspector
-            .issues
-            .iter()
-            .any(|d| d.warning && d.message.contains("Serial") && d.target.as_deref() == Some("uno.D0"))
-    );
+    assert!(canvas.inspector.issues.iter().any(|d| d.severity == IssueSeverity::Warning
+        && d.message.contains("Serial")
+        && d.target.as_deref() == Some("uno.D0")));
     // Pins have the names that the board prints. Only the simulator has Serial on them.
     let canvas = Canvas::load(&json!({"version":2,"parts":{"uno":"ESP nano-esp32","pb":"Pushbutton"},
         "layout":{"uno":[350,30],"pb":[30,50]},

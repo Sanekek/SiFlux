@@ -18,7 +18,7 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// Move everything behind relay contacts out of `graph` and `nets`.
-    pub(super) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, String> {
+    pub(super) fn partition(graph: &mut Design, nets: &mut Nets) -> Result<Option<Self>, Issue> {
         let contacts: BTreeSet<String> = graph
             .parts
             .iter()
@@ -41,8 +41,13 @@ impl Plan {
                 for pin in net.iter().filter(|pin| !contacts.contains(*pin)) {
                     let id = owner(pin);
                     if id == "uno" || graph.parts.get(id).is_some_and(|kind| kind == "Relay") {
-                        return Err(format!(
-                            "Separate {pin} from the switched side of the relay. Fix: connect relay contacts only to a supply, GND and the parts they power."
+                        return Err(Issue::warning(
+                            vec![pin.clone()],
+                            format!(
+                                "{} cannot share the switched side of a relay",
+                                pin_name(&graph.parts["uno"], pin)
+                            ),
+                            "Connect relay contacts only to a supply, GND, and the parts they power.",
                         ));
                     }
                     ids.insert(id.to_owned());
@@ -53,7 +58,10 @@ impl Plan {
             }
         }
         for id in &ids {
-            let kind = graph.parts.remove(id).ok_or("Missing relay load")?;
+            let kind = graph
+                .parts
+                .remove(id)
+                .ok_or_else(|| Issue::error(vec![id.clone()], format!("Missing relay load {id}"), ""))?;
             if !matches!(
                 component(&kind).0,
                 "Resistor"
@@ -70,8 +78,10 @@ impl Plan {
                     | "Battery"
                     | "Junction"
             ) {
-                return Err(format!(
-                    "Keep {id} ({kind}) off the switched side of the relay. Fix: wire it to its own digital pin, or look at it in the Circuit tab only."
+                return Err(Issue::warning(
+                    vec![id.clone()],
+                    format!("{kind} {id} cannot sit on the switched side of a relay"),
+                    "Wire it to its own digital pin, or inspect it in the Circuit tab.",
                 ));
             }
         }
@@ -80,7 +90,7 @@ impl Plan {
     }
 
     /// Try the relays off, each one alone and all together.
-    pub(super) fn check(&self, graph: &Design) -> Result<(), String> {
+    pub(super) fn check(&self, graph: &Design) -> Result<(), Issue> {
         let singles = self.relays.iter().map(|id| BTreeSet::from([id.clone()]));
         for on in std::iter::once(BTreeSet::new()).chain(singles).chain([self.relays.clone()]) {
             let mut loads = Loads::from_plan(graph, self);
@@ -89,20 +99,29 @@ impl Plan {
             } else {
                 format!("when {} switches on", on.iter().cloned().collect::<Vec<_>>().join(" and "))
             };
-            let amps =
-                loads.solve(&on).map_err(|e| format!("Relay load {state}: {e} Fix: check the load wiring."))?;
+            let amps = loads.solve(&on).map_err(|e| {
+                Issue::error(
+                    self.relays.iter().cloned().collect(),
+                    format!("Relay load failed {state}: {e}"),
+                    "Check the load wiring.",
+                )
+            })?;
             for (name, amps) in &amps {
                 let kind = graph.parts.get(owner(name)).map(|kind| component(kind).0).unwrap_or_default();
                 if amps.abs() > SHORT_AMPS {
-                    return Err(format!(
-                        "Short circuit {state}: about {:.0} A through {name}. Fix: put the load between the relay contact and the supply.",
-                        amps.abs()
+                    let target = if owner(name) == "uno" { name.clone() } else { owner(name).to_owned() };
+                    let label = pin_name(&graph.parts["uno"], name);
+                    return Err(Issue::error(
+                        vec![target],
+                        format!("Short circuit {state}: about {:.0} A through {label}", amps.abs()),
+                        "Place the load between the relay contact and the supply.",
                     ));
                 }
                 if matches!(kind, "LED" | "RGB LED") && *amps > LED_AMPS {
-                    return Err(format!(
-                        "{name} gets {:.0} mA {state}. Fix: add a series resistor, for example 330 Ω.",
-                        amps * 1000.
+                    return Err(Issue::error(
+                        vec![owner(name).to_owned()],
+                        format!("{name} draws {:.0} mA {state}", amps * 1000.),
+                        "Add a series resistor (for example 330 Ω).",
                     ));
                 }
             }

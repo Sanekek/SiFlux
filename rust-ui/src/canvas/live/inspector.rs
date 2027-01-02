@@ -276,7 +276,7 @@ mod tests {
     fn invalid_wiring_never_displays_a_sampled_level() {
         let g = json!({"version":2,"parts":{"uno":"Uno Rev3","led":"LED"},"layout":{"uno":[0,0],"led":[210,0]},"wires":[["led.A","uno.D4"]]});
         let canvas = Canvas::load(&g).unwrap();
-        assert!(canvas.info["issue"].is_string());
+        assert!(!embedded_lab::desktop::issues(&canvas.info).is_empty());
         let d4 = canvas.inspector.rows.iter().find(|r| r.pin == "uno.D4").unwrap();
         assert_eq!(d4.title, "led");
         assert_eq!(d4.group, OTHER);

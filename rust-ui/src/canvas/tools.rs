@@ -174,6 +174,7 @@ impl Canvas {
         contacts: &mut Contacts,
     ) -> Rect {
         if sample.ready {
+            self.checks.close(ui.ctx());
             return self.live_toolbar(ui, contacts);
         }
         self.end_live();
@@ -200,8 +201,15 @@ impl Canvas {
         });
 
         let between = area.with_min_x(left.right() + 4.).with_max_x(right.left() - 4.);
-        if !locked && between.is_positive() {
-            self.adc_choice(&mut pane(ui, between, "wiring-pin-mode"), g);
+        if between.is_positive() {
+            let adc_shown = !locked && self.adc_choice(&mut pane(ui, between, "wiring-pin-mode"), g);
+            if adc_shown {
+                self.checks.close(ui.ctx());
+            } else {
+                self.checks_pill(ui, between);
+            }
+        } else {
+            self.checks.close(ui.ctx());
         }
         below(ui)
     }
@@ -240,7 +248,7 @@ impl Canvas {
     }
 
     /// Offers the other mode of the ESP32 pin that was clicked last, if it can read a voltage.
-    fn adc_choice(&mut self, ui: &mut Ui, g: &mut Value) {
+    fn adc_choice(&mut self, ui: &mut Ui, g: &mut Value) -> bool {
         if let Some(pin) =
             self.pending.as_deref().and_then(|p| p.strip_prefix("uno.GPIO")).and_then(|n| n.parse::<u8>().ok())
             && let Some(board) = g["parts"]["uno"].as_str().and_then(embedded_lab::desktop::wiring_board)
@@ -267,6 +275,8 @@ impl Canvas {
                     next["esp_adc"] = json!(pins);
                 });
             }
+            return true;
         }
+        false
     }
 }

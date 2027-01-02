@@ -352,7 +352,8 @@ impl Canvas {
                 self.diagram.pins.iter().map(|(name, (at, _))| (name.clone(), view.point(*at))).collect();
         }
         let pos = ui.input(|i| i.pointer.interact_pos());
-        let pointer = pos.map(|pt| view.local(pt));
+        let blocked = self.checks.blocks_pointer(pos);
+        let pointer = pos.filter(|_| !blocked).map(|pt| view.local(pt));
         let mods = ui.input(|i| i.modifiers);
         let toggle = mods.command || mods.shift;
         let space = ui.input(|i| i.key_down(Key::Space));
@@ -500,12 +501,13 @@ impl Canvas {
             trace.update(ui.ctx(), self, response.hover_pos().map(|pt| view.local(pt)), view.z);
             self.trace = trace;
         }
-        self.over = response.hover_pos().map(|pt| (view.local(pt), view.z));
+        self.over = response.hover_pos().filter(|_| !blocked).map(|pt| (view.local(pt), view.z));
         let still = self.gesture.is_none() && self.pending.is_none() && self.placement.is_none();
         self.pointed = self
             .over
             .filter(|(pt, _)| !locked && still && self.diagram.hit(*pt).is_none())
             .and_then(|(pt, _)| self.diagram.body(pt));
+        self.checks.advance(ui.ctx(), !running);
         self.glide(ui.ctx());
         let mut marks = self.marks.take();
         let overlay = marks.as_mut().filter(|_| !running).and_then(|marks| marks.show(ui, &p, view, self));
@@ -517,36 +519,81 @@ impl Canvas {
             overlay,
         );
         self.marks = marks;
-        if let Some(pin) = hovered.filter(|_| {
-            !running
-                && self.menu.is_none()
-                && self.gesture.is_none()
-                && self.placement.is_none()
-                && self.pending.is_none()
-                && self.inline.is_none()
-        }) && let Some(lines) = gpio_details(&self.info, &pin, false).or_else(|| {
-            let name = pin.strip_prefix("uno.")?;
-            let alias = self.info["pin_aliases"][name].as_str();
-            if let Some(alias) = alias {
-                Some(vec![format!("{name} · also {alias}")])
-            } else if view.z < 0.85 {
-                Some(vec![name.to_owned()])
-            } else {
-                None
-            }
-        }) {
-            let _ = Tooltip::always_open(
-                ui.ctx().clone(),
-                response.layer_id,
-                ui.id().with(("gpio-tooltip", &pin)),
-                PopupAnchor::Pointer,
-            )
-            .show(|ui| {
-                ui.strong(&lines[0]);
-                for line in &lines[1..] {
-                    ui.label(line);
+        let can_tooltip = !running
+            && self.menu.is_none()
+            && !self.checks.open
+            && self.gesture.is_none()
+            && self.placement.is_none()
+            && self.pending.is_none()
+            && self.inline.is_none();
+        if can_tooltip {
+            if let Some(pin) = hovered {
+                let extra = gpio_details(&self.info, &pin, false).or_else(|| {
+                    let name = pin.strip_prefix("uno.")?;
+                    let alias = self.info["pin_aliases"][name].as_str();
+                    if let Some(alias) = alias {
+                        Some(vec![format!("{name} · also {alias}")])
+                    } else if view.z < 0.85 {
+                        Some(vec![name.to_owned()])
+                    } else {
+                        None
+                    }
+                });
+                if let Some(issue) = self.checks.issue_for_pin(&pin) {
+                    Self::show_issue_tooltip(
+                        ui,
+                        response.layer_id,
+                        ui.id().with(("issue-pin-tooltip", &pin)),
+                        issue,
+                        extra.as_deref(),
+                    );
+                } else if let Some(lines) = extra {
+                    let _ = Tooltip::always_open(
+                        ui.ctx().clone(),
+                        response.layer_id,
+                        ui.id().with(("gpio-tooltip", &pin)),
+                        PopupAnchor::Pointer,
+                    )
+                    .show(|ui| {
+                        ui.strong(&lines[0]);
+                        for line in &lines[1..] {
+                            ui.label(line);
+                        }
+                    });
                 }
-            });
+            } else if let Some(part) = self.pointed.as_deref()
+                && let Some(issue) = self.checks.issue_for_part(part)
+            {
+                Self::show_issue_tooltip(
+                    ui,
+                    response.layer_id,
+                    ui.id().with(("issue-part-tooltip", part)),
+                    issue,
+                    None,
+                );
+            } else if let Some(pt) = pointer.filter(|_| response.contains_pointer())
+                && let Some(mark_pin) = self.diagram.mark_at(pt)
+                && let Some(issue) = self.checks.issue_for_mark(mark_pin)
+            {
+                Self::show_issue_tooltip(
+                    ui,
+                    response.layer_id,
+                    ui.id().with(("issue-mark-tooltip", mark_pin)),
+                    issue,
+                    None,
+                );
+            } else if let Some(pt) = pointer.filter(|_| response.contains_pointer())
+                && let Some(wire_idx) = self.checks.wire_at(&self.routes, pt, view.z)
+                && let Some(issue) = self.checks.issue_for_wire(wire_idx)
+            {
+                Self::show_issue_tooltip(
+                    ui,
+                    response.layer_id,
+                    ui.id().with(("issue-wire-tooltip", wire_idx)),
+                    issue,
+                    None,
+                );
+            }
         }
         let shaded = paint::Dark::of(&p, self.trace.shade());
         self.pin_outline(&p, view);

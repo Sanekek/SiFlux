@@ -275,3 +275,29 @@ fn ready_to_restart_survives_reopen_and_preferences_saves_edits_on_transition() 
     let restored = fixture.app();
     assert_eq!(restored.editor.tab_width, 4);
 }
+
+#[test]
+fn update_dialog_keeps_height_while_checking() {
+    let (_fixture, mut app, ctx) = desktop();
+    app.dialog = Some(Dialog::Update);
+
+    let modal_height = |app: &mut App, state: crate::update::State| -> f32 {
+        app.updater.state = state;
+        let out = frame(app, &ctx, vec![]);
+        let _ = frame(app, &ctx, vec![]);
+        let out2 = frame(app, &ctx, vec![]);
+        let _ = out;
+        ctx.memory(|m| m.area_rect(Id::new("confirm"))).map(|r| r.height()).unwrap_or_else(|| {
+            out2.shapes.iter().map(|s| s.shape.visual_bounding_rect().height()).fold(0., f32::max)
+        })
+    };
+
+    let idle_h = modal_height(&mut app, crate::update::State::Idle);
+    let checking_h = modal_height(&mut app, crate::update::State::Checking { manual: true });
+    let up_to_date_h = modal_height(&mut app, crate::update::State::UpToDate);
+    assert!(idle_h > 0., "expected modal height > 0");
+    assert!(
+        (checking_h - idle_h).abs() < 0.5 && (checking_h - up_to_date_h).abs() < 0.5,
+        "modal height jumped while checking: idle={idle_h}, checking={checking_h}, up_to_date={up_to_date_h}"
+    );
+}

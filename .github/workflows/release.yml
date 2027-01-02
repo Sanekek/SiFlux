@@ -1,27 +1,89 @@
 name: Release
 on:
+  schedule:
+    # Check every 30 minutes; builds only if master has new commits and >= 6 hours have elapsed.
+    - cron: '*/30 * * * *'
   push:
-    branches:
-      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
+      channel:
+        description: Release channel (preview builds artifacts only; dev publishes a pre-release; stable creates a draft)
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - dev
+          - stable
       version:
-        description: Optional archive version label (defaults to dev)
+        description: Optional version override (required for non-Cargo.toml stable tags, e.g. v0.2.0)
         required: false
         type: string
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
+  group: release-${{ github.event_name == 'schedule' && 'dev' || github.ref }}
+  cancel-in-progress: false
 defaults:
   run:
     shell: bash
 jobs:
+  plan:
+    name: plan release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.plan.outputs.should_build }}
+      should_publish: ${{ steps.plan.outputs.should_publish }}
+      release_mode: ${{ steps.plan.outputs.release_mode }}
+      release_version: ${{ steps.plan.outputs.release_version }}
+      build_version: ${{ steps.plan.outputs.build_version }}
+      build_commit: ${{ steps.plan.outputs.build_commit }}
+      build_channel: ${{ steps.plan.outputs.build_channel }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /Cargo.toml
+            /.github/scripts/
+          sparse-checkout-cone-mode: false
+      - name: Decide whether to build and publish
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+          PAUSE_DEV_RELEASE: ${{ vars.PAUSE_DEV_RELEASE }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          gh api "repos/${REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 .github/scripts/package_release.py plan \
+            --event="$EVENT_NAME" \
+            --ref-type="$REF_TYPE" \
+            --ref-name="$REF_NAME" \
+            --commit="$COMMIT" \
+            --cargo-toml=Cargo.toml \
+            --dispatch-channel="$DISPATCH_CHANNEL" \
+            --dispatch-version="$DISPATCH_VERSION" \
+            --pause-dev="$PAUSE_DEV_RELEASE" \
+            --run-number="$RUN_NUMBER" \
+            --releases-json="$RUNNER_TEMP/releases.json" \
+            --github-output="$GITHUB_OUTPUT"
+
   build:
     name: build (${{ matrix.target }})
+    needs: plan
+    if: ${{ needs.plan.outputs.should_build == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +93,11 @@ jobs:
           - { system: macos-15, target: macos-arm64, binary: target/release/siflux }
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.release_version }}
+      SIFLUX_BUILD_VERSION: ${{ needs.plan.outputs.build_version }}
+      SIFLUX_BUILD_COMMIT: ${{ needs.plan.outputs.build_commit }}
+      SIFLUX_BUILD_CHANNEL: ${{ needs.plan.outputs.build_channel }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -38,39 +105,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: release
-          save-if: ${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master' }}
-      - name: Resolve release version and channel
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          SHORT_SHA="${COMMIT:0:7}"
-          if [ "$REF_TYPE" = tag ]; then
-            ARCHIVE_VERSION="$REF_NAME"
-            BUILD_VERSION="$REF_NAME"
-            if [[ "$REF_NAME" == *-* ]]; then
-              CHANNEL="dev"
-            else
-              CHANNEL="stable"
-            fi
-          elif [ -n "$INPUT_VERSION" ]; then
-            ARCHIVE_VERSION="$INPUT_VERSION"
-            BUILD_VERSION="$INPUT_VERSION"
-            CHANNEL="dev"
-          else
-            # Rolling dev release on master uses archive tag "dev" so asset names stay stable for in-app updates.
-            ARCHIVE_VERSION="dev"
-            BUILD_VERSION="dev-${SHORT_SHA}"
-            CHANNEL="dev"
-          fi
-          {
-            echo "RELEASE_VERSION=$ARCHIVE_VERSION"
-            echo "SIFLUX_BUILD_VERSION=$BUILD_VERSION"
-            echo "SIFLUX_BUILD_COMMIT=$SHORT_SHA"
-            echo "SIFLUX_BUILD_CHANNEL=$CHANNEL"
-          } >> "$GITHUB_ENV"
+          save-if: ${{ needs.plan.outputs.should_publish == 'true' }}
       - name: Fetch locked crates
         run: |
           rustc -Vv
@@ -173,8 +208,8 @@ jobs:
 
   publish:
     name: publish release
-    needs: build
-    if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master') }}
+    needs: [plan, build]
+    if: ${{ needs.plan.outputs.should_publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -194,64 +229,43 @@ jobs:
       - name: Generate checksums and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          RELEASE_MODE: ${{ needs.plan.outputs.release_mode }}
+          TAG: ${{ needs.plan.outputs.release_version }}
           COMMIT: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
         run: |
           python3 .github/scripts/package_release.py checksums \
             --dist-dir dist \
             --output dist/SHA256SUMS.txt
-          if [ "$REF_TYPE" = tag ]; then
-            TAG="$REF_NAME"
-            python3 .github/scripts/package_release.py notes \
-              --version "$TAG" \
-              --commit "$COMMIT" \
-              --repository "$REPOSITORY" \
-              --output "$RUNNER_TEMP/release-notes.md"
+          python3 .github/scripts/package_release.py notes \
+            --version "$TAG" \
+            --commit "$COMMIT" \
+            --repository "$REPOSITORY" \
+            --output "$RUNNER_TEMP/release-notes.md"
+          if [ "$RELEASE_MODE" = dev ]; then
+            gh release create "$TAG" dist/* \
+              --target "$COMMIT" \
+              --title "SiFlux $TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --prerelease \
+              --latest=false
+            gh api "repos/${REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+            while IFS= read -r old_tag; do
+              [ -n "$old_tag" ] || continue
+              gh release delete "$old_tag" --yes --cleanup-tag || true
+            done < <(python3 .github/scripts/package_release.py prune-dev-list \
+              --releases-json "$RUNNER_TEMP/releases.json" --keep 10)
+          else
             args=(
               "$TAG"
               dist/*
+              --target "$COMMIT"
               --draft
               --title "SiFlux $TAG"
               --notes-file "$RUNNER_TEMP/release-notes.md"
             )
-            if [[ "$TAG" == *-* ]]; then
+            if [ "$RELEASE_MODE" = tag_prerelease ]; then
               args+=(--prerelease)
             fi
             gh release create "${args[@]}"
-          else
-            # Rolling dev pre-release built automatically from master.
-            SHORT_SHA="${COMMIT:0:7}"
-            python3 .github/scripts/package_release.py notes \
-              --version "dev" \
-              --commit "$COMMIT" \
-              --repository "$REPOSITORY" \
-              --output "$RUNNER_TEMP/release-notes.md"
-            if gh release view dev >/dev/null 2>&1; then
-              # Upload archives before SHA256SUMS.txt, and update the tag/notes last so clients
-              # never observe new checksums or commit metadata ahead of the matching binaries.
-              assets=()
-              for f in dist/*; do
-                if [ "$(basename "$f")" != "SHA256SUMS.txt" ]; then
-                  assets+=("$f")
-                fi
-              done
-              gh release upload dev "${assets[@]}" --clobber
-              gh release upload dev dist/SHA256SUMS.txt --clobber
-              gh api -X PATCH "repos/${REPOSITORY}/git/refs/tags/dev" -f sha="$COMMIT" -F force=true
-              gh release edit dev \
-                --target "$COMMIT" \
-                --title "SiFlux Dev (${SHORT_SHA})" \
-                --notes-file "$RUNNER_TEMP/release-notes.md" \
-                --prerelease \
-                --latest=false
-            else
-              gh release create dev dist/* \
-                --target "$COMMIT" \
-                --title "SiFlux Dev (${SHORT_SHA})" \
-                --notes-file "$RUNNER_TEMP/release-notes.md" \
-                --prerelease \
-                --latest=false
-            fi
           fi

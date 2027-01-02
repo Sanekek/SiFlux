@@ -157,22 +157,54 @@ fn dev_channel_prefers_rolling_dev_over_stable_semver_and_never_downgrades() {
     // (b) A user already on dev-abcdef1 is up to date (never downgraded to v0.1.0).
     let same = find_update(json, Channel::Dev, &build("dev-abcdef1", "abcdef1", Channel::Dev), None).unwrap();
     assert!(same.is_none());
+}
 
-    // (c) Rolling dev fetched separately via /releases/tags/dev is merged when absent from /releases.
-    let stable_only =
-        r#"[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"html_url":"https://example/010","assets":[]}]"#;
-    let extra_dev = r#"{"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"html_url":"https://example/dev","assets":[]}"#;
-    let merged = find_update_with_extra(
-        stable_only,
-        Some(extra_dev),
+#[test]
+fn versioned_dev_tags_order_monotonically_and_offer_on_channel_switch() {
+    let a = SemVer::parse("v0.1.0-dev.20270102.9").unwrap();
+    let b = SemVer::parse("v0.1.0-dev.20270102.10").unwrap();
+    let c = SemVer::parse("v0.1.0-dev.20270103.1").unwrap();
+    assert!(a < b && b < c);
+
+    let json = r#"[
+        {"tag_name":"v0.1.0-dev.20270102.42","body":"Source code (commit `2222222abcdef`).","draft":false,"prerelease":true,"published_at":"2027-01-02T12:00:00Z","html_url":"https://example/dev42","assets":[
+            {"name":"SiFlux-v0.1.0-dev.20270102.42-x86_64.AppImage","browser_download_url":"https://example/dev42.AppImage"},
+            {"name":"SHA256SUMS.txt","browser_download_url":"https://example/sums"}
+        ]},
+        {"tag_name":"dev","body":"Source code (commit `1111111abcdef`).","draft":false,"prerelease":true,"published_at":"2027-01-02T06:00:00Z","html_url":"https://example/dev","assets":[]}
+    ]"#;
+
+    // Switching from local v0.1.0 Stable to Dev offers the versioned dev build on a different commit.
+    let offered = find_update(
+        json,
         Channel::Dev,
         &build("v0.1.0", "1111111", Channel::Stable),
-        None,
+        Some(AssetFlavor::LinuxAppImage),
     )
     .unwrap()
-    .expect("extra rolling dev release should be offered");
-    assert_eq!(merged.tag, "dev");
-    assert_eq!(merged.commit.as_deref(), Some("abcdef1"));
+    .expect("switching from Stable to Dev should offer v0.1.0-dev.20270102.42");
+    assert_eq!(offered.tag, "v0.1.0-dev.20270102.42");
+    assert_eq!(offered.asset_name.as_deref(), Some("SiFlux-v0.1.0-dev.20270102.42-x86_64.AppImage"));
+
+    // Already on the same commit -> up to date.
+    let same_commit = find_update(json, Channel::Dev, &build("v0.1.0", "2222222", Channel::Stable), None).unwrap();
+    assert!(same_commit.is_none());
+
+    // Legacy rolling dev build upgrades cleanly to the newer versioned dev release.
+    let upgraded =
+        find_update(json, Channel::Dev, &build("dev-1111111", "1111111", Channel::Dev), None).unwrap().unwrap();
+    assert_eq!(upgraded.tag, "v0.1.0-dev.20270102.42");
+
+    // A stale legacy `dev` tag never causes a downgrade when a newer Stable release exists.
+    let stale_legacy_and_stable = r#"[
+        {"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2027-01-03T00:00:00Z","html_url":"https://example/010","assets":[]},
+        {"tag_name":"dev","body":"Source code (commit `1111111abcdef`).","draft":false,"prerelease":true,"published_at":"2027-01-01T00:00:00Z","html_url":"https://example/dev","assets":[]}
+    ]"#;
+    assert!(
+        find_update(stale_legacy_and_stable, Channel::Dev, &build("v0.1.0", "2222222", Channel::Stable), None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -224,17 +256,18 @@ fn sha256sums_parsing_and_verification() {
 
 #[test]
 fn dev_channel_selection_is_order_independent() {
-    let stable = r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"published_at":"2026-05-10T00:00:00Z","html_url":"https://example/020","assets":[]}"#;
+    let stable_older = r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"published_at":"2026-05-01T00:00:00Z","html_url":"https://example/020","assets":[]}"#;
+    let stable_newer = r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false,"published_at":"2026-05-10T00:00:00Z","html_url":"https://example/020","assets":[]}"#;
     let old_rc = r#"{"tag_name":"v0.1.9-rc.1","draft":false,"prerelease":true,"published_at":"2026-05-05T00:00:00Z","html_url":"https://example/019rc","assets":[]}"#;
     let new_rc = r#"{"tag_name":"v0.2.1-rc.1","draft":false,"prerelease":true,"published_at":"2026-05-10T00:00:00Z","html_url":"https://example/021rc","assets":[]}"#;
-    let rolling_older = r#"{"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"published_at":"2026-05-01T00:00:00Z","html_url":"https://example/dev","assets":[]}"#;
+    let rolling_mid = r#"{"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"published_at":"2026-05-03T00:00:00Z","html_url":"https://example/dev","assets":[]}"#;
     let rolling_newer = r#"{"tag_name":"dev","body":"Source code (commit `fedcba7654321`).","draft":false,"prerelease":true,"published_at":"2026-05-12T00:00:00Z","html_url":"https://example/dev","assets":[]}"#;
 
     let perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let curr = build("v0.2.0", "1111111", Channel::Stable);
 
-    // An older prerelease (v0.1.9-rc.1) must never beat v0.2.0 or hide rolling `dev` in any order.
-    let items = [stable, old_rc, rolling_older];
+    // An older prerelease (v0.1.9-rc.1) must never beat v0.2.0 or hide a newer rolling `dev` in any order.
+    let items = [stable_older, old_rc, rolling_mid];
     for order in perms {
         let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
         let found = find_update(&json, Channel::Dev, &curr, None)
@@ -243,8 +276,15 @@ fn dev_channel_selection_is_order_independent() {
         assert_eq!(found.tag, "dev", "order={order:?}");
     }
 
+    // A stale rolling `dev` older than Stable v0.2.0 must never offer a downgrade in any order.
+    let items = [stable_newer, old_rc, rolling_mid];
+    for order in perms {
+        let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
+        assert!(find_update(&json, Channel::Dev, &curr, None).unwrap().is_none(), "order={order:?}");
+    }
+
     // A prerelease strictly newer than stable and newer than rolling `dev` wins in every order.
-    let items = [stable, new_rc, rolling_older];
+    let items = [stable_older, new_rc, rolling_mid];
     for order in perms {
         let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
         let found = find_update(&json, Channel::Dev, &curr, None).unwrap().expect("new rc must win");
@@ -252,7 +292,7 @@ fn dev_channel_selection_is_order_independent() {
     }
 
     // When rolling `dev` is newer than the prerelease, rolling `dev` wins in every order.
-    let items = [stable, new_rc, rolling_newer];
+    let items = [stable_older, new_rc, rolling_newer];
     for order in perms {
         let json = format!("[{},{},{}]", items[order[0]], items[order[1]], items[order[2]]);
         let found = find_update(&json, Channel::Dev, &curr, None).unwrap().expect("newer dev must win");

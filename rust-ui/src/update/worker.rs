@@ -1,8 +1,8 @@
 //! Background update checker and atomic installer using `crate::http` and `crate::setup::unpack`.
 
 use super::{
-    AssetFlavor, BuildInfo, CHECKSUMS_ASSET, Channel, InstallKind, REPO, ReleaseInfo, find_update_with_extra,
-    format_sha256, has_dev_release, macos_app_bundle, parse_sha256sums,
+    AssetFlavor, BuildInfo, CHECKSUMS_ASSET, Channel, InstallKind, REPO, ReleaseInfo, find_update, format_sha256,
+    macos_app_bundle, parse_sha256sums,
 };
 use crate::http::{self, Address, Budget};
 use eframe::egui::Context;
@@ -164,14 +164,7 @@ impl Manager {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let result = fetch_releases_json(&stop).and_then(|json| {
-                let extra = if channel == Channel::Dev && !has_dev_release(&json) {
-                    fetch_dev_release_json(&stop)
-                } else {
-                    None
-                };
-                find_update_with_extra(&json, extra.as_deref(), channel, &current, flavor)
-            });
+            let result = fetch_releases_json(&stop).and_then(|json| find_update(&json, channel, &current, flavor));
             let _ = tx.send(Event::Checked { manual, result });
             ctx.request_repaint();
         });
@@ -286,17 +279,9 @@ const GITHUB_API_HEADERS: [(&str, &str); 2] =
     [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
 
 fn fetch_releases_json(stop: &AtomicBool) -> Result<String, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=15");
+    let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=50");
     let bytes = get_bytes(&url, &GITHUB_API_HEADERS, MAX_JSON_BYTES, API_BUDGET, stop)?;
     String::from_utf8(bytes).map_err(|_| "GitHub API returned invalid UTF-8.".into())
-}
-
-/// Fetch the rolling `dev` release directly so it cannot fall off `/releases?per_page=15`.
-/// Returns `None` if no `dev` tag exists yet (HTTP 404) or the lookup fails.
-fn fetch_dev_release_json(stop: &AtomicBool) -> Option<String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
-    let bytes = get_bytes(&url, &GITHUB_API_HEADERS, MAX_JSON_BYTES, API_BUDGET, stop).ok()?;
-    String::from_utf8(bytes).ok()
 }
 
 fn get_bytes(

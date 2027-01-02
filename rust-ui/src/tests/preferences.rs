@@ -191,7 +191,6 @@ fn update_preferences_persist_and_skip_hides_status_banner() {
 
     let sample = crate::update::ReleaseInfo {
         tag: "v0.2.0".into(),
-        name: "SiFlux v0.2.0".into(),
         body: "Notes".into(),
         html_url: "https://github.com/Sanekek/SiFlux/releases/tag/v0.2.0".into(),
         prerelease: false,

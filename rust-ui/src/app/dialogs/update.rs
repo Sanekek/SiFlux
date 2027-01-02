@@ -134,7 +134,10 @@ impl App {
 
             // One crisp status line.
             match &state {
-                State::Idle | State::UpToDate => {
+                State::Idle => {
+                    ui.label(RichText::new("Not checked yet.").size(12.5).color(MUTED));
+                }
+                State::UpToDate => {
                     ui.label(
                         RichText::new(format!("Up to date on the {} channel.", channel.label()))
                             .size(12.5)
@@ -152,21 +155,29 @@ impl App {
                     });
                 }
                 State::Available(rel) => {
+                    let ver = rel.display_version();
                     let msg = if rel.prerelease {
-                        format!("Dev build {} is ready to install.", rel.tag)
+                        format!("Dev build {ver} is ready to install.")
                     } else {
-                        format!("SiFlux {} is ready to install.", rel.tag)
+                        format!("SiFlux {ver} is ready to install.")
                     };
                     ui.label(RichText::new(msg).size(12.5).color(INK));
                 }
                 State::Installing { release, .. } => {
-                    ui.label(RichText::new(format!("Installing SiFlux {}…", release.tag)).size(12.5).color(INK));
+                    ui.label(
+                        RichText::new(format!("Installing SiFlux {}…", release.display_version()))
+                            .size(12.5)
+                            .color(INK),
+                    );
                 }
                 State::ReadyToRestart(rel) => {
                     ui.label(
-                        RichText::new(format!("SiFlux {} is installed. Restart to finish updating.", rel.tag))
-                            .size(12.5)
-                            .color(GREEN),
+                        RichText::new(format!(
+                            "SiFlux {} is installed. Restart to finish updating.",
+                            rel.display_version()
+                        ))
+                        .size(12.5)
+                        .color(GREEN),
                     );
                 }
                 State::Error(msg) => {
@@ -190,7 +201,7 @@ impl App {
                         if let State::Available(rel) | State::ReadyToRestart(rel) = &state {
                             ui.label(RichText::new("Available").size(12.).color(DETAIL));
                             let color = if rel.prerelease || channel == Channel::Dev { AMBER_BRIGHT } else { TEAL };
-                            ui.label(RichText::new(&rel.tag).size(12.).color(color));
+                            ui.label(RichText::new(rel.display_version()).size(12.).color(color));
                             ui.end_row();
                         }
 
@@ -261,7 +272,7 @@ impl App {
             let mut choices = self.choices();
             choices.update_channel = ch;
             let _ = self.save_choices(choices);
-            self.updater.reset_for_channel_change(ui.ctx());
+            self.updater.reset_for_channel_change(ui.ctx(), false);
             self.updater.start_check(ui.ctx(), true);
         }
 
@@ -281,14 +292,14 @@ impl App {
                         let can_download =
                             can_self_update && rel.asset_url.is_some() && rel.checksums_url.is_some();
                         if can_download {
-                            if action_button(ui, "Install & Restart", true, true).clicked() {
+                            if action_button(ui, "Install update", true, true).clicked() {
                                 self.updater.start_install(ui.ctx(), rel.clone());
                             }
                         } else if action_button(ui, "Open release page", true, true).clicked() {
                             ui.ctx().open_url(OpenUrl::new_tab(target_url));
                         }
                         if action_button(ui, "Skip", false, true).clicked() {
-                            self.updater.skipped_tag = Some(rel.tag.clone());
+                            self.updater.skipped_tag = Some(rel.skip_key());
                             let _ = self.save_preferences();
                             close_now = true;
                         }
@@ -317,7 +328,7 @@ impl App {
         });
 
         let esc = ui.input(|i| i.key_pressed(Key::Escape));
-        if (closed || esc) && self.updater.busy() {
+        if (closed || esc) && matches!(self.updater.state, State::Checking { .. }) {
             self.updater.cancel();
         }
         !closed && !close_now && !esc

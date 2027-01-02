@@ -118,7 +118,7 @@ impl App {
             let saved = self.save_choices(choices);
             window.error = saved.err().map(|e| format!("Could not save this. {e}")).unwrap_or_default();
             if window.error.is_empty() && choices.update_channel != old_choices.update_channel {
-                self.updater.reset_for_channel_change(ui.ctx());
+                self.updater.reset_for_channel_change(ui.ctx(), true);
             }
         }
         if let Some(open) = next {

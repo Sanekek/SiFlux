@@ -1,11 +1,12 @@
 //! Background update checker and atomic installer using `crate::http` and `crate::setup::unpack`.
 
 use super::{
-    AssetFlavor, BuildInfo, CHECKSUMS_ASSET, Channel, InstallKind, REPO, ReleaseInfo, find_update,
-    parse_sha256sums, verify_sha256,
+    AssetFlavor, BuildInfo, CHECKSUMS_ASSET, Channel, InstallKind, REPO, ReleaseInfo, find_update_with_extra,
+    format_sha256, parse_sha256sums,
 };
 use crate::http::{self, Address, Budget};
 use eframe::egui::Context;
+use ring::digest;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -95,14 +96,15 @@ impl Manager {
     /// Short clickable label for the bottom status bar, or `None` when nothing should be shown.
     pub fn banner_label(&self) -> Option<String> {
         match &self.state {
-            State::Available(rel) if self.skipped_tag.as_deref() != Some(rel.tag.as_str()) => {
+            State::Available(rel) if self.skipped_tag.as_deref() != Some(rel.skip_key().as_str()) => {
+                let ver = rel.display_version();
                 if rel.prerelease || super::is_dev_tag(&rel.tag) {
-                    Some(format!("Dev update: {}", rel.tag))
+                    Some(format!("Dev update: {ver}"))
                 } else {
-                    Some(format!("Update available: {}", rel.tag))
+                    Some(format!("Update available: {ver}"))
                 }
             }
-            State::ReadyToRestart(rel) => Some(format!("Restart to update ({})", rel.tag)),
+            State::ReadyToRestart(rel) => Some(format!("Restart to update ({})", rel.display_version())),
             _ => None,
         }
     }
@@ -117,10 +119,10 @@ impl Manager {
     }
 
     /// Reset cached check result (for example, after switching release channel).
-    pub fn reset_for_channel_change(&mut self, ctx: &Context) {
+    pub fn reset_for_channel_change(&mut self, ctx: &Context, auto_recheck: bool) {
         self.cancel();
         self.state = State::Idle;
-        if self.auto_check && !cfg!(test) {
+        if auto_recheck && self.auto_check && !cfg!(test) {
             self.start_check(ctx, false);
         }
     }
@@ -143,7 +145,10 @@ impl Manager {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let result = fetch_releases_json(&stop).and_then(|json| find_update(&json, channel, &current, flavor));
+            let result = fetch_releases_json(&stop).and_then(|json| {
+                let extra = if channel == Channel::Dev { fetch_dev_release_json(&stop) } else { None };
+                find_update_with_extra(&json, extra.as_deref(), channel, &current, flavor)
+            });
             let _ = tx.send(Event::Checked { manual, result });
             ctx.request_repaint();
         });
@@ -254,11 +259,21 @@ fn old_exe_path(exe: &Path) -> PathBuf {
     exe.with_file_name(name)
 }
 
+const GITHUB_API_HEADERS: [(&str, &str); 2] =
+    [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
+
 fn fetch_releases_json(stop: &AtomicBool) -> Result<String, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=15");
-    let headers = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
-    let bytes = get_bytes(&url, &headers, MAX_JSON_BYTES, API_BUDGET, stop)?;
+    let bytes = get_bytes(&url, &GITHUB_API_HEADERS, MAX_JSON_BYTES, API_BUDGET, stop)?;
     String::from_utf8(bytes).map_err(|_| "GitHub API returned invalid UTF-8.".into())
+}
+
+/// Fetch the rolling `dev` release directly so it cannot fall off `/releases?per_page=15`.
+/// Returns `None` if no `dev` tag exists yet (HTTP 404) or the lookup fails.
+fn fetch_dev_release_json(stop: &AtomicBool) -> Option<String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/tags/dev");
+    let bytes = get_bytes(&url, &GITHUB_API_HEADERS, MAX_JSON_BYTES, API_BUDGET, stop).ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 fn get_bytes(
@@ -294,7 +309,7 @@ fn download_to_file(
     stop: &AtomicBool,
     tx: &Sender<Event>,
     ctx: &Context,
-) -> Result<Vec<u8>, String> {
+) -> Result<(u64, String), String> {
     let mut addr = Address::parse(url).ok_or_else(|| format!("Invalid HTTPS URL: {url}"))?;
     for _ in 0..=MAX_REDIRECTS {
         let mut resp = http::send(addr.host(), "GET", &addr.path, &[], None, stop, DOWNLOAD_BUDGET)
@@ -309,8 +324,14 @@ fn download_to_file(
         if resp.status != 200 {
             return Err(format!("Download failed with HTTP {}.", resp.status));
         }
+        let total = resp.content_length;
+        if let Some(len) = total
+            && len > limit
+        {
+            return Err("Release file exceeds maximum allowed size.".into());
+        }
         let mut file = File::create(dest).map_err(|e| format!("Cannot create staging file: {e}"))?;
-        let mut data = Vec::new();
+        let mut hasher = digest::Context::new(&digest::SHA256);
         let mut buf = [0u8; 32 * 1024];
         let mut downloaded: u64 = 0;
         let mut last_ping = Instant::now();
@@ -324,19 +345,21 @@ fn download_to_file(
                 return Err("Release file exceeds maximum allowed size.".into());
             }
             file.write_all(&buf[..n]).map_err(|e| format!("Write failed: {e}"))?;
-            data.extend_from_slice(&buf[..n]);
+            hasher.update(&buf[..n]);
             if last_ping.elapsed() >= Duration::from_millis(80) {
                 last_ping = Instant::now();
-                let _ = tx.send(Event::Progress {
-                    stage: format!("Downloading… {:.1} MB", downloaded as f64 / (1024. * 1024.)),
-                    downloaded,
-                    total: None,
-                });
+                let mb = downloaded as f64 / (1024. * 1024.);
+                let stage = match total {
+                    Some(t) => format!("Downloading… {mb:.1} / {:.1} MB", t as f64 / (1024. * 1024.)),
+                    None => format!("Downloading… {mb:.1} MB"),
+                };
+                let _ = tx.send(Event::Progress { stage, downloaded, total });
                 ctx.request_repaint();
             }
         }
         file.flush().map_err(|e| format!("Flush failed: {e}"))?;
-        return Ok(data);
+        let sha256 = format_sha256(&hasher.finish());
+        return Ok((downloaded, sha256));
     }
     Err("Too many redirects while downloading.".into())
 }
@@ -379,7 +402,8 @@ fn perform_install(
     let archive_path = stage_dir.join(asset_name);
     let _ = tx.send(Event::Progress { stage: "Downloading update…".into(), downloaded: 0, total: None });
     ctx.request_repaint();
-    let downloaded = match download_to_file(asset_url, &archive_path, MAX_ASSET_BYTES, stop, tx, ctx) {
+    let (downloaded, actual_sha) = match download_to_file(asset_url, &archive_path, MAX_ASSET_BYTES, stop, tx, ctx)
+    {
         Ok(d) => d,
         Err(e) => {
             cleanup();
@@ -387,28 +411,23 @@ fn perform_install(
         }
     };
 
-    let _ = tx.send(Event::Progress {
-        stage: "Verifying SHA-256…".into(),
-        downloaded: downloaded.len() as u64,
-        total: Some(downloaded.len() as u64),
-    });
+    let _ = tx.send(Event::Progress { stage: "Verifying SHA-256…".into(), downloaded, total: Some(downloaded) });
     ctx.request_repaint();
-    if !verify_sha256(&downloaded, &expected_sha) {
+    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
         cleanup();
         return Err("SHA-256 verification failed. The download may be corrupted.".into());
     }
 
-    let _ = tx.send(Event::Progress {
-        stage: "Installing update…".into(),
-        downloaded: downloaded.len() as u64,
-        total: Some(downloaded.len() as u64),
-    });
+    let _ = tx.send(Event::Progress { stage: "Installing update…".into(), downloaded, total: Some(downloaded) });
     ctx.request_repaint();
 
     let swapped = match kind {
-        InstallKind::AppImage(appimage_path) => {
-            set_executable(&archive_path).and_then(|()| replace_file(&archive_path, appimage_path))
-        }
+        InstallKind::AppImage(appimage_path) => set_executable(&archive_path).and_then(|()| {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Update canceled.".into());
+            }
+            replace_file(&archive_path, appimage_path)
+        }),
         InstallKind::SelfManaged(exe_path) => {
             let unpacked = stage_dir.join("unpacked");
             fs::create_dir_all(&unpacked)
@@ -421,6 +440,9 @@ fn perform_install(
                 .and_then(|()| locate_binary(&unpacked))
                 .and_then(|new_bin| {
                     set_executable(&new_bin)?;
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("Update canceled.".into());
+                    }
                     replace_file(&new_bin, exe_path)
                 })
         }

@@ -306,6 +306,7 @@ pub struct Response<'a> {
     pub status: u16,
     /// Where it is instead, as the server says.
     pub location: Option<String>,
+    pub content_length: Option<u64>,
     pub body: Box<dyn BufRead + 'a>,
 }
 
@@ -439,7 +440,7 @@ pub fn send<'a>(
     } else {
         Box::new(reader)
     };
-    Ok(Response { status, location, body })
+    Ok(Response { status, location, content_length: length, body })
 }
 
 /// Reads at most `limit` bytes of a complete body.

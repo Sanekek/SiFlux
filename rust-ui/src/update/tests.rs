@@ -132,6 +132,77 @@ fn rolling_dev_release_matches_platform_assets() {
 }
 
 #[test]
+fn dev_channel_prefers_rolling_dev_over_stable_semver_and_never_downgrades() {
+    let json = r#"[
+        {"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-05-01T12:00:00Z","html_url":"https://example/010","assets":[]},
+        {"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"published_at":"2026-04-01T00:00:00Z","html_url":"https://example/dev","assets":[
+            {"name":"SiFlux-dev-x86_64.AppImage","browser_download_url":"https://example/dev.AppImage","updated_at":"2026-05-02T08:00:00Z"}
+        ]}
+    ]"#;
+
+    // (a) A user on v0.1.0 switching to Dev gets offered the rolling dev build.
+    let offered = find_update(
+        json,
+        Channel::Dev,
+        &build("v0.1.0", "1111111", Channel::Stable),
+        Some(AssetFlavor::LinuxAppImage),
+    )
+    .unwrap()
+    .expect("switching from v0.1.0 to Dev should offer rolling dev");
+    assert_eq!(offered.tag, "dev");
+    assert_eq!(offered.commit.as_deref(), Some("abcdef1"));
+    assert_eq!(offered.display_version(), "dev (abcdef1)");
+    assert_eq!(offered.skip_key(), "dev-abcdef1");
+
+    // (b) A user already on dev-abcdef1 is up to date (never downgraded to v0.1.0).
+    let same = find_update(json, Channel::Dev, &build("dev-abcdef1", "abcdef1", Channel::Dev), None).unwrap();
+    assert!(same.is_none());
+
+    // (c) Rolling dev fetched separately via /releases/tags/dev is merged when absent from /releases.
+    let stable_only =
+        r#"[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"html_url":"https://example/010","assets":[]}]"#;
+    let extra_dev = r#"{"tag_name":"dev","body":"Source code (commit `abcdef1234567`).","draft":false,"prerelease":true,"html_url":"https://example/dev","assets":[]}"#;
+    let merged = find_update_with_extra(
+        stable_only,
+        Some(extra_dev),
+        Channel::Dev,
+        &build("v0.1.0", "1111111", Channel::Stable),
+        None,
+    )
+    .unwrap()
+    .expect("extra rolling dev release should be offered");
+    assert_eq!(merged.tag, "dev");
+    assert_eq!(merged.commit.as_deref(), Some("abcdef1"));
+}
+
+#[test]
+fn skipping_rolling_dev_commit_only_silences_that_commit() {
+    let dev_release = |sha: &str| ReleaseInfo {
+        tag: "dev".into(),
+        body: String::new(),
+        html_url: "https://example/dev".into(),
+        prerelease: true,
+        commit: Some(sha.into()),
+        asset_name: None,
+        asset_url: None,
+        checksums_url: None,
+    };
+
+    let mut manager = Manager::new();
+    let first = dev_release("1111111");
+    assert_eq!(first.skip_key(), "dev-1111111");
+    assert_eq!(first.display_version(), "dev (1111111)");
+
+    manager.skipped_tag = Some(first.skip_key());
+    manager.state = State::Available(first);
+    assert!(manager.banner_label().is_none());
+
+    let second = dev_release("2222222");
+    manager.state = State::Available(second);
+    assert_eq!(manager.banner_label().as_deref(), Some("Dev update: dev (2222222)"));
+}
+
+#[test]
 fn sha256sums_parsing_and_verification() {
     let data = b"hello siflux";
     // echo -n "hello siflux" | sha256sum

@@ -229,6 +229,7 @@ jobs:
               --repository "$REPOSITORY" \
               --output "$RUNNER_TEMP/release-notes.md"
             if gh release view dev >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${REPOSITORY}/git/refs/tags/dev" -f sha="$COMMIT" -F force=true
               gh release upload dev dist/* --clobber
               gh release edit dev \
                 --target "$COMMIT" \

@@ -1,6 +1,5 @@
 //! Core update model: build identity, release channel selection, install-kind detection,
 //! version comparison, and SHA-256 verification against GitHub Releases.
-#![allow(dead_code)]
 
 use ring::digest;
 use serde::{Deserialize, Serialize};
@@ -116,6 +115,7 @@ fn is_dir_writable(dir: &Path) -> bool {
 }
 
 /// Target platform + package flavor expected in GitHub Release assets.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssetFlavor {
     LinuxAppImage,
@@ -229,7 +229,6 @@ fn compare_pre(a: &str, b: &str) -> Ordering {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub tag: String,
-    pub name: String,
     pub body: String,
     pub html_url: String,
     pub prerelease: bool,
@@ -239,11 +238,32 @@ pub struct ReleaseInfo {
     pub checksums_url: Option<String>,
 }
 
+impl ReleaseInfo {
+    /// Persistence key for "Skip": uses `dev-<commit>` for rolling `dev` builds so
+    /// skipping one rolling build does not silence future `dev` commits.
+    pub fn skip_key(&self) -> String {
+        if is_dev_tag(&self.tag)
+            && let Some(commit) = &self.commit
+        {
+            return format!("dev-{commit}");
+        }
+        self.tag.clone()
+    }
+
+    /// Human-readable version label, e.g. `dev (abcdef1)` for rolling `dev` builds.
+    pub fn display_version(&self) -> String {
+        if self.tag.trim().eq_ignore_ascii_case("dev")
+            && let Some(commit) = &self.commit
+        {
+            return format!("dev ({commit})");
+        }
+        self.tag.clone()
+    }
+}
+
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
-    #[serde(default)]
-    name: String,
     #[serde(default)]
     body: String,
     #[serde(default)]
@@ -252,6 +272,8 @@ struct GhRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    published_at: String,
     #[serde(default)]
     target_commitish: String,
     #[serde(default)]
@@ -262,18 +284,39 @@ struct GhRelease {
 struct GhAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    updated_at: String,
 }
 
 /// Select the newest eligible release for `channel` from the GitHub `/releases` JSON payload
 /// and report it only if it is newer than `current` (or represents a channel switch).
+#[cfg(test)]
 pub fn find_update(
     releases_json: &str,
     channel: Channel,
     current: &BuildInfo,
     flavor: Option<AssetFlavor>,
 ) -> Result<Option<ReleaseInfo>, String> {
-    let releases: Vec<GhRelease> =
+    find_update_with_extra(releases_json, None, channel, current, flavor)
+}
+
+/// Same as [`find_update`], optionally merging a separately fetched single-release JSON payload
+/// (such as `/releases/tags/dev` so a long-lived rolling `dev` release never falls off the list).
+pub fn find_update_with_extra(
+    releases_json: &str,
+    extra_release_json: Option<&str>,
+    channel: Channel,
+    current: &BuildInfo,
+    flavor: Option<AssetFlavor>,
+) -> Result<Option<ReleaseInfo>, String> {
+    let mut releases: Vec<GhRelease> =
         serde_json::from_str(releases_json).map_err(|e| format!("Invalid GitHub release data: {e}"))?;
+    if let Some(extra) = extra_release_json
+        && let Ok(extra_rel) = serde_json::from_str::<GhRelease>(extra)
+        && !releases.iter().any(|r| r.tag_name == extra_rel.tag_name)
+    {
+        releases.push(extra_rel);
+    }
 
     let mut best: Option<(Option<SemVer>, usize, GhRelease)> = None;
     for (idx, rel) in releases.into_iter().enumerate() {
@@ -290,13 +333,9 @@ pub fn find_update(
         }
         let better = match &best {
             None => true,
-            Some((best_ver, best_idx, _)) => match (&parsed, best_ver) {
-                (Some(a), Some(b)) => a > b,
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                // GitHub returns releases newest-first; keep the earlier index for rolling dev tags.
-                (None, None) => idx < *best_idx,
-            },
+            Some((best_ver, best_idx, best_rel)) => {
+                is_better_candidate(&parsed, idx, &rel, best_ver, *best_idx, best_rel)
+            }
         };
         if better {
             best = Some((parsed, idx, rel));
@@ -317,8 +356,7 @@ pub fn find_update(
     let commit = extract_commit(&chosen);
 
     Ok(Some(ReleaseInfo {
-        tag: chosen.tag_name.clone(),
-        name: if chosen.name.trim().is_empty() { chosen.tag_name } else { chosen.name },
+        tag: chosen.tag_name,
         body: chosen.body,
         html_url: chosen.html_url,
         prerelease: chosen.prerelease,
@@ -327,6 +365,52 @@ pub fn find_update(
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         checksums_url: checksums.map(|a| a.browser_download_url.clone()),
     }))
+}
+
+fn release_timestamp(rel: &GhRelease) -> &str {
+    rel.assets
+        .iter()
+        .map(|a| a.updated_at.trim())
+        .filter(|s| !s.is_empty())
+        .max()
+        .unwrap_or_else(|| rel.published_at.trim())
+}
+
+fn is_better_candidate(
+    cand_ver: &Option<SemVer>,
+    cand_idx: usize,
+    cand_rel: &GhRelease,
+    best_ver: &Option<SemVer>,
+    best_idx: usize,
+    best_rel: &GhRelease,
+) -> bool {
+    match (cand_ver, best_ver) {
+        (Some(a), Some(b)) => a > b,
+        // On Channel::Dev, rolling `dev` is the primary target over stable `vX.Y.Z` releases;
+        // a tagged SemVer prerelease `vX.Y.Z-*` only beats it when its timestamp is strictly newer.
+        (None, Some(_)) => {
+            if !best_rel.prerelease {
+                return true;
+            }
+            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
+            cand_ts.is_empty() || best_ts.is_empty() || cand_ts >= best_ts
+        }
+        (Some(_), None) => {
+            if !cand_rel.prerelease {
+                return false;
+            }
+            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
+            !cand_ts.is_empty() && !best_ts.is_empty() && cand_ts > best_ts
+        }
+        (None, None) => {
+            let (cand_ts, best_ts) = (release_timestamp(cand_rel), release_timestamp(best_rel));
+            if !cand_ts.is_empty() && !best_ts.is_empty() && cand_ts != best_ts {
+                cand_ts > best_ts
+            } else {
+                cand_idx < best_idx
+            }
+        }
+    }
 }
 
 fn is_dev_tag(tag: &str) -> bool {
@@ -364,6 +448,11 @@ fn is_release_applicable(rel: &GhRelease, channel: Channel, current: &BuildInfo)
         return rel.tag_name != current.version;
     }
 
+    // Do not downgrade a rolling dev build to a stable release while staying on the Dev channel.
+    if channel == Channel::Dev && is_dev_tag(&current.version) && !rel.prerelease {
+        return false;
+    }
+
     if let (Some(avail), Some(curr)) = (SemVer::parse(&rel.tag_name), SemVer::parse(&current.version)) {
         return avail > curr;
     }
@@ -395,17 +484,22 @@ pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
     None
 }
 
-/// Verify `data` against an expected 64-character hex SHA-256 digest.
-pub fn verify_sha256(data: &[u8], expected_hex: &str) -> bool {
-    let expected = expected_hex.trim();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
-    }
-    let actual = digest::digest(&digest::SHA256, data);
+/// Format a SHA-256 digest as a 64-character lowercase hex string.
+pub fn format_sha256(actual: &digest::Digest) -> String {
     let mut hex = String::with_capacity(64);
     for b in actual.as_ref() {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    hex.eq_ignore_ascii_case(expected)
+    hex
+}
+
+/// Verify `data` against an expected 64-character hex SHA-256 digest.
+#[cfg(test)]
+pub fn verify_sha256(data: &[u8], expected_hex: &str) -> bool {
+    let expected = expected_hex.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    format_sha256(&digest::digest(&digest::SHA256, data)).eq_ignore_ascii_case(expected)
 }

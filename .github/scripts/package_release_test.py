@@ -1,6 +1,8 @@
 """Unit tests for .github/scripts/package_release.py."""
 
 import hashlib
+from datetime import datetime, timezone
+import json
 import plistlib
 import stat
 import sys
@@ -249,6 +251,265 @@ class PackageReleaseTests(unittest.TestCase):
             package_release.main(["linux-icon", "--output", str(icon_out)]), 0
         )
         self.assertTrue(icon_out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_plan_release_schedule_cooldown_pause_and_commit_dedup(self) -> None:
+        now = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+        old_dev = {
+            "tag_name": "v0.1.0-dev.20270102.10",
+            "draft": False,
+            "prerelease": True,
+            "published_at": "2027-01-02T05:00:00Z",
+            "body": "Source code (commit `1111111abcdef`).",
+        }
+        recent_dev = {
+            "tag_name": "v0.1.0-dev.20270102.11",
+            "draft": False,
+            "prerelease": True,
+            "published_at": "2027-01-02T09:00:00Z",
+            "body": "Source code (commit `2222222abcdef`).",
+        }
+
+        # Paused via repo variable.
+        paused = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="3333333abcdef",
+            cargo_version="0.1.0",
+            pause_dev=True,
+            run_number=12,
+            releases=[old_dev],
+            now_utc=now,
+        )
+        self.assertEqual(paused["should_build"], "false")
+        self.assertIn("PAUSE_DEV_RELEASE", paused["reason"])
+
+        # Same commit already published.
+        same = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="1111111abcdef",
+            cargo_version="0.1.0",
+            run_number=12,
+            releases=[old_dev],
+            now_utc=now,
+        )
+        self.assertEqual(same["should_build"], "false")
+        self.assertIn("already published", same["reason"])
+
+        # Within 6-hour cooldown.
+        cooldown = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="3333333abcdef",
+            cargo_version="0.1.0",
+            run_number=12,
+            releases=[recent_dev],
+            now_utc=now,
+        )
+        self.assertEqual(cooldown["should_build"], "false")
+        self.assertIn("Cooldown", cooldown["reason"])
+
+        # Past 6-hour cooldown with new commit -> builds versioned dev tag.
+        ready = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="3333333abcdef",
+            cargo_version="0.1.0",
+            run_number=42,
+            releases=[old_dev],
+            now_utc=now,
+        )
+        self.assertEqual(ready["should_build"], "true")
+        self.assertEqual(ready["should_publish"], "true")
+        self.assertEqual(ready["release_mode"], "dev")
+        self.assertEqual(ready["release_version"], "v0.1.0-dev.20270102.42")
+        self.assertEqual(ready["build_channel"], "dev")
+
+        # Already released as Stable on the same commit -> skip redundant dev build.
+        stable_same = {
+            "tag_name": "v0.1.0",
+            "draft": False,
+            "prerelease": False,
+            "published_at": "2027-01-02T10:00:00Z",
+            "body": "Source code (commit `5555555abcdef`).",
+        }
+        dup_stable = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="5555555abcdef",
+            cargo_version="0.1.0",
+            run_number=44,
+            releases=[stable_same, old_dev],
+            now_utc=now,
+        )
+        self.assertEqual(dup_stable["should_build"], "false")
+        self.assertIn("v0.1.0", dup_stable["reason"])
+
+        # Once v0.1.0 stable is published, dev base bumps to 0.1.1 so SemVer stays monotonic.
+        stable_010 = {
+            "tag_name": "v0.1.0",
+            "draft": False,
+            "prerelease": False,
+            "published_at": "2027-01-01T00:00:00Z",
+        }
+        bumped = package_release.plan_release(
+            event_name="schedule",
+            ref_type="branch",
+            ref_name="master",
+            commit="4444444abcdef",
+            cargo_version="0.1.0",
+            run_number=43,
+            releases=[stable_010, old_dev],
+            now_utc=now,
+        )
+        self.assertEqual(bumped["release_version"], "v0.1.1-dev.20270102.43")
+
+    def test_plan_release_dispatch_and_tags(self) -> None:
+        now = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
+
+        # Preview builds artifacts only and never publishes.
+        preview = package_release.plan_release(
+            event_name="workflow_dispatch",
+            ref_type="branch",
+            ref_name="master",
+            commit="abcdef1234567",
+            cargo_version="0.1.0",
+            dispatch_channel="preview",
+            now_utc=now,
+        )
+        self.assertEqual(preview["should_build"], "true")
+        self.assertEqual(preview["should_publish"], "false")
+        self.assertEqual(preview["release_mode"], "preview")
+        self.assertEqual(preview["release_version"], "preview-abcdef1")
+
+        # Manual dev rejects non-prerelease custom versions and duplicates.
+        with self.assertRaises(ValueError):
+            package_release.plan_release(
+                event_name="workflow_dispatch",
+                ref_type="branch",
+                ref_name="master",
+                commit="abcdef1234567",
+                cargo_version="0.1.0",
+                dispatch_channel="dev",
+                dispatch_version="v0.2.0",
+                now_utc=now,
+            )
+        with self.assertRaises(ValueError):
+            package_release.plan_release(
+                event_name="workflow_dispatch",
+                ref_type="branch",
+                ref_name="master",
+                commit="abcdef1234567",
+                cargo_version="0.1.0",
+                dispatch_channel="dev",
+                run_number=98,
+                releases=[{"tag_name": "v0.1.0-dev.20270102.98", "draft": False, "prerelease": True}],
+                now_utc=now,
+            )
+
+        # Manual dev bypasses pause and cooldown.
+        dev = package_release.plan_release(
+            event_name="workflow_dispatch",
+            ref_type="branch",
+            ref_name="master",
+            commit="abcdef1234567",
+            cargo_version="0.1.0",
+            dispatch_channel="dev",
+            pause_dev=True,
+            run_number=99,
+            releases=[
+                {
+                    "tag_name": "v0.1.0-dev.20270102.98",
+                    "draft": False,
+                    "prerelease": True,
+                    "published_at": "2027-01-02T11:55:00Z",
+                    "body": "Source code (commit `abcdef1234567`).",
+                }
+            ],
+            now_utc=now,
+        )
+        self.assertEqual(dev["should_build"], "true")
+        self.assertEqual(dev["should_publish"], "true")
+        self.assertEqual(dev["release_mode"], "dev")
+        self.assertEqual(dev["release_version"], "v0.1.0-dev.20270102.99")
+
+        # Manual stable validates vX.Y.Z and rejects duplicates.
+        stable = package_release.plan_release(
+            event_name="workflow_dispatch",
+            ref_type="branch",
+            ref_name="master",
+            commit="abcdef1234567",
+            cargo_version="0.1.0",
+            dispatch_channel="stable",
+            dispatch_version="v0.2.0",
+            now_utc=now,
+        )
+        self.assertEqual(stable["release_mode"], "stable")
+        self.assertEqual(stable["build_channel"], "stable")
+        self.assertEqual(stable["release_version"], "v0.2.0")
+        with self.assertRaises(ValueError):
+            package_release.plan_release(
+                event_name="workflow_dispatch",
+                ref_type="branch",
+                ref_name="master",
+                commit="abcdef1234567",
+                cargo_version="0.1.0",
+                dispatch_channel="stable",
+                dispatch_version="v0.2.0-rc.1",
+                now_utc=now,
+            )
+
+        # Tag pushes work for both stable and prerelease tags.
+        tag_stable = package_release.plan_release(
+            event_name="push",
+            ref_type="tag",
+            ref_name="v0.1.0",
+            commit="abcdef1234567",
+            cargo_version="0.1.0",
+        )
+        self.assertEqual(tag_stable["release_mode"], "stable")
+        self.assertEqual(tag_stable["build_channel"], "stable")
+
+        tag_pre = package_release.plan_release(
+            event_name="push",
+            ref_type="tag",
+            ref_name="v0.1.0-alpha.3",
+            commit="abcdef1234567",
+            cargo_version="0.1.0",
+        )
+        self.assertEqual(tag_pre["release_mode"], "tag_prerelease")
+        self.assertEqual(tag_pre["build_channel"], "dev")
+
+    def test_select_dev_releases_to_prune_and_workspace_version(self) -> None:
+        releases = [
+            {"tag_name": "v0.1.0", "draft": False, "prerelease": False, "published_at": "2027-01-02T12:00:00Z"},
+            {"tag_name": "v0.1.0-alpha.2", "draft": True, "prerelease": True, "published_at": "2027-01-02T11:00:00Z"},
+            {"tag_name": "qemu-9.2.2-1", "draft": False, "prerelease": True, "published_at": "2027-01-01T00:00:00Z"},
+            {"tag_name": "dev", "draft": False, "prerelease": True, "published_at": "2027-01-01T00:00:00Z"},
+            {"tag_name": "v0.1.0-dev.20270102.3", "draft": False, "prerelease": True, "published_at": "2027-01-02T10:00:00Z"},
+            {"tag_name": "v0.1.0-dev.20270102.1", "draft": False, "prerelease": True, "published_at": "2027-01-01T10:00:00Z"},
+            {"tag_name": "v0.1.0-dev.20270102.2", "draft": False, "prerelease": True, "published_at": "2027-01-02T04:00:00Z"},
+        ]
+        self.assertEqual(
+            package_release.select_dev_releases_to_prune(releases, keep=2),
+            ["v0.1.0-dev.20270102.1", "dev"],
+        )
+        repo_root = Path(__file__).resolve().parents[2]
+        self.assertRegex(
+            package_release.read_workspace_version(repo_root / "Cargo.toml"),
+            r"^\d+\.\d+\.\d+$",
+        )
+        out_json = self.root / "releases.json"
+        out_json.write_text(json.dumps(releases), encoding="utf-8")
+        self.assertEqual(
+            package_release.main(["prune-dev-list", "--releases-json", str(out_json), "--keep", "2"]),
+            0,
+        )
 
 
 if __name__ == "__main__":

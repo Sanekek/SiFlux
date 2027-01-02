@@ -308,38 +308,14 @@ struct GhAsset {
 
 /// Select the newest eligible release for `channel` from the GitHub `/releases` JSON payload
 /// and report it only if it is newer than `current` (or represents a channel switch).
-#[cfg(test)]
 pub fn find_update(
     releases_json: &str,
     channel: Channel,
     current: &BuildInfo,
     flavor: Option<AssetFlavor>,
 ) -> Result<Option<ReleaseInfo>, String> {
-    find_update_with_extra(releases_json, None, channel, current, flavor)
-}
-
-pub(crate) fn has_dev_release(releases_json: &str) -> bool {
-    serde_json::from_str::<Vec<GhRelease>>(releases_json)
-        .is_ok_and(|rels| rels.iter().any(|r| !r.draft && r.tag_name.trim().eq_ignore_ascii_case("dev")))
-}
-
-/// Same as [`find_update`], optionally merging a separately fetched single-release JSON payload
-/// (such as `/releases/tags/dev` so a long-lived rolling `dev` release never falls off the list).
-pub fn find_update_with_extra(
-    releases_json: &str,
-    extra_release_json: Option<&str>,
-    channel: Channel,
-    current: &BuildInfo,
-    flavor: Option<AssetFlavor>,
-) -> Result<Option<ReleaseInfo>, String> {
-    let mut releases: Vec<GhRelease> =
+    let releases: Vec<GhRelease> =
         serde_json::from_str(releases_json).map_err(|e| format!("Invalid GitHub release data: {e}"))?;
-    if let Some(extra) = extra_release_json
-        && let Ok(extra_rel) = serde_json::from_str::<GhRelease>(extra)
-        && !releases.iter().any(|r| r.tag_name == extra_rel.tag_name)
-    {
-        releases.push(extra_rel);
-    }
 
     // Track SemVer releases (total order) and rolling `dev` releases separately so selection
     // is transitive and independent of the order returned by the GitHub API.
@@ -376,10 +352,10 @@ pub fn find_update_with_extra(
         (Some((_, sem)), None) => sem,
         (None, Some((_, dev))) => dev,
         (Some((_, sem)), Some((_, dev))) => {
-            // On Channel::Dev, rolling `dev` is preferred over stable `vX.Y.Z` releases;
-            // a tagged SemVer prerelease `vX.Y.Z-*` only beats `dev` when its timestamp is strictly newer.
+            // On Channel::Dev, prefer a newer SemVer release (prerelease or stable) over a stale
+            // legacy rolling `dev` release; otherwise prefer `dev` over older stable tags.
             let (sem_ts, dev_ts) = (release_timestamp(&sem), release_timestamp(&dev));
-            if sem.prerelease && !sem_ts.is_empty() && !dev_ts.is_empty() && sem_ts > dev_ts { sem } else { dev }
+            if !sem_ts.is_empty() && !dev_ts.is_empty() && sem_ts > dev_ts { sem } else { dev }
         }
         (None, None) => return Ok(None),
     };
@@ -446,6 +422,17 @@ fn extract_commit(rel: &GhRelease) -> Option<String> {
 fn is_release_applicable(rel: &GhRelease, channel: Channel, current: &BuildInfo) -> bool {
     // Switching from Dev back to Stable offers the latest Stable release even if the dev tag was higher.
     if current.channel == Channel::Dev && channel == Channel::Stable && !rel.prerelease {
+        return rel.tag_name != current.version;
+    }
+
+    // Switching from Stable to Dev offers the latest Dev pre-release (unless it is the exact same commit).
+    if current.channel == Channel::Stable && channel == Channel::Dev && rel.prerelease {
+        if let Some(avail_commit) = extract_commit(rel) {
+            let curr_commit = current.commit.trim().to_ascii_lowercase();
+            if !curr_commit.is_empty() && curr_commit != "unknown" {
+                return !curr_commit.starts_with(&avail_commit) && !avail_commit.starts_with(&curr_commit);
+            }
+        }
         return rel.tag_name != current.version;
     }
 

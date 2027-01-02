@@ -119,6 +119,18 @@ pub fn make_program(path: &Path) -> io::Result<()> {
     open_file(path)?.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
 }
 
+/// Whether the current user can create and replace entries in `dir`, without writing to disk.
+pub fn dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c_path` is a valid NUL-terminated path string.
+    unsafe { libc::faccessat(libc::AT_FDCWD, c_path.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) == 0 }
+}
+
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     FileExt::read_at(file, buf, at)
 }

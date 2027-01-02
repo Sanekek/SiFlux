@@ -473,6 +473,10 @@ impl App {
         if item(ui, "Run history…", "", idle) {
             self.dialog = Some(Dialog::History(crate::run::history::History::load(ui.ctx(), None)));
         }
+        separator(ui);
+        if item(ui, "Check for Updates…", "", true) {
+            self.open_updates(ui.ctx(), true);
+        }
     }
     fn help_menu(&mut self, ui: &mut Ui, item: MenuItem) {
         if item(ui, "Keyboard shortcuts", "", true) {

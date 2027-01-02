@@ -34,6 +34,12 @@ use std::time::{Duration, Instant};
 // deleted inode after cargo replaces the binary, but argv[0] resolves the
 // newer build.
 pub fn launch_path() -> Option<std::path::PathBuf> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        let path = std::path::PathBuf::from(appimage);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
     let argument = std::env::args_os().next()?;
     let name = std::path::Path::new(&argument);
     let path = if name.is_absolute() { name.to_owned() } else { std::env::current_dir().ok()?.join(name) };
@@ -144,6 +150,7 @@ pub struct App {
     pub bridge: Bridge,
     pub libraries: libraries::Pane,
     pub catalog: catalog::Pane,
+    pub updater: crate::update::Manager,
 }
 
 impl App {
@@ -210,6 +217,7 @@ impl App {
             bridge: Default::default(),
             libraries: Default::default(),
             catalog: Default::default(),
+            updater: Default::default(),
         };
         // Preferences and projects can name one of these.
         setup::load_added_boards();
@@ -261,7 +269,18 @@ impl App {
         }
         Ok(app)
     }
+    pub fn open_updates(&mut self, ctx: &Context, check: bool) {
+        self.updater.ensure_install_kind();
+        self.dialog = Some(Dialog::Update);
+        if check && !self.updater.busy() && !self.updater.ready_to_restart() {
+            self.updater.start_check(ctx, true);
+        }
+    }
     pub fn restart(&mut self) {
+        if self.upload_busy() {
+            self.notice = "Stop the active upload before restarting.".into();
+            return;
+        }
         if !self.finish_fields() {
             return;
         }
@@ -928,6 +947,7 @@ impl eframe::App for App {
         self.poll_bridge(ctx);
         self.poll_libraries(ctx);
         self.poll_catalog(ctx);
+        self.updater.poll(ctx);
         self.hear_helper();
         let free = self.dialog.is_none() && self.palette.is_none();
         if free && !self.canvas.asks() {

@@ -11,6 +11,7 @@ mod name;
 mod preferences;
 mod question;
 mod shortcuts;
+mod update;
 
 use crate::{
     App, Project,
@@ -34,6 +35,7 @@ pub enum Dialog {
     Info(&'static str, &'static str),
     /// What SiFlux is.
     About,
+    Update,
     Licenses(licenses::Window),
     FileName {
         original: Option<String>,
@@ -119,6 +121,7 @@ impl Dialog {
                 | Self::Setup(_)
                 | Self::MoreBoards(_)
                 | Self::About
+                | Self::Update
                 | Self::Shortcuts(_)
                 | Self::Preferences(_)
                 | Self::Licenses(_)
@@ -198,6 +201,7 @@ impl App {
                 !ui.button("OK").clicked() && !ctx.input(|i| i.key_pressed(Key::Escape))
             }
             Dialog::About => self.about_dialog(ui),
+            Dialog::Update => self.update_dialog(ui),
             Dialog::Shortcuts(window) => self.shortcuts_dialog(ui, window),
             Dialog::Licenses(window) => window.show(ui),
             Dialog::FileName { original, name } => self.file_name_dialog(ui, original.as_deref(), name),

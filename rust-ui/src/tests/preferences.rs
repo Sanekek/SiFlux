@@ -182,3 +182,96 @@ fn preferences_count_at_once_and_only_show_their_own_errors() {
     let app = fixture.app();
     assert!(app.choices() == chosen && app.editor.tab_width == 4);
 }
+
+#[test]
+fn update_preferences_persist_and_skip_hides_status_banner() {
+    let (fixture, mut app, ctx) = desktop();
+    assert!(app.updater.auto_check);
+    assert_eq!(app.updater.channel, crate::update::Channel::Stable);
+
+    let sample = crate::update::ReleaseInfo {
+        tag: "v0.2.0".into(),
+        body: "Notes".into(),
+        html_url: "https://github.com/Sanekek/SiFlux/releases/tag/v0.2.0".into(),
+        prerelease: false,
+        commit: Some("1234567".into()),
+        asset_name: None,
+        asset_url: None,
+        checksums_url: None,
+    };
+    app.updater.state = crate::update::State::Available(sample);
+    assert_eq!(app.updater.banner_label().as_deref(), Some("Update available: v0.2.0"));
+
+    // Turning off auto-check and switching to Dev in Preferences persists.
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    dialog_click(&mut app, &ctx, "Updates");
+    dialog_click(&mut app, &ctx, "Check for updates automatically");
+    dialog_click(&mut app, &ctx, "Dev");
+    assert!(!app.updater.auto_check);
+    assert_eq!(app.updater.channel, crate::update::Channel::Dev);
+
+    // Skipping the version hides it from the bottom status bar and persists.
+    app.updater.skipped_tag = Some("v0.2.0".into());
+    assert!(app.updater.banner_label().is_none());
+    app.save_preferences().unwrap();
+    drop(app);
+
+    let restored = fixture.app();
+    assert!(!restored.updater.auto_check);
+    assert_eq!(restored.updater.channel, crate::update::Channel::Dev);
+    assert_eq!(restored.updater.skipped_tag.as_deref(), Some("v0.2.0"));
+}
+
+#[test]
+fn older_preferences_without_update_channel_keep_dev_build_channel() {
+    let fixture = Fixture::new();
+    let app = fixture.app();
+    app.save_preferences().unwrap();
+    drop(app);
+
+    let path = fixture.root().join(".rust-preferences.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data.as_object_mut().unwrap().remove("update_channel");
+    fs::write(&path, data.to_string()).unwrap();
+
+    // Simulate a Dev build restoring an older preferences file that predates `update_channel`.
+    let mut app = fixture.app();
+    app.updater.channel = crate::update::Channel::Dev;
+    app.restore_preferences().unwrap();
+    assert_eq!(app.updater.channel, crate::update::Channel::Dev);
+}
+
+#[test]
+fn ready_to_restart_survives_reopen_and_preferences_saves_edits_on_transition() {
+    let (fixture, mut app, ctx) = desktop();
+    let sample = crate::update::ReleaseInfo {
+        tag: "v0.2.0".into(),
+        body: "Notes".into(),
+        html_url: "https://github.com/Sanekek/SiFlux/releases/tag/v0.2.0".into(),
+        prerelease: false,
+        commit: Some("1234567".into()),
+        asset_name: None,
+        asset_url: None,
+        checksums_url: None,
+    };
+    app.updater.state = crate::update::State::ReadyToRestart(sample.clone());
+
+    // Reopening via Tools -> Check for Updates… must not overwrite ReadyToRestart.
+    app.open_updates(&ctx, true);
+    assert_eq!(app.updater.state, crate::update::State::ReadyToRestart(sample.clone()));
+
+    // In Preferences -> Updates, channel switching is disabled while ReadyToRestart, and
+    // transitioning to the Updates dialog persists unsaved editor slider changes.
+    app.dialog = Some(Dialog::Preferences(Default::default()));
+    app.editor.tab_width = 4;
+    dialog_click(&mut app, &ctx, "Updates");
+    dialog_click(&mut app, &ctx, "Dev");
+    assert_eq!(app.updater.channel, crate::update::Channel::Stable);
+    dialog_click(&mut app, &ctx, "Restart…");
+    assert!(matches!(app.dialog, Some(Dialog::Update)));
+    assert_eq!(app.updater.state, crate::update::State::ReadyToRestart(sample));
+    drop(app);
+
+    let restored = fixture.app();
+    assert_eq!(restored.editor.tab_width, 4);
+}

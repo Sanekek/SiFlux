@@ -364,6 +364,24 @@ pub fn make_program(path: &Path) -> io::Result<()> {
     open_file(path).map(|_| ())
 }
 
+/// Whether the current user can create and replace entries in `dir`.
+pub fn dir_writable(dir: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE: AtomicU64 = AtomicU64::new(0);
+    if !dir.is_dir() {
+        return false;
+    }
+    let seq = PROBE.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".siflux-write-probe-{}-{seq}", std::process::id()));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .open(&probe)
+        .is_ok()
+}
+
 pub fn read_at(file: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
     file.seek_read(buf, at)
 }

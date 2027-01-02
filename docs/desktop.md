@@ -4,7 +4,7 @@ On Linux x86-64, SiFlux needs Wayland or X11, a working OpenGL driver,
 libxkbcommon and procfs. On Windows and macOS some features are
 [not available yet](roadmap.md#systems) and say so when you open them.
 
-Contents: [Sketchbook and settings](#sketchbook-and-settings) · [Panels](#panels) · [Shortcuts](#shortcuts) · [Code helper](#code-helper) · [Wiring](#wiring) · [Code and wiring together](#code-and-wiring-together) · [Board settings](#board-settings) · [Building](#building) · [Debugger](#debugger) · [Circuits](#circuits) · [Libraries](#libraries) · [Serial, uploads and boards](#serial-uploads-and-boards) · [Limits](#limits)
+Contents: [Sketchbook and settings](#sketchbook-and-settings) · [Panels](#panels) · [Shortcuts](#shortcuts) · [Code helper](#code-helper) · [Wiring](#wiring) · [Code and wiring together](#code-and-wiring-together) · [Board settings](#board-settings) · [Building](#building) · [Debugger](#debugger) · [Circuits](#circuits) · [Libraries](#libraries) · [Serial, uploads and boards](#serial-uploads-and-boards) · [Updates](#updates) · [Limits](#limits)
 
 ## Sketchbook and settings
 
@@ -323,6 +323,15 @@ The scale grows when a value needs it but never shrinks by itself, so a height
 keeps its meaning. Simulated AVR boards give each line its exact simulated time.
 For USB and ESP32 the time is when the line arrived, usually within 20 ms. The
 plot keeps 8 curves, the last 200,000 samples and 10,000 messages.
+
+## Updates
+
+**Tools → Check for Updates…** opens the Updates window (`rust-ui/src/app/dialogs/update.rs`), which checks GitHub Releases off the UI thread via `rust-ui/src/http.rs`. Auto-check on startup is enabled by default (delayed ~2 s, skipped in tests, silent when offline) and can be toggled in **Preferences → Updates**. When an update is available and not skipped, a clickable notice appears beside `Ready` in the bottom status bar. Updates are never installed without a click.
+
+- **Channels.** **Stable** tracks non-prerelease `vX.Y.Z` tags. **Dev** tracks tagged prereleases (`vX.Y.Z-*`) and the rolling `dev` prerelease published automatically from `master` by `.github/workflows/release.yml`. Switching to **Dev** highlights the selector in `AMBER` as a warning.
+- **Build identity.** `rust-ui/build.rs` embeds `SIFLUX_BUILD_VERSION`, `SIFLUX_BUILD_COMMIT` and `SIFLUX_BUILD_CHANNEL` at compile time (set by `release.yml`, with local fallbacks to `CARGO_PKG_VERSION` and `git rev-parse`).
+- **Verification and install.** Every in-app install downloads `SHA256SUMS.txt`, verifies the platform asset with `ring` SHA-256 before swapping, and uses `App::restart()` (`$APPIMAGE` preferred in `launch_path()`). Self-updates work for AppImage and user-writable portable builds; system package installs (`/usr/...`, `/nix/store/...`, or read-only directories) show **Open release page** instead of overwriting files.
+- **Asset naming contract.** Keep `AssetFlavor::expected_name` in `rust-ui/src/update.rs` aligned with `.github/scripts/package_release.py` and `.github/workflows/release.yml` (`SiFlux-<tag>-x86_64.AppImage`, `siflux-<tag>-linux-x86_64.tar.gz`, `siflux-<tag>-windows-x86_64.zip`, `siflux-<tag>-macos-arm64.zip`, and `SHA256SUMS.txt`).
 
 ## Limits
 

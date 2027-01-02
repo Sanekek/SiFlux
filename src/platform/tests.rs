@@ -184,3 +184,13 @@ fn finds_standard_programs_in_path() {
     assert!(find_program("sh").is_some());
     assert!(find_program("siflux-nonexistent-binary-xyz").is_none());
 }
+
+#[test]
+fn dir_writable_distinguishes_writable_dirs_files_and_missing_paths() {
+    let temp = Temp::new();
+    assert!(dir_writable(&temp.0));
+    let file = temp.0.join("plain");
+    fs::write(&file, b"x").unwrap();
+    assert!(!dir_writable(&file));
+    assert!(!dir_writable(&temp.0.join("missing")));
+}

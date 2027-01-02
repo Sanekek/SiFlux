@@ -4,11 +4,12 @@ use super::*;
 use embedded_lab::desktop::{Issue, IssueSeverity};
 use std::time::Duration;
 
-/// Soft red for error pulsing — visible without harsh neon glare.
-pub(super) const ERROR_TINT: Color32 = rgb(0xf27983);
-const ERROR_PERIOD: f64 = 2.0;
-const WARNING_PERIOD: f64 = 2.6;
-const LOCATE_DURATION: f64 = 1.8;
+/// Clear, readable red and amber tints for error and warning blinking.
+pub(super) const ERROR_TINT: Color32 = rgb(0xff5c6c);
+const WARNING_TINT: Color32 = rgb(0xf0be68);
+const ERROR_PERIOD: f64 = 1.35;
+const WARNING_PERIOD: f64 = 1.75;
+const LOCATE_DURATION: f64 = 2.0;
 const REPAINT_STEP: Duration = Duration::from_millis(33);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -47,7 +48,7 @@ pub(super) struct Checks {
     filter: Filter,
     hovered_issue: Option<usize>,
     locate: Option<(Vec<String>, f64)>,
-    reveal_point: Option<Pos2>,
+    focus_area: Option<Rect>,
     popover_rect: Option<Rect>,
     /// Suppresses canvas click/drag until the pointer press that dismissed the popover is released.
     suppress_pointer: bool,
@@ -227,6 +228,11 @@ impl Checks {
     }
 
     #[cfg(test)]
+    pub fn popover_rect_for_test(&self) -> Option<Rect> {
+        self.popover_rect
+    }
+
+    #[cfg(test)]
     pub fn issues(&self) -> &[Issue] {
         &self.issues
     }
@@ -272,15 +278,15 @@ impl Checks {
         }
     }
 
-    /// Subtle breathing blend factor (`0..=1`) and tint color for an error or warning.
+    /// Breathing blend factor (`0..=1`) and tint color for an error or warning.
     pub fn pulse(&self, time: f64, severity: IssueSeverity) -> Option<(Color32, f32)> {
         let wave = |period: f64| {
             let phase = (time * std::f64::consts::TAU / period).cos() as f32;
             0.5 - 0.5 * phase
         };
         match severity {
-            IssueSeverity::Error => Some((ERROR_TINT, 0.14 + 0.38 * wave(ERROR_PERIOD))),
-            IssueSeverity::Warning => Some((AMBER, 0.10 + 0.30 * wave(WARNING_PERIOD))),
+            IssueSeverity::Error => Some((ERROR_TINT, 0.20 + 0.62 * wave(ERROR_PERIOD))),
+            IssueSeverity::Warning => Some((WARNING_TINT, 0.16 + 0.56 * wave(WARNING_PERIOD))),
             IssueSeverity::Incomplete => None,
         }
     }
@@ -288,9 +294,9 @@ impl Checks {
     pub fn part_pulse(&self, time: f64, id: &str) -> Option<(Color32, f32)> {
         if self.is_located(time, id) {
             return match self.part_severity.get(id).copied() {
-                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.62)),
-                Some(IssueSeverity::Warning) => Some((AMBER, 0.54)),
-                _ => Some((SELECTED, 0.55)),
+                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.85)),
+                Some(IssueSeverity::Warning) => Some((WARNING_TINT, 0.78)),
+                _ => Some((SELECTED, 0.65)),
             };
         }
         let &severity = self.part_severity.get(id)?;
@@ -300,9 +306,9 @@ impl Checks {
     pub fn pin_pulse(&self, time: f64, pin: &str) -> Option<(Color32, f32)> {
         if self.is_located(time, pin) {
             return match self.pin_severity.get(pin).copied() {
-                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.65)),
-                Some(IssueSeverity::Warning) => Some((AMBER, 0.56)),
-                _ => Some((SELECTED, 0.60)),
+                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.85)),
+                Some(IssueSeverity::Warning) => Some((WARNING_TINT, 0.78)),
+                _ => Some((SELECTED, 0.68)),
             };
         }
         let &severity = self.pin_severity.get(pin)?;
@@ -312,9 +318,9 @@ impl Checks {
     pub fn mark_pulse(&self, time: f64, pin: &str) -> Option<(Color32, f32)> {
         if self.is_located(time, pin) {
             return match self.mark_severity.get(pin).copied() {
-                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.62)),
-                Some(IssueSeverity::Warning) => Some((AMBER, 0.54)),
-                _ => Some((SELECTED, 0.55)),
+                Some(IssueSeverity::Error) => Some((ERROR_TINT, 0.85)),
+                Some(IssueSeverity::Warning) => Some((WARNING_TINT, 0.78)),
+                _ => Some((SELECTED, 0.65)),
             };
         }
         let &severity = self.mark_severity.get(pin)?;
@@ -342,8 +348,8 @@ impl Checks {
         self.locate.as_ref().is_some_and(|(targets, until)| now < *until && matches(targets))
     }
 
-    pub fn take_reveal_point(&mut self) -> Option<Pos2> {
-        self.reveal_point.take()
+    pub fn take_focus_area(&mut self) -> Option<Rect> {
+        self.focus_area.take()
     }
 
     /// True when the pointer is over the open popover or still held from dismissing it.
@@ -352,11 +358,14 @@ impl Checks {
             || (self.open && pos.zip(self.popover_rect).is_some_and(|(pt, rect)| rect.contains(pt)))
     }
 
+    /// Hover tooltip lookup for a pin (errors and warnings only — unwired parts show no hover hints).
     pub fn issue_for_pin(&self, pin: &str) -> Option<&Issue> {
         self.resolved_targets
             .iter()
             .enumerate()
-            .find(|(_, targets)| targets.iter().any(|t| t == pin))
+            .find(|(idx, targets)| {
+                self.issues[*idx].severity != IssueSeverity::Incomplete && targets.iter().any(|t| t == pin)
+            })
             .map(|(idx, _)| &self.issues[idx])
             .or_else(|| {
                 let id = owner(pin);
@@ -364,6 +373,7 @@ impl Checks {
             })
     }
 
+    /// Hover tooltip lookup for a part (errors and warnings only — unwired parts show no hover hints).
     pub fn issue_for_part(&self, id: &str) -> Option<&Issue> {
         if id == "uno" {
             return None;
@@ -371,12 +381,19 @@ impl Checks {
         self.resolved_targets
             .iter()
             .enumerate()
-            .find(|(_, targets)| targets.iter().any(|t| t == id || owner(t) == id))
+            .find(|(idx, targets)| {
+                self.issues[*idx].severity != IssueSeverity::Incomplete
+                    && targets.iter().any(|t| t == id || owner(t) == id)
+            })
             .map(|(idx, _)| &self.issues[idx])
     }
 
     pub fn issue_for_mark(&self, pin: &str) -> Option<&Issue> {
-        self.mark_issue.get(pin).and_then(|&idx| self.issues.get(idx)).or_else(|| self.issue_for_pin(pin))
+        self.mark_issue
+            .get(pin)
+            .and_then(|&idx| self.issues.get(idx))
+            .filter(|issue| issue.severity != IssueSeverity::Incomplete)
+            .or_else(|| self.issue_for_pin(pin))
     }
 
     pub fn issue_for_wire(&self, wire_idx: usize) -> Option<&Issue> {
@@ -550,7 +567,7 @@ impl Canvas {
             Popup::close_id(ctx, popup_id);
         }
         let width = 410_f32.min((ctx.content_rect().width() - 24.).max(220.));
-        let max_list_h = (ctx.content_rect().bottom() - pill_rect.bottom() - 80.).clamp(80., 240.);
+        let max_list_h = (ctx.content_rect().bottom() - pill_rect.bottom() - 60.).clamp(160., 360.);
         let (errors, warnings, incomplete) = self.checks.counts();
         let total = self.checks.issues.len();
         let mut clicked_issue: Option<usize> = None;
@@ -623,77 +640,98 @@ impl Canvas {
                     }
                     ui.painter().hline(header_rect.x_range(), header_rect.bottom() - 0.5, SEP);
 
-                    ScrollArea::vertical().id_salt("checks-popover-list").max_height(max_list_h).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        let filter = self.checks.filter;
-                        for (idx, issue) in self.checks.issues.iter().enumerate() {
-                            if !filter.matches(issue.severity) {
-                                continue;
-                            }
-                            let chip = target_chip(&self.info, &self.checks.resolved_targets[idx]);
-                            let chip_w = if chip.is_empty() {
-                                0.
-                            } else {
-                                ui.painter().layout_no_wrap(chip.clone(), FontId::monospace(10.5), MUTED).size().x
-                                    + 14.
-                            };
-                            let text_w = (width - 34. - chip_w).max(80.);
-                            let title_color = match issue.severity {
-                                IssueSeverity::Error => REMOVED,
-                                IssueSeverity::Warning => AMBER,
-                                IssueSeverity::Incomplete => INK,
-                            };
-                            let title_galley = ui.painter().layout(
-                                issue.title.clone(),
-                                FontId::monospace(12.),
-                                title_color,
-                                text_w,
-                            );
-                            let fix_galley = (!issue.fix.is_empty()).then(|| {
-                                ui.painter().layout(issue.fix.clone(), FontId::monospace(11.), MUTED, text_w)
-                            });
-                            let content_h =
-                                title_galley.size().y + fix_galley.as_ref().map_or(0., |g| g.size().y + 2.);
-                            let row_h = (content_h + 14.).max(32.);
-                            let (rect, res) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
-                            let hot = res.hovered() || res.has_focus();
-                            if hot {
-                                fill_row(ui, rect, HOT);
-                                hovered_row = Some(idx);
-                            }
-                            let p = ui.painter();
-                            p.circle_filled(
-                                pos2(rect.left() + 14., rect.top() + 13.),
-                                3.2,
-                                severity_color(issue.severity),
-                            );
-                            let tx = rect.left() + 25.;
-                            let ty = rect.top() + 7.;
-                            p.galley(pos2(tx, ty), title_galley.clone(), title_color);
-                            if let Some(fix_galley) = fix_galley {
-                                p.galley(pos2(tx, ty + title_galley.size().y + 2.), fix_galley, MUTED);
-                            }
-                            if !chip.is_empty() {
-                                let chip_rect = Rect::from_min_size(
-                                    pos2(rect.right() - chip_w - 8., rect.top() + 7.),
-                                    vec2(chip_w, 19.),
-                                );
-                                let (c_border, c_ink) = if hot { (rgb(0x5a72ad), SIM) } else { (BORDER, MUTED) };
-                                p.rect(
-                                    chip_rect,
-                                    2.,
-                                    rgb(0x222326),
-                                    Stroke::new(1_f32, c_border),
-                                    StrokeKind::Inside,
-                                );
-                                text(p, chip_rect.center(), Align2::CENTER_CENTER, &chip, 10.5, c_ink);
-                            }
-                            p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1_f32, rgb(0x26272b)));
-                            if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                clicked_issue = Some(idx);
-                            }
+                    // Pre-layout filtered rows so ScrollArea never collapses to egui's 64 px default inside Popup.
+                    let filter = self.checks.filter;
+                    let mut prepared = Vec::new();
+                    let mut total_rows_h = 0_f32;
+                    for (idx, issue) in self.checks.issues.iter().enumerate() {
+                        if !filter.matches(issue.severity) {
+                            continue;
                         }
-                    });
+                        let chip = target_chip(&self.info, &self.checks.resolved_targets[idx]);
+                        let chip_w = if chip.is_empty() {
+                            0.
+                        } else {
+                            ui.painter().layout_no_wrap(chip.clone(), FontId::monospace(10.5), MUTED).size().x
+                                + 14.
+                        };
+                        let text_w = (width - 34. - chip_w).max(80.);
+                        let title_color = match issue.severity {
+                            IssueSeverity::Error => REMOVED,
+                            IssueSeverity::Warning => AMBER,
+                            IssueSeverity::Incomplete => INK,
+                        };
+                        let title_galley =
+                            ui.painter().layout(issue.title.clone(), FontId::monospace(12.), title_color, text_w);
+                        let fix_galley = (!issue.fix.is_empty()).then(|| {
+                            ui.painter().layout(issue.fix.clone(), FontId::monospace(11.), MUTED, text_w)
+                        });
+                        let content_h =
+                            title_galley.size().y + fix_galley.as_ref().map_or(0., |g| g.size().y + 2.);
+                        let row_h = (content_h + 14.).max(32.);
+                        total_rows_h += row_h;
+                        prepared.push((
+                            idx,
+                            issue.severity,
+                            title_color,
+                            title_galley,
+                            fix_galley,
+                            chip,
+                            chip_w,
+                            row_h,
+                        ));
+                    }
+                    let list_h = total_rows_h.min(max_list_h);
+
+                    ScrollArea::vertical()
+                        .id_salt("checks-popover-list")
+                        .min_scrolled_height(list_h)
+                        .max_height(max_list_h)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            for (idx, severity, title_color, title_galley, fix_galley, chip, chip_w, row_h) in
+                                prepared
+                            {
+                                let (rect, res) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
+                                let hot = res.hovered() || res.has_focus();
+                                if hot {
+                                    fill_row(ui, rect, HOT);
+                                    hovered_row = Some(idx);
+                                }
+                                let p = ui.painter();
+                                p.circle_filled(
+                                    pos2(rect.left() + 14., rect.top() + 13.),
+                                    3.2,
+                                    severity_color(severity),
+                                );
+                                let tx = rect.left() + 25.;
+                                let ty = rect.top() + 7.;
+                                p.galley(pos2(tx, ty), title_galley.clone(), title_color);
+                                if let Some(fix_galley) = fix_galley {
+                                    p.galley(pos2(tx, ty + title_galley.size().y + 2.), fix_galley, MUTED);
+                                }
+                                if !chip.is_empty() {
+                                    let chip_rect = Rect::from_min_size(
+                                        pos2(rect.right() - chip_w - 8., rect.top() + 7.),
+                                        vec2(chip_w, 19.),
+                                    );
+                                    let (c_border, c_ink) =
+                                        if hot { (rgb(0x5a72ad), SIM) } else { (BORDER, MUTED) };
+                                    p.rect(
+                                        chip_rect,
+                                        2.,
+                                        rgb(0x222326),
+                                        Stroke::new(1_f32, c_border),
+                                        StrokeKind::Inside,
+                                    );
+                                    text(p, chip_rect.center(), Align2::CENTER_CENTER, &chip, 10.5, c_ink);
+                                }
+                                p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1_f32, rgb(0x26272b)));
+                                if res.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    clicked_issue = Some(idx);
+                                }
+                            }
+                        });
                 });
             });
 
@@ -722,32 +760,53 @@ impl Canvas {
         self.checks.popover_rect = shown.filter(|_| now_open).map(|inner| inner.response.rect);
     }
 
-    /// Selects or reveals the targets of issue `idx` and starts a brief locate highlight.
+    /// Selects affected parts, focuses the camera on the issue's bounding area, and starts a locate highlight.
     pub(super) fn locate_issue(&mut self, ctx: &Context, idx: usize) {
         let Some(targets) = self.checks.resolved_targets.get(idx).cloned() else { return };
         let now = ctx.input(|i| i.time);
         self.checks.locate = Some((targets.clone(), now + LOCATE_DURATION));
 
-        let parts: Selection = targets
-            .iter()
-            .map(|t| owner(t))
-            .filter(|&id| id != "uno" && self.diagram.parts.contains_key(id))
-            .map(str::to_owned)
-            .collect();
+        let mut area = Rect::NOTHING;
+        let mut parts = Selection::new();
+        for target in &targets {
+            let id = owner(target);
+            if id != "uno"
+                && let Some(part) = self.diagram.parts.get(id)
+            {
+                parts.insert(id.to_owned());
+                area = area.union(part.body());
+            }
+            if let Some(&(point, _)) = self.diagram.pins.get(target.as_str()) {
+                area = area.union(Rect::from_center_size(point, vec2(40., 40.)));
+            }
+            if let Some(mark) = self.diagram.marks.get(target.as_str()) {
+                area = area.union(mark.area);
+            }
+        }
+        // Include any routed wire belonging to this issue (e.g. rail or MCU pin short).
+        for (wire_idx, &owner_idx) in self.checks.wire_issue.iter().enumerate() {
+            if owner_idx == Some(idx)
+                && let Some(&wire_bounds) = self.routes.bounds.get(wire_idx)
+                && wire_bounds.is_finite()
+            {
+                area = area.union(wire_bounds);
+            }
+        }
         if !parts.is_empty() {
             self.select(parts);
-            self.reveal = true;
-        } else if let Some(&(point, _)) = targets.iter().find_map(|t| self.diagram.pins.get(t.as_str())) {
-            self.checks.reveal_point = Some(point);
+        }
+        if area.is_positive() {
+            self.checks.focus_area = Some(area);
         }
         ctx.request_repaint();
     }
 
-    /// Paints an issue hover tooltip near the pointer.
+    /// Paints an issue hover tooltip offset cleanly away from the pointer cursor.
     pub(super) fn show_issue_tooltip(
         ui: &Ui,
         layer: LayerId,
         id: Id,
+        pointer_screen: Pos2,
         issue: &Issue,
         extra_lines: Option<&[String]>,
     ) {
@@ -756,7 +815,8 @@ impl Canvas {
             IssueSeverity::Warning => AMBER,
             IssueSeverity::Incomplete => INK,
         };
-        let _ = Tooltip::always_open(ui.ctx().clone(), layer, id, PopupAnchor::Pointer).show(|ui| {
+        let anchor = PopupAnchor::Position(pointer_screen + vec2(16., 18.));
+        let _ = Tooltip::always_open(ui.ctx().clone(), layer, id, anchor).show(|ui| {
             ui.set_max_width(280.);
             ui.colored_label(color, RichText::new(&issue.title).strong());
             if !issue.fix.is_empty() {

@@ -446,13 +446,16 @@ impl Canvas {
             self.pin_accent = Some((pin, ui.input(|i| i.time) + 1.5));
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(1500));
         }
-        if let Some(at) = self.checks.take_reveal_point() {
-            let screen = bounds.center() + self.pan + (at - center) * z;
-            let safe = bounds.shrink(50_f32.min(bounds.size().min_elem() / 4.));
-            if !safe.contains(screen) {
-                self.pan += safe.clamp(screen) - screen;
-                self.camera.clear();
-            }
+        if let Some(area) = self.checks.take_focus_area() {
+            self.live.auto_fit = false;
+            let padded = area.expand2(vec2(90., 70.));
+            let fit_z = (bounds.width() * 0.72 / padded.width().max(1.))
+                .min(bounds.height() * 0.72 / padded.height().max(1.))
+                .clamp(0.35, 1.35);
+            z = fit_z;
+            self.zoom = z / fit;
+            self.pan = (center - area.center()) * z;
+            self.camera.clear();
         }
         if let Some(at) = self.inspector.locate.take() {
             self.live.auto_fit = false;

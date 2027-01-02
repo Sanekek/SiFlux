@@ -597,11 +597,14 @@ impl Canvas {
                     } else if let Some((tint, strength)) = wire_pulse {
                         p.add(Shape::line(
                             points.clone(),
-                            Stroke::new(3.4 * z, dim(tint).gamma_multiply(0.18 * strength)),
+                            Stroke::new(3.8 * z, dim(tint).gamma_multiply(0.32 * strength)),
                         ));
                         color = color.lerp_to_gamma(tint, strength);
                     }
-                    let stroke_w = if wire_pulse.is_some() { 2.2 * z } else { 2. * z };
+                    let stroke_w = match wire_pulse {
+                        Some((_, strength)) => (2.0 + 0.7 * strength) * z,
+                        None => 2. * z,
+                    };
                     p.add(Shape::line(points, Stroke::new(stroke_w, dim(color))));
                 }
                 for light in lights {
@@ -637,12 +640,15 @@ impl Canvas {
             } else if self.pending.as_ref() == Some(pin) {
                 mark.draw(p, view, Stroke::new(4. * z, color.gamma_multiply(0.35)));
             } else if let Some((tint, strength)) = mark_pulse {
-                mark.draw(p, view, Stroke::new(3.4 * z, dim(tint).gamma_multiply(0.18 * strength)));
+                mark.draw(p, view, Stroke::new(3.8 * z, dim(tint).gamma_multiply(0.32 * strength)));
                 color = color.lerp_to_gamma(tint, strength);
             }
             let glow = trace.glow(pin);
             let color = lit(color, glow);
-            let stroke_w = if mark_pulse.is_some() { 2.2 } else { 2. };
+            let stroke_w = match mark_pulse {
+                Some((_, strength)) => 2.0 + 0.7 * strength,
+                None => 2.,
+            };
             mark.draw(p, view, Stroke::new((stroke_w + 1.2 * glow) * z, color));
             if readable {
                 mark.draw_name(p, view, color);
@@ -895,13 +901,21 @@ impl Canvas {
                 let color = apply_pulse(color, extra_pin_pulse);
                 if uno {
                     let stub = apply_pulse(line(rgb(0xdadddf)), extra_pin_pulse);
-                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(2. * z, stub));
+                    let stub_w = match pin_pulse {
+                        Some((_, strength)) => (2.0 + 0.5 * strength) * z,
+                        None => 2. * z,
+                    };
+                    p.line_segment([pt, pt - *out * 18. * z], Stroke::new(stub_w, stub));
                 }
                 if let Some((tint, strength)) = pin_pulse {
-                    p.circle_filled(pt, 5.4 * z, tint.gamma_multiply(0.22 * strength));
+                    p.circle_filled(pt, 5.8 * z, tint.gamma_multiply(0.32 * strength));
                 }
+                let dot_r = match pin_pulse {
+                    Some((_, strength)) => (3.6 + 0.8 * strength) * z,
+                    None => 3.6 * z,
+                };
                 if chosen || !ghosts && self.colors.pins.contains_key(name) {
-                    p.circle_filled(pt, 3.6 * z, color);
+                    p.circle_filled(pt, dot_r, color);
                 } else {
                     p.circle(pt, 2.9 * z, PAPER, Stroke::new(1.4 * z, color));
                 }

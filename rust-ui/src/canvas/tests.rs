@@ -83,7 +83,9 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
     assert_eq!(canvas.checks.counts(), (0, 0, 2));
     assert!(!canvas.checks.has_pulse());
     assert!(canvas.checks.part_pulse(0.5, "MATRIX1").is_none());
-    assert!(canvas.checks.issue_for_part("MATRIX1").is_some());
+    // Unwired parts never show hover tooltips on the canvas.
+    assert!(canvas.checks.issue_for_part("MATRIX1").is_none());
+    assert!(canvas.checks.issue_for_pin("MATRIX1.CLK").is_none());
     assert_eq!(canvas.hint(&Context::default()), "");
 
     // Reverse-biased LED + unwired matrix: LED1 and its wires/supply marks pulse red; MATRIX1 stays calm.
@@ -110,11 +112,12 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
         }
     }
 
-    // Locating an unwired part highlights it cleanly and selects it for camera reveal.
+    // Locating an issue selects any affected part and sets a camera focus area to center on it.
     let ctx = Context::default();
     canvas.locate_issue(&ctx, 1);
     assert!(canvas.selected.contains("MATRIX1"));
     assert!(canvas.checks.part_pulse(0.0, "MATRIX1").is_some());
+    assert!(canvas.checks.take_focus_area().is_some());
 
     // Board pin alias (uno.A0 wired while a diagnostic targets uno.D14) resolves to uno.A0 for pulsing and tooltips.
     let aliased = json!({
@@ -143,6 +146,10 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
     assert!(short_canvas.checks.pin_pulse(0.5, "uno.5V").is_some());
     assert!(short_canvas.checks.pin_pulse(0.5, "uno.GND").is_some());
     assert!(short_canvas.checks.wire_pulse(0.5, 0).is_some());
+    // Clicking a rail short issue focuses the camera onto the shorted pins/wire.
+    let mut short_focus = Canvas::load(&short).unwrap();
+    short_focus.locate_issue(&ctx, 0);
+    assert!(short_focus.checks.take_focus_area().is_some());
 
     // Clicking the toolbar checks pill opens the native egui Popup and renders all severities cleanly.
     let mut g = mixed.clone();
@@ -168,6 +175,9 @@ fn checks_pulse_errors_and_warnings_but_leave_unwired_parts_calm() {
     run_frame(&mut rendered, &mut g);
     assert!(rendered.checks.open);
     assert!(Popup::is_any_open(&ctx));
+    // Popover sizes to fit its rows instead of collapsing to ScrollArea's 64 px default.
+    let pop_rect = rendered.checks.popover_rect_for_test().expect("popover rect");
+    assert!(pop_rect.height() >= 115., "popover too small: {pop_rect:?}");
     // Closing via `close()` clears open state cleanly (e.g. when entering live run).
     rendered.checks.close(&ctx);
     assert!(!rendered.checks.open);

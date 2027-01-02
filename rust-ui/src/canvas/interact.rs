@@ -526,7 +526,7 @@ impl Canvas {
             && self.placement.is_none()
             && self.pending.is_none()
             && self.inline.is_none();
-        if can_tooltip {
+        if can_tooltip && let Some(pointer_screen) = response.hover_pos().filter(|_| !blocked) {
             if let Some(pin) = hovered {
                 let extra = gpio_details(&self.info, &pin, false).or_else(|| {
                     let name = pin.strip_prefix("uno.")?;
@@ -544,6 +544,7 @@ impl Canvas {
                         ui,
                         response.layer_id,
                         ui.id().with(("issue-pin-tooltip", &pin)),
+                        pointer_screen,
                         issue,
                         extra.as_deref(),
                     );
@@ -552,7 +553,7 @@ impl Canvas {
                         ui.ctx().clone(),
                         response.layer_id,
                         ui.id().with(("gpio-tooltip", &pin)),
-                        PopupAnchor::Pointer,
+                        PopupAnchor::Position(pointer_screen + vec2(16., 18.)),
                     )
                     .show(|ui| {
                         ui.strong(&lines[0]);
@@ -568,6 +569,7 @@ impl Canvas {
                     ui,
                     response.layer_id,
                     ui.id().with(("issue-part-tooltip", part)),
+                    pointer_screen,
                     issue,
                     None,
                 );
@@ -579,6 +581,7 @@ impl Canvas {
                     ui,
                     response.layer_id,
                     ui.id().with(("issue-mark-tooltip", mark_pin)),
+                    pointer_screen,
                     issue,
                     None,
                 );
@@ -590,6 +593,7 @@ impl Canvas {
                     ui,
                     response.layer_id,
                     ui.id().with(("issue-wire-tooltip", wire_idx)),
+                    pointer_screen,
                     issue,
                     None,
                 );
